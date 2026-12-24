@@ -222,7 +222,7 @@ void toolbar_paint_bar(uint16_t hdc, uint16_t rect)
     if (item >= 0) {
       uint16_t on = toolbar_item_is_on((uint16_t)item);
       const uint16_t a[] = {hdc, x, y, (uint16_t)item, on};
-      (void)rt_call_far(MK_FP(SEG_SEL(13), 0x05a4), FAR_CDECL, a, 5);
+      (void)rt_call_far((uint32_t)FN_toolbar_paint_button, FAR_CDECL, a, 5);
     }
     x = (uint16_t)(x + toolbar_item_width(item));
   }
@@ -336,7 +336,7 @@ void toolbar_set_item(uint16_t item, uint16_t flag)
       for (uint16_t id = 0x4ef; (int16_t)id <= 0x4f0; id++) {
         uint16_t v = (id == 0x4ef) ? (drd16(0x4c76) == 0x0f ? 1 : 0) : (drd16(0x4c76) == 0 ? 1 : 0);
         wr32(rt_ss, fp, v);
-        (void)CALL_ORIG(8, 0x8dc0, FAR_CDECL, 2, id, sb);
+        (void)CALL(load_string_near, id, sb);
         wr16(rt_ss, pp, sb);
         sb = (uint16_t)(sb + 0x1e);
         pp = (uint16_t)(pp + 2);
@@ -355,7 +355,7 @@ void toolbar_set_item(uint16_t item, uint16_t flag)
       for (uint16_t k = 0; st < 0x58de; k++) {
         uint16_t on = (shl16(1, k) & drd16(0x4c76)) != 0;
         wr32(rt_ss, fp, on);
-        (void)CALL_ORIG(8, 0x8dc0, FAR_CDECL, 2, (uint16_t)(k + 0x4f1), st);
+        (void)CALL(load_string_near, (uint16_t)(k + 0x4f1), st);
         wr16(rt_ss, pp, st);
         pp = (uint16_t)(pp + 2);
         st = (uint16_t)(st + 0x1e);
@@ -365,7 +365,7 @@ void toolbar_set_item(uint16_t item, uint16_t flag)
       ScreenToClient(drd16(0x015a), BPFP(-0xe));
       const uint16_t a[] = {drd16(0x015a), rd16(rt_ss, (uint16_t)(rt_bp - 0xe)), rd16(rt_ss, (uint16_t)(rt_bp - 0xc)), cnt,
                             (uint16_t)(rt_bp - 0x56), (uint16_t)(rt_bp - 0x26), 0xfffe, 0};
-      int16_t sel = (int16_t)rt_call_far(MK_FP(SEG_SEL(24), 0x0e24), FAR_CDECL, a, 8);
+      int16_t sel = (int16_t)rt_call_far((uint32_t)FN_popup_menu_choose, FAR_CDECL, a, 8);
       if (sel == -1) goto out;
       if (sel < 3) dwr16(0x4c76, (sel == 0) ? 0x000f : 0);
       else dwr16(0x4c76, (uint16_t)(drd16(0x4c76) ^ shl16(1, (uint16_t)(sel - 3))));
@@ -380,7 +380,7 @@ void toolbar_set_item(uint16_t item, uint16_t flag)
       uint16_t sb = 0x5866;
       for (uint16_t id = 0x4ec; (int16_t)id <= 0x4ee; id++) {
         wr32(rt_ss, fp, 0);
-        (void)CALL_ORIG(8, 0x8dc0, FAR_CDECL, 2, id, sb);
+        (void)CALL(load_string_near, id, sb);
         wr16(rt_ss, pp, sb);
         pp = (uint16_t)(pp + 2);
         sb = (uint16_t)(sb + 0x14);
@@ -407,8 +407,7 @@ void toolbar_set_item(uint16_t item, uint16_t flag)
       }
       GetCursorPos(BPFP(-0xe));
       ScreenToClient(drd16(0x015a), BPFP(-0xe));
-      int16_t sel = (int16_t)rt_call_far(MK_FP(SEG_SEL(24), 0x0e24), FAR_CDECL,
-          (const uint16_t[]){drd16(0x015a), rd16(rt_ss, (uint16_t)(rt_bp - 0xe)), rd16(rt_ss, (uint16_t)(rt_bp - 0xc)), cnt, (uint16_t)(rt_bp - 0x86), (uint16_t)(rt_bp - 0x36), 0xfffe, 0}, 8);
+      int16_t sel = CALLS(popup_menu_choose, drd16(0x015a), rd16(rt_ss, (uint16_t)(rt_bp - 0xe)), rd16(rt_ss, (uint16_t)(rt_bp - 0xc)), cnt, (uint16_t)(rt_bp - 0x86), (uint16_t)(rt_bp - 0x36), 0xfffe, 0);
       if (sel == -1) goto out;
       uint16_t m;                                                                  /* the layer bit chosen, for the last test */
       if (sel < 4) {
@@ -448,7 +447,7 @@ void toolbar_set_item(uint16_t item, uint16_t flag)
       uint16_t sb = 0x5906;
       for (uint16_t id = 0x4ec; (int16_t)id <= 0x4ee; id++) {
         wr32(rt_ss, fp, 0);
-        (void)CALL_ORIG(8, 0x8dc0, FAR_CDECL, 2, id, sb);
+        (void)CALL(load_string_near, id, sb);
         wr16(rt_ss, pp, sb);
         pp = (uint16_t)(pp + 2);
         sb = (uint16_t)(sb + 0x14);
@@ -466,7 +465,7 @@ void toolbar_set_item(uint16_t item, uint16_t flag)
       uint16_t st = 0x5866;
       for (uint16_t k = 0; st < 0x5906; k++) {
         wr32(rt_ss, fp, (shl16(1, k) & drd16(0x538e)) != 0);
-        (void)CALL_ORIG(8, 0x8dc0, FAR_CDECL, 2, (uint16_t)(k + 0x179), st);
+        (void)CALL(load_string_near, (uint16_t)(k + 0x179), st);
         wr16(rt_ss, pp, st);
         pp = (uint16_t)(pp + 2);
         st = (uint16_t)(st + 0x14);
@@ -474,8 +473,7 @@ void toolbar_set_item(uint16_t item, uint16_t flag)
       }
       GetCursorPos(BPFP(-0xc));
       ScreenToClient(drd16(0x015a), BPFP(-0xc));
-      int16_t sel = (int16_t)rt_call_far(MK_FP(SEG_SEL(24), 0x0e24), FAR_CDECL,
-          (const uint16_t[]){drd16(0x015a), rd16(rt_ss, (uint16_t)(rt_bp - 0xc)), rd16(rt_ss, (uint16_t)(rt_bp - 0xa)), cnt, (uint16_t)(rt_bp - 0x54), (uint16_t)(rt_bp - 0x24), 0xfffe, 0}, 8);
+      int16_t sel = CALLS(popup_menu_choose, drd16(0x015a), rd16(rt_ss, (uint16_t)(rt_bp - 0xc)), rd16(rt_ss, (uint16_t)(rt_bp - 0xa)), cnt, (uint16_t)(rt_bp - 0x54), (uint16_t)(rt_bp - 0x24), 0xfffe, 0);
       if (sel == -1) goto out;
       uint16_t m;
       uint16_t cl = 0;
@@ -517,12 +515,11 @@ void toolbar_set_item(uint16_t item, uint16_t flag)
       }
       GetCursorPos(BPFP(-0xc));
       ScreenToClient(drd16(0x015a), BPFP(-0xc));
-      int16_t sel = (int16_t)rt_call_far(MK_FP(SEG_SEL(24), 0x0e24), FAR_CDECL,
-          (const uint16_t[]){drd16(0x015a), rd16(rt_ss, (uint16_t)(rt_bp - 0xc)), rd16(rt_ss, (uint16_t)(rt_bp - 0xa)), 9, (uint16_t)(rt_bp - 0x42), (uint16_t)(rt_bp - 0x1e), 0xfffe, 0}, 8);
+      int16_t sel = CALLS(popup_menu_choose, drd16(0x015a), rd16(rt_ss, (uint16_t)(rt_bp - 0xc)), rd16(rt_ss, (uint16_t)(rt_bp - 0xa)), 9, (uint16_t)(rt_bp - 0x42), (uint16_t)(rt_bp - 0x1e), 0xfffe, 0);
       if (sel == -1) goto out;
       {
         const uint16_t a[2] = {drd16(0x2806), (uint16_t)(sel + 0xf3d)};
-        (void)rt_call_far(MK_FP(SEG_SEL(4), 0x1f40), FAR_CDECL, a, 2);
+        (void)rt_call_far((uint32_t)FN_frame_on_command, FAR_CDECL, a, 2);
       }
       goto out;
     }
@@ -566,7 +563,7 @@ void tooltip_update(uint16_t id, uint16_t rect)
     return;
   }
   dwr16(0x4da6, id);
-  uint16_t len = (uint16_t)CALL_ORIG(8, 0x8dc0, FAR_CDECL, 2, id, 0x5866);   /* [BP-6] */
+  uint16_t len = CALL16(load_string_near, id, 0x5866);   /* [BP-6] */
   dwr32(0x29c8, drd32(rect));
   dwr32(0x29cc, drd32((uint16_t)(rect + 4)));
   uint16_t hdc = GetDC(0);                                  /* [BP-2] */
@@ -586,7 +583,7 @@ void tooltip_update(uint16_t id, uint16_t rect)
   uint32_t limit = (uint32_t)(drd32(0x18d2) + 0x190u);
   uint16_t wp = (tick > limit && vis == 0) ? 0 : 1;
   const uint16_t a[] = {drd16(0x18ce), 0x05f3, wp, 0, 0};
-  (void)rt_call_far(MK_FP(SEG_SEL(13), 0x1224), FAR_PASCAL, a, 5);
+  (void)rt_call_far((uint32_t)FN_TOOLTIPWNDPROC, FAR_PASCAL, a, 5);
   FRAME_LEAVE();
 }
 
@@ -619,7 +616,7 @@ uint32_t TOOLTIPWNDPROC(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t l
     GetClientRect(hwnd, BPFP(-0x10));
     (void)FrameRect(dc, BPFP(-0x10), drd16(0x001c));
     (void)SelectObject(dc, drd16(0x292e));
-    uint16_t len = (uint16_t)CALL_ORIG(8, 0x8dc0, FAR_CDECL, 2, drd16(0x4da6), 0x5866);
+    uint16_t len = CALL16(load_string_near, drd16(0x4da6), 0x5866);
     int16_t oldmode = SetBkMode(dc, 1);
     (void)SetTextColor(dc, drd32(0x4ac0));
     (void)ExtTextOut(dc, 3, 3, 0, 0, dsfp(0x5866), len, 0);
@@ -713,10 +710,10 @@ static void fake_pre(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lPar
 {
   if (msg == 0x200) {
     const uint16_t a[] = {hwnd, msg, wParam, (uint16_t)(lParam >> 16), (uint16_t)lParam};
-    (void)rt_call_far(MK_FP(SEG_SEL(13), 0x0000), FAR_PASCAL, a, 5);
+    (void)rt_call_far((uint32_t)FN_TBWNDPROC, FAR_PASCAL, a, 5);
   } else if (msg == 0x201 || msg == 0x203) {
     const uint16_t a[] = {0xffff, 0};
-    (void)rt_call_far(MK_FP(SEG_SEL(13), 0x109e), FAR_CDECL, a, 2);
+    (void)rt_call_far((uint32_t)FN_tooltip_update, FAR_CDECL, a, 2);
   }
 }
 
@@ -793,11 +790,11 @@ uint32_t TBWNDPROC(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lParam
         wr16(rt_ss, (uint16_t)(rt_bp - 0x18), 0x1c);
         MapWindowPoints(drd16(0x015a), 0, BPFP(-0x1e), 2);
         const uint16_t a[] = {tip, (uint16_t)(rt_bp - 0x1e)};
-        (void)rt_call_far(MK_FP(SEG_SEL(13), 0x109e), FAR_CDECL, a, 2);
+        (void)rt_call_far((uint32_t)FN_tooltip_update, FAR_CDECL, a, 2);
       }
     } else if (msg == 0x201 || msg == 0x203) {
       const uint16_t hide[] = {0xffff, 0};
-      (void)rt_call_far(MK_FP(SEG_SEL(13), 0x109e), FAR_CDECL, hide, 2);
+      (void)rt_call_far((uint32_t)FN_tooltip_update, FAR_CDECL, hide, 2);
       wr16(rt_ss, (uint16_t)(rt_bp - 0x12), lpl);
       wr16(rt_ss, (uint16_t)(rt_bp - 0x10), lph);
       wr32(rt_ss, (uint16_t)(rt_bp - 0x16), rd32(rt_ss, (uint16_t)(rt_bp - 0x12)));
@@ -810,7 +807,7 @@ uint32_t TBWNDPROC(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lParam
       }
       if (item == 0xd || item == 0xf || item == 0x10 || item == 8) {
         const uint16_t a[] = {(uint16_t)item, (uint16_t)(on == 0 ? 1 : 0)};
-        (void)rt_call_far(MK_FP(SEG_SEL(13), 0x09ae), FAR_CDECL, a, 2);
+        (void)rt_call_far((uint32_t)FN_toolbar_set_item, FAR_CDECL, a, 2);
         goto zero;
       }
       uint16_t width = toolbar_item_width(item);                     /* [BP-0xC] */
@@ -831,31 +828,31 @@ uint32_t TBWNDPROC(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lParam
           if (cur != last) {
             const uint16_t a[] = {dc, rd16(rt_ss, (uint16_t)(rt_bp - 0x16)), rd16(rt_ss, (uint16_t)(rt_bp - 0x14)),
                                   (uint16_t)item, (uint16_t)(on + cur)};
-            (void)rt_call_far(MK_FP(SEG_SEL(13), 0x05a4), FAR_CDECL, a, 5);
+            (void)rt_call_far((uint32_t)FN_toolbar_paint_button, FAR_CDECL, a, 5);
             last = cur;
           }
         } while ((uint16_t)CALL_ORIG(8, 0xa2c6, FAR_CDECL, 1, (uint16_t)(rt_bp - 0x12)) != 0);
-        BP_LOCAL(uint16_t, -2) = cur;
+        BP_LOCAL(uint16_ua, -2) = cur;
       }
       ReleaseCapture();
-      if (BP_LOCAL(uint16_t, -2) != 0) {
+      if (BP_LOCAL(uint16_ua, -2) != 0) {
         const uint16_t a[] = {(uint16_t)item, (uint16_t)(on == 0 ? 1 : 0)};
-        (void)rt_call_far(MK_FP(SEG_SEL(13), 0x09ae), FAR_CDECL, a, 2);
+        (void)rt_call_far((uint32_t)FN_toolbar_set_item, FAR_CDECL, a, 2);
         on = toolbar_item_is_on((uint16_t)item);
       }
       if (item <= 5) {
         GetClientRect(hwnd, BPFP(-0x1e));
         const uint16_t a[] = {dc, (uint16_t)(rt_bp - 0x1e)};
-        (void)rt_call_far(MK_FP(SEG_SEL(13), 0x053e), FAR_CDECL, a, 2);
+        (void)rt_call_far((uint32_t)FN_toolbar_paint_bar, FAR_CDECL, a, 2);
       } else {
         const uint16_t a[] = {dc, rd16(rt_ss, (uint16_t)(rt_bp - 0x16)), rd16(rt_ss, (uint16_t)(rt_bp - 0x14)),
                               (uint16_t)item, on};
-        (void)rt_call_far(MK_FP(SEG_SEL(13), 0x05a4), FAR_CDECL, a, 5);
+        (void)rt_call_far((uint32_t)FN_toolbar_paint_button, FAR_CDECL, a, 5);
       }
       (void)ReleaseDC(hwnd, dc);
     } else if (msg == 0x5f4) {
       const uint16_t a[] = {0};
-      (void)rt_call_far(MK_FP(SEG_SEL(13), 0x0fb8), FAR_CDECL, a, 1);
+      (void)rt_call_far((uint32_t)FN_toolbar_zoom_update, FAR_CDECL, a, 1);
     } else {
       goto deflt;
     }
@@ -916,7 +913,7 @@ uint32_t TBWNDPROC(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lParam
     (void)PatBlt(dc, 0, (int16_t)(uint16_t)(bottom - 1), (int16_t)right, 1, 0x42);
     if (drd16(0x255e) == 0) (void)PatBlt(dc, 0, 0, 1, (int16_t)bottom, 0x42);
     const uint16_t a[] = {dc, (uint16_t)(rt_bp - 0x1e)};
-    (void)rt_call_far(MK_FP(SEG_SEL(13), 0x053e), FAR_CDECL, a, 2);
+    (void)rt_call_far((uint32_t)FN_toolbar_paint_bar, FAR_CDECL, a, 2);
     EndPaint(hwnd, BPFP(-0x3e));
     goto zero;
   }

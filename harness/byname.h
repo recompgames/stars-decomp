@@ -19,6 +19,8 @@
 
 #include "harness/harness.h"
 #include "runtime/frame.h"
+#include "runtime/ctl.h"
+#include "runtime/dialog.h"
 #include "runtime/gdi.h"
 #include "runtime/kernel.h"
 #include "runtime/commdlg.h"
@@ -287,6 +289,12 @@ static inline void byname_OffsetRect(uint32_t rect, int16_t dx, int16_t dy) {
   const uint16_t w[] = {BYNAME_HI(rect), BYNAME_LO(rect), (uint16_t)dx, (uint16_t)dy};
   size_t i = harness_log_begin("USER", 77, w, 4);
   (OffsetRect)(rect, dx, dy);
+  harness_log_end(i, 0);
+}
+static inline void byname_InflateRect(uint32_t rect, int16_t dx, int16_t dy) {
+  const uint16_t w[] = {BYNAME_HI(rect), BYNAME_LO(rect), (uint16_t)dx, (uint16_t)dy};
+  size_t i = harness_log_begin("USER", 78, w, 4);
+  (InflateRect)(rect, dx, dy);
   harness_log_end(i, 0);
 }
 static inline int16_t byname_FillRect(uint16_t hdc, uint32_t rect, uint16_t hbr) {
@@ -732,6 +740,7 @@ static inline void byname_SetRect(uint32_t rect, int16_t l, int16_t t, int16_t r
 #define ReleaseDC byname_ReleaseDC
 #define SetCursor byname_SetCursor
 #define OffsetRect byname_OffsetRect
+#define InflateRect byname_InflateRect
 #define FillRect byname_FillRect
 #define DialogBox byname_DialogBox
 #define EndDialog byname_EndDialog
@@ -1199,5 +1208,314 @@ static inline uint16_t byname_LineTo(uint16_t hdc, int16_t x, int16_t y) {
 #define IsDlgButtonChecked byname_IsDlgButtonChecked
 #define MoveTo byname_MoveTo
 #define LineTo byname_LineTo
+
+
+/* Added by z3l.9 (segments 8 to 32): the remaining APIs that game code calls by name. Same rules as above. */
+static inline uint16_t byname_GetSaveFileName(FARPTR lpofn) {
+  const uint16_t a[] = {BYNAME_HI(lpofn), BYNAME_LO(lpofn)};
+  size_t i = harness_log_begin("COMMDLG", 2, a, 2);
+  uint16_t r = (GetSaveFileName)(lpofn);
+  harness_log_end(i, r);
+  return r;
+}
+static inline HBITMAP16 byname_CreateCompatibleBitmap(HDC16 hdc, int16_t w, int16_t h) {
+  const uint16_t a[] = {hdc, (uint16_t)w, (uint16_t)h};
+  size_t i = harness_log_begin("GDI", 51, a, 3);
+  HBITMAP16 r = (CreateCompatibleBitmap)(hdc, w, h);
+  harness_log_end(i, r);
+  return r;
+}
+static inline HPALETTE16 byname_CreatePalette(FARPTR logpalette) {
+  const uint16_t a[] = {BYNAME_HI(logpalette), BYNAME_LO(logpalette)};
+  size_t i = harness_log_begin("GDI", 360, a, 2);
+  HPALETTE16 r = (CreatePalette)(logpalette);
+  harness_log_end(i, r);
+  return r;
+}
+static inline HBRUSH16 byname_CreateSolidBrush(COLORREF16 c) {
+  const uint16_t a[] = {BYNAME_HI(c), BYNAME_LO(c)};
+  size_t i = harness_log_begin("GDI", 66, a, 2);
+  HBRUSH16 r = (CreateSolidBrush)(c);
+  harness_log_end(i, r);
+  return r;
+}
+static inline uint16_t byname_Ellipse(HDC16 hdc, int16_t l, int16_t t, int16_t r_, int16_t b) {
+  const uint16_t a[] = {hdc, (uint16_t)l, (uint16_t)t, (uint16_t)r_, (uint16_t)b};
+  size_t i = harness_log_begin("GDI", 24, a, 5);
+  uint16_t r = (Ellipse)(hdc, l, t, r_, b);
+  harness_log_end(i, r);
+  return r;
+}
+static inline uint32_t byname_GetBkColor(HDC16 hdc) {
+  const uint16_t a[] = {hdc};
+  size_t i = harness_log_begin("GDI", 75, a, 1);
+  uint32_t r = (GetBkColor)(hdc);
+  harness_log_end(i, r);
+  return r;
+}
+static inline int16_t byname_GetDIBits(HDC16 hdc, HBITMAP16 hbm, uint16_t start, uint16_t num, FARPTR bits, FARPTR bmi, uint16_t usage) {
+  const uint16_t a[] = {hdc, hbm, start, num, BYNAME_HI(bits), BYNAME_LO(bits), BYNAME_HI(bmi), BYNAME_LO(bmi), usage};
+  size_t i = harness_log_begin("GDI", 441, a, 9);
+  int16_t r = (GetDIBits)(hdc, hbm, start, num, bits, bmi, usage);
+  harness_log_end(i, (uint16_t)r);
+  return r;
+}
+static inline int16_t byname_GetObject(HGDIOBJ16 h, int16_t cb, FARPTR lp) {
+  const uint16_t a[] = {h, (uint16_t)cb, BYNAME_HI(lp), BYNAME_LO(lp)};
+  size_t i = harness_log_begin("GDI", 82, a, 4);
+  int16_t r = (GetObject)(h, cb, lp);
+  harness_log_end(i, (uint16_t)r);
+  return r;
+}
+static inline int16_t byname_GetROP2(HDC16 hdc) {
+  const uint16_t a[] = {hdc};
+  size_t i = harness_log_begin("GDI", 85, a, 1);
+  int16_t r = (GetROP2)(hdc);
+  harness_log_end(i, (uint16_t)r);
+  return r;
+}
+static inline uint32_t byname_SetBrushOrg(HDC16 hdc, int16_t x, int16_t y) {
+  const uint16_t a[] = {hdc, (uint16_t)x, (uint16_t)y};
+  size_t i = harness_log_begin("GDI", 148, a, 3);
+  uint32_t r = (SetBrushOrg)(hdc, x, y);
+  harness_log_end(i, r);
+  return r;
+}
+static inline uint32_t byname_SetPixel(HDC16 hdc, int16_t x, int16_t y, COLORREF16 c) {
+  const uint16_t a[] = {hdc, (uint16_t)x, (uint16_t)y, BYNAME_HI(c), BYNAME_LO(c)};
+  size_t i = harness_log_begin("GDI", 31, a, 5);
+  uint32_t r = (SetPixel)(hdc, x, y, c);
+  harness_log_end(i, r);
+  return r;
+}
+static inline int16_t byname_SetROP2(HDC16 hdc, int16_t mode) {
+  const uint16_t a[] = {hdc, (uint16_t)mode};
+  size_t i = harness_log_begin("GDI", 4, a, 2);
+  int16_t r = (SetROP2)(hdc, mode);
+  harness_log_end(i, (uint16_t)r);
+  return r;
+}
+static inline uint32_t byname_SetWindowOrg(HDC16 hdc, int16_t x, int16_t y) {
+  const uint16_t a[] = {hdc, (uint16_t)x, (uint16_t)y};
+  size_t i = harness_log_begin("GDI", 11, a, 3);
+  uint32_t r = (SetWindowOrg)(hdc, x, y);
+  harness_log_end(i, r);
+  return r;
+}
+static inline int16_t byname_StretchDIBits(HDC16 hdc, int16_t xd, int16_t yd, int16_t cxd, int16_t cyd, int16_t xs, int16_t ys,
+    int16_t cxs, int16_t cys, FARPTR bits, FARPTR bmi, uint16_t usage, uint32_t rop) {
+  const uint16_t a[] = {hdc, (uint16_t)xd, (uint16_t)yd, (uint16_t)cxd, (uint16_t)cyd, (uint16_t)xs, (uint16_t)ys, (uint16_t)cxs, (uint16_t)cys, BYNAME_HI(bits), BYNAME_LO(bits), BYNAME_HI(bmi), BYNAME_LO(bmi), usage, BYNAME_HI(rop), BYNAME_LO(rop)};
+  size_t i = harness_log_begin("GDI", 439, a, 16);
+  int16_t r = (StretchDIBits)(hdc, xd, yd, cxd, cyd, xs, ys, cxs, cys, bits, bmi, usage, rop);
+  harness_log_end(i, (uint16_t)r);
+  return r;
+}
+static inline uint16_t byname_UnrealizeObject(HGDIOBJ16 h) {
+  const uint16_t a[] = {h};
+  size_t i = harness_log_begin("GDI", 150, a, 1);
+  uint16_t r = (UnrealizeObject)(h);
+  harness_log_end(i, r);
+  return r;
+}
+static inline HFILE16 byname__lclose(HFILE16 hFile) {
+  const uint16_t a[] = {hFile};
+  size_t i = harness_log_begin("KERNEL", 81, a, 1);
+  HFILE16 r = (_lclose)(hFile);
+  harness_log_end(i, (uint16_t)r);
+  return r;
+}
+static inline uint16_t byname__lread(HFILE16 hFile, FARPTR lpBuffer, uint16_t uBytes) {
+  const uint16_t a[] = {hFile, BYNAME_HI(lpBuffer), BYNAME_LO(lpBuffer), uBytes};
+  size_t i = harness_log_begin("KERNEL", 82, a, 4);
+  uint16_t r = (_lread)(hFile, lpBuffer, uBytes);
+  harness_log_end(i, r);
+  return r;
+}
+static inline uint16_t byname__lwrite(HFILE16 hFile, FARPTR lpBuffer, uint16_t uBytes) {
+  const uint16_t a[] = {hFile, BYNAME_HI(lpBuffer), BYNAME_LO(lpBuffer), uBytes};
+  size_t i = harness_log_begin("KERNEL", 86, a, 4);
+  uint16_t r = (_lwrite)(hFile, lpBuffer, uBytes);
+  harness_log_end(i, r);
+  return r;
+}
+static inline HFILE16 byname_AccessResource(HANDLE16 hInstance, HANDLE16 hResInfo) {
+  const uint16_t a[] = {hInstance, hResInfo};
+  size_t i = harness_log_begin("KERNEL", 64, a, 2);
+  HFILE16 r = (AccessResource)(hInstance, hResInfo);
+  harness_log_end(i, (uint16_t)r);
+  return r;
+}
+static inline HANDLE16 byname_AllocResource(HANDLE16 hInstance, HANDLE16 hResInfo, uint32_t dwSize) {
+  const uint16_t a[] = {hInstance, hResInfo, BYNAME_HI(dwSize), BYNAME_LO(dwSize)};
+  size_t i = harness_log_begin("KERNEL", 66, a, 4);
+  HANDLE16 r = (AllocResource)(hInstance, hResInfo, dwSize);
+  harness_log_end(i, r);
+  return r;
+}
+static inline HANDLE16 byname_FindResource(HANDLE16 hInstance, FARPTR lpName, FARPTR lpType) {
+  const uint16_t a[] = {hInstance, BYNAME_HI(lpName), BYNAME_LO(lpName), BYNAME_HI(lpType), BYNAME_LO(lpType)};
+  size_t i = harness_log_begin("KERNEL", 60, a, 5);
+  HANDLE16 r = (FindResource)(hInstance, lpName, lpType);
+  harness_log_end(i, r);
+  return r;
+}
+static inline uint16_t byname_GetDriveType(uint16_t nDrive) {
+  const uint16_t a[] = {nDrive};
+  size_t i = harness_log_begin("KERNEL", 136, a, 1);
+  uint16_t r = (GetDriveType)(nDrive);
+  harness_log_end(i, r);
+  return r;
+}
+static inline HANDLE16 byname_LoadResource(HANDLE16 hInstance, HANDLE16 hResInfo) {
+  const uint16_t a[] = {hInstance, hResInfo};
+  size_t i = harness_log_begin("KERNEL", 61, a, 2);
+  HANDLE16 r = (LoadResource)(hInstance, hResInfo);
+  harness_log_end(i, r);
+  return r;
+}
+static inline FARPTR byname_LockResource(HANDLE16 hResData) {
+  const uint16_t a[] = {hResData};
+  size_t i = harness_log_begin("KERNEL", 62, a, 1);
+  FARPTR r = (LockResource)(hResData);
+  harness_log_end(i, r);
+  return r;
+}
+static inline FARPTR byname_lstrcat(FARPTR lpDst, FARPTR lpSrc) {
+  const uint16_t a[] = {BYNAME_HI(lpDst), BYNAME_LO(lpDst), BYNAME_HI(lpSrc), BYNAME_LO(lpSrc)};
+  size_t i = harness_log_begin("KERNEL", 89, a, 4);
+  FARPTR r = (lstrcat)(lpDst, lpSrc);
+  harness_log_end(i, r);
+  return r;
+}
+static inline FARPTR byname_lstrcpy(FARPTR lpDst, FARPTR lpSrc) {
+  const uint16_t a[] = {BYNAME_HI(lpDst), BYNAME_LO(lpDst), BYNAME_HI(lpSrc), BYNAME_LO(lpSrc)};
+  size_t i = harness_log_begin("KERNEL", 88, a, 4);
+  FARPTR r = (lstrcpy)(lpDst, lpSrc);
+  harness_log_end(i, r);
+  return r;
+}
+static inline HFILE16 byname_OpenFile(FARPTR lpFileName, FARPTR lpReopenBuff, uint16_t uStyle) {
+  const uint16_t a[] = {BYNAME_HI(lpFileName), BYNAME_LO(lpFileName), BYNAME_HI(lpReopenBuff), BYNAME_LO(lpReopenBuff), uStyle};
+  size_t i = harness_log_begin("KERNEL", 74, a, 5);
+  HFILE16 r = (OpenFile)(lpFileName, lpReopenBuff, uStyle);
+  harness_log_end(i, (uint16_t)r);
+  return r;
+}
+static inline uint32_t byname_SizeofResource(HANDLE16 hInstance, HANDLE16 hResInfo) {
+  const uint16_t a[] = {hInstance, hResInfo};
+  size_t i = harness_log_begin("KERNEL", 65, a, 2);
+  uint32_t r = (SizeofResource)(hInstance, hResInfo);
+  harness_log_end(i, r);
+  return r;
+}
+static inline void byname_Yield(void) {
+  size_t i = harness_log_begin("KERNEL", 29, NULL, 0);
+  (Yield)();
+  harness_log_end(i, 0);
+}
+static inline uint16_t byname_CheckDlgButton(HWND16 hDlg, int16_t nIDButton, uint16_t uCheck) {
+  const uint16_t a[] = {hDlg, (uint16_t)nIDButton, uCheck};
+  size_t i = harness_log_begin("USER", 97, a, 3);
+  uint16_t r = (CheckDlgButton)(hDlg, nIDButton, uCheck);
+  harness_log_end(i, r);
+  return r;
+}
+static inline uint16_t byname_CopyRect(FARPTR lpDest, FARPTR lpSrc) {
+  const uint16_t a[] = {BYNAME_HI(lpDest), BYNAME_LO(lpDest), BYNAME_HI(lpSrc), BYNAME_LO(lpSrc)};
+  size_t i = harness_log_begin("USER", 74, a, 4);
+  uint16_t r = (CopyRect)(lpDest, lpSrc);
+  harness_log_end(i, r);
+  return r;
+}
+static inline uint32_t byname_GetCurrentTime(void) {
+  size_t i = harness_log_begin("USER", 15, NULL, 0);
+  uint32_t r = (GetCurrentTime)();
+  harness_log_end(i, r);
+  return r;
+}
+static inline int16_t byname_GetScrollPos(HWND16 hwnd, int16_t nBar) {
+  const uint16_t a[] = {hwnd, (uint16_t)nBar};
+  size_t i = harness_log_begin("USER", 63, a, 2);
+  int16_t r = (GetScrollPos)(hwnd, nBar);
+  harness_log_end(i, (uint16_t)r);
+  return r;
+}
+static inline uint16_t byname_IntersectRect(FARPTR lpDest, FARPTR lpSrc1, FARPTR lpSrc2) {
+  const uint16_t a[] = {BYNAME_HI(lpDest), BYNAME_LO(lpDest), BYNAME_HI(lpSrc1), BYNAME_LO(lpSrc1), BYNAME_HI(lpSrc2), BYNAME_LO(lpSrc2)};
+  size_t i = harness_log_begin("USER", 79, a, 6);
+  uint16_t r = (IntersectRect)(lpDest, lpSrc1, lpSrc2);
+  harness_log_end(i, r);
+  return r;
+}
+static inline void byname_ScrollWindow(HWND16 hwnd, int16_t dx, int16_t dy, FARPTR lpRect, FARPTR lpClipRect) {
+  const uint16_t a[] = {hwnd, (uint16_t)dx, (uint16_t)dy, BYNAME_HI(lpRect), BYNAME_LO(lpRect), BYNAME_HI(lpClipRect), BYNAME_LO(lpClipRect)};
+  size_t i = harness_log_begin("USER", 61, a, 7);
+  (ScrollWindow)(hwnd, dx, dy, lpRect, lpClipRect);
+  harness_log_end(i, 0);
+}
+static inline void byname_SetDlgItemText(HWND16 hDlg, int16_t nIDDlgItem, FARPTR lpString) {
+  const uint16_t a[] = {hDlg, (uint16_t)nIDDlgItem, BYNAME_HI(lpString), BYNAME_LO(lpString)};
+  size_t i = harness_log_begin("USER", 92, a, 4);
+  (SetDlgItemText)(hDlg, nIDDlgItem, lpString);
+  harness_log_end(i, 0);
+}
+static inline int16_t byname_SetScrollPos(HWND16 hwnd, int16_t nBar, int16_t nPos, uint16_t bRedraw) {
+  const uint16_t a[] = {hwnd, (uint16_t)nBar, (uint16_t)nPos, bRedraw};
+  size_t i = harness_log_begin("USER", 62, a, 4);
+  int16_t r = (SetScrollPos)(hwnd, nBar, nPos, bRedraw);
+  harness_log_end(i, (uint16_t)r);
+  return r;
+}
+static inline void byname_SetScrollRange(HWND16 hwnd, int16_t nBar, int16_t nMinPos, int16_t nMaxPos, uint16_t bRedraw) {
+  const uint16_t a[] = {hwnd, (uint16_t)nBar, (uint16_t)nMinPos, (uint16_t)nMaxPos, bRedraw};
+  size_t i = harness_log_begin("USER", 64, a, 5);
+  (SetScrollRange)(hwnd, nBar, nMinPos, nMaxPos, bRedraw);
+  harness_log_end(i, 0);
+}
+static inline void byname_ValidateRect(HWND16 hwnd, FARPTR lpRect) {
+  const uint16_t a[] = {hwnd, BYNAME_HI(lpRect), BYNAME_LO(lpRect)};
+  size_t i = harness_log_begin("USER", 127, a, 3);
+  (ValidateRect)(hwnd, lpRect);
+  harness_log_end(i, 0);
+}
+#define GetSaveFileName byname_GetSaveFileName
+#define CreateCompatibleBitmap byname_CreateCompatibleBitmap
+#define CreatePalette byname_CreatePalette
+#define CreateSolidBrush byname_CreateSolidBrush
+#define Ellipse byname_Ellipse
+#define GetBkColor byname_GetBkColor
+#define GetDIBits byname_GetDIBits
+#define GetObject byname_GetObject
+#define GetROP2 byname_GetROP2
+#define SetBrushOrg byname_SetBrushOrg
+#define SetPixel byname_SetPixel
+#define SetROP2 byname_SetROP2
+#define SetWindowOrg byname_SetWindowOrg
+#define StretchDIBits byname_StretchDIBits
+#define UnrealizeObject byname_UnrealizeObject
+#define _lclose byname__lclose
+#define _lread byname__lread
+#define _lwrite byname__lwrite
+#define AccessResource byname_AccessResource
+#define AllocResource byname_AllocResource
+#define FindResource byname_FindResource
+#define GetDriveType byname_GetDriveType
+#define LoadResource byname_LoadResource
+#define LockResource byname_LockResource
+#define lstrcat byname_lstrcat
+#define lstrcpy byname_lstrcpy
+#define OpenFile byname_OpenFile
+#define SizeofResource byname_SizeofResource
+#define Yield byname_Yield
+#define CheckDlgButton byname_CheckDlgButton
+#define CopyRect byname_CopyRect
+#define GetCurrentTime byname_GetCurrentTime
+#define GetScrollPos byname_GetScrollPos
+#define IntersectRect byname_IntersectRect
+#define ScrollWindow byname_ScrollWindow
+#define SetDlgItemText byname_SetDlgItemText
+#define SetScrollPos byname_SetScrollPos
+#define SetScrollRange byname_SetScrollRange
+#define ValidateRect byname_ValidateRect
 
 #endif /* STARS_HARNESS_BYNAME_H */

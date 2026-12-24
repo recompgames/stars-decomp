@@ -601,7 +601,7 @@ static void t_0f90(void) {
   uint8_t *t = LIN(tab);
   DS_W(0x4bf0) = LO(tab);
   DS_W(0x4bf2) = HI(tab);
-  stub_watch(5, false, tab, 0x12 * 8); /* the nibble is written before 7:0x153e and 9:0x07e0 are called */
+  DS_W(0x553a) = 0; /* no fleets: the real 7:0x153e (rule j2: no longer doubled) answers 0 at once, so the nibble is only observed through 9:0x07e0 */
   stub_watch(6, false, tab, 0x12 * 8);
   static const uint16_t nib[] = {0x00, 0x05, 0x0a, 0x0b, 0xff};
   static const uint16_t sel[] = {0, 1, 3, 0xFFFF};
@@ -1052,7 +1052,6 @@ int main(void) {
   stubs_init();
   stub_install(31, 0x61b0, 17, 0);
   stub_install(10, 0x606a, 4, 1);
-  stub_install(7, 0x153e, 5, 2);
   stub_install(9, 0x07e0, 6, 2);
   stub_install(32, 0x5418, 7, 5);
   stub_install(8, 0x86cc, 11, 2);

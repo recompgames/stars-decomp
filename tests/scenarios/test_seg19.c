@@ -778,6 +778,50 @@ static uint32_t double_21_1e2a(uint16_t ss, uint16_t sp, Regs16 *r) {
   return rt_call_orig(21, 0x1e2a, FAR_CDECL, 0);
 }
 
+/* Rule j2 justification: 18:0x5d3c is decompiled now (src/seg18.c, diffed in tests/scenarios/test_seg18.c), but here it stays a test
+ * double: these scenarios script its answer to reach the branches of the callers. The C version of the callers reaches it through
+ * rt_call_far, which would run the C function, so an adapter makes rt_call_far run the stubbed code instead (as double_21_1e2a in
+ * tests/scenarios/test_seg19.c). Blind spot: only the call (its arguments and order against the other calls) is checked here. */
+static uint32_t double_18_5d3c(uint16_t ss, uint16_t sp, Regs16 *r) {
+  (void)ss;
+  (void)sp;
+  (void)r;
+  return rt_call_orig(18, 0x5d3c, FAR_CDECL, 5, DT_ARG16(ss, sp, 4), DT_ARG16(ss, sp, 6), DT_ARG16(ss, sp, 8), DT_ARG16(ss, sp, 10), DT_ARG16(ss, sp, 12));
+}
+
+/* Rule j2 justification: 18:0x5bae is decompiled now (src/seg18.c, diffed in tests/scenarios/test_seg18.c), but here it stays a test
+ * double: these scenarios script its answer to reach the branches of the callers. The C version of the callers reaches it through
+ * rt_call_far, which would run the C function, so an adapter makes rt_call_far run the stubbed code instead (as double_21_1e2a in
+ * tests/scenarios/test_seg19.c). Blind spot: only the call (its arguments and order against the other calls) is checked here. */
+static uint32_t double_18_5bae(uint16_t ss, uint16_t sp, Regs16 *r) {
+  (void)ss;
+  (void)sp;
+  (void)r;
+  return rt_call_orig(18, 0x5bae, FAR_CDECL, 1, DT_ARG16(ss, sp, 4));
+}
+
+/* Rule j2 justification: 18:0x59ba is decompiled now (src/seg18.c, diffed in tests/scenarios/test_seg18.c), but here it stays a test
+ * double: these scenarios script its answer to reach the branches of the callers. The C version of the callers reaches it through
+ * rt_call_far, which would run the C function, so an adapter makes rt_call_far run the stubbed code instead (as double_21_1e2a in
+ * tests/scenarios/test_seg19.c). Blind spot: only the call (its arguments and order against the other calls) is checked here. */
+static uint32_t double_18_59ba(uint16_t ss, uint16_t sp, Regs16 *r) {
+  (void)ss;
+  (void)sp;
+  (void)r;
+  return rt_call_orig(18, 0x59ba, FAR_CDECL, 5, DT_ARG16(ss, sp, 4), DT_ARG16(ss, sp, 6), DT_ARG16(ss, sp, 8), DT_ARG16(ss, sp, 10), DT_ARG16(ss, sp, 12));
+}
+
+/* Rule j2 justification: 18:0x0630 is decompiled now (src/seg18.c, diffed in tests/scenarios/test_seg18.c), but here it stays a test
+ * double: these scenarios script its answer to reach the branches of the callers. The C version of the callers reaches it through
+ * rt_call_far, which would run the C function, so an adapter makes rt_call_far run the stubbed code instead (as double_21_1e2a in
+ * tests/scenarios/test_seg19.c). Blind spot: only the call (its arguments and order against the other calls) is checked here. */
+static uint32_t double_18_0630(uint16_t ss, uint16_t sp, Regs16 *r) {
+  (void)ss;
+  (void)sp;
+  (void)r;
+  return rt_call_orig(18, 0x0630, FAR_CDECL, 2, DT_ARG16(ss, sp, 4), DT_ARG16(ss, sp, 6));
+}
+
 int main(void) {
   g_only = getenv("SEG19_ONLY");
   if (harness_load(EXE) != 0) {
@@ -786,6 +830,22 @@ int main(void) {
   }
   kernel_register();
   stubs_init();
+  {
+    static const DtEntry e = {18, 0x0630, "double_18_0630", FAR_CDECL, double_18_0630, 1};
+    difftest_register(&e);
+  }
+  {
+    static const DtEntry e = {18, 0x59ba, "double_18_59ba", FAR_CDECL, double_18_59ba, 1};
+    difftest_register(&e);
+  }
+  {
+    static const DtEntry e = {18, 0x5bae, "double_18_5bae", FAR_CDECL, double_18_5bae, 1};
+    difftest_register(&e);
+  }
+  {
+    static const DtEntry e = {18, 0x5d3c, "double_18_5d3c", FAR_CDECL, double_18_5d3c, 1};
+    difftest_register(&e);
+  }
   {
     static const DtEntry e = {21, 0x1e2a, "double_21_1e2a", FAR_CDECL, double_21_1e2a, 0};
     difftest_register(&e);

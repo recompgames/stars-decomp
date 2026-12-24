@@ -34,7 +34,7 @@
  * through design_slot() (DS_DEFAULT_SHIP_DESIGNS), player_row() (DS_PLAYERS), planet_xy_at() (DS_PLANET_XY) and
  * tech_level(). What is still spelled by offset: DS:0x5392 (only g_DAT_1110_5392 in src/globals.h), the six tech
  * level bytes (no field in struct Player), the dword at fleet + 0x68 that chains fleets (struct Fleet calls it
- * unknown_68) and the part-list offsets in this segment's code. Control flow: the original's branch ladders are
+ * next) and the part-list offsets in this segment's code. Control flow: the original's branch ladders are
  * written as loops and if/else; where a callee's answer or a random draw decides, the draws are made in the
  * original's order (every RAND is a call of 8:0x8730 and part of the diff). */
 
@@ -59,8 +59,8 @@ static inline uint32_t drd32(uint16_t off) { return rd32(MEM_SEL_DGROUP, off); }
 
 /* Stack locals of the current frame, at the original BP offsets. */
 #define L8(o) BP_LOCAL(uint8_t, (o))
-#define L16(o) BP_LOCAL(uint16_t, (o))
-#define L32(o) BP_LOCAL(uint32_t, (o))
+#define L16(o) BP_LOCAL(uint16_ua, (o))
+#define L32(o) BP_LOCAL(uint32_ua, (o))
 #define WD(seg, base, d, v) wr32((seg), (uint16_t)((base) + (d)), (uint32_t)(v))
 /* A far pointer global (offset word first) as its two words. */
 #define FAR_WORDS(g) (*(struct FarPtrWords *)&(g))
@@ -78,10 +78,6 @@ static inline struct ShipDesign *design_slot(uint16_t k)
 {
   return FAR_REC(struct ShipDesign, MEM_SEL_DGROUP, DS_DEFAULT_SHIP_DESIGNS + (uint16_t)(k * sizeof(struct ShipDesign)));
 }
-static inline struct Player *player_row(uint16_t player)
-{
-  return FAR_REC(struct Player, MEM_SEL_DGROUP, DS_PLAYERS + (uint16_t)(player * sizeof(struct Player)));
-}
 /* The player's six tech levels: signed bytes at DS_PLAYERS + 0xc0 * player + 0x1a + field (2:0x587a, src/seg02.c,
  * reads them at DS:0x5a7e + 0xc0 * player; src/stars.h has no field for them yet). */
 static inline int8_t tech_level(uint16_t player, uint16_t field)
@@ -94,9 +90,9 @@ static uint32_t far_call(uint16_t seg, uint16_t off, const uint16_t *args, int16
   return rt_call_far(MK_FP(SEG_SEL(seg), off), FAR_CDECL, args, n);
 }
 /* 8:0xbc50(a, b): the squared distance of two map points (dwords x | y << 16), DX:AX. */
-#define DIST2(a, b) CALL_ORIG(8, 0xbc50, FAR_CDECL, 4, (uint16_t)(a), (uint16_t)((a) >> 16), (uint16_t)(b), (uint16_t)((b) >> 16))
+#define DIST2(a, b) CALL(distance_squared, (uint16_t)(a), (uint16_t)((a) >> 16), (uint16_t)(b), (uint16_t)((b) >> 16))
 /* A random number below n from the game's generator, 8:0x8730(n). */
-#define RAND(n) ((uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, (n)))
+#define RAND(n) (CALL16(random_below, (n)))
 
 /* The code segment's data at 20:0x1d59 to 20:0x1d9f: the words 0x1d59 + 2 * k are offsets (plus 0x1c61) of
  * the part lists that 18:0x0000 reads through CS, the 8 bytes from 20:0x1d97 are the table that
@@ -115,7 +111,7 @@ static inline uint16_t cs_word(uint16_t off) {
 }
 /* The design call 18:0x0000(slot | kind << 16, 20:(0x1c61 + the word at 20:cs_off) as the part list). */
 #define MSG(lo, hi, cs_off) \
-  (uint16_t)CALL_ORIG(18, 0x0000, FAR_CDECL, 4, (lo), (hi), (uint16_t)(cs_word(cs_off) + 0x1c61), SEG_SEL(20))
+  CALL16(create_design_in_slot, (lo), (hi), (uint16_t)(cs_word(cs_off) + 0x1c61), SEG_SEL(20))
 
 /* ai5_fleet_strong_enough: 20:0x2cbc (Ghidra FUN_1098_2cbc, alias fn_20_2cbc), 176 bytes. ENTER 8,0;
  * PUSH DI; PUSH SI (a leaf: no callee, no stack address given away). FAR CDECL (fleet [BP+6] far
@@ -196,14 +192,14 @@ uint16_t ai5_send_fleet_to_best_planet(uint32_t fleet)
     ORDER.flags = (uint16_t)(((ORDER.flags & 0xfff0) | 0x1000) & 0xff6f) | 0x0060; /* low nibble 0, bit 12 set, bits 5 and 6 set */
   }
   {
-    const uint16_t result = (uint16_t)CALL_ORIG(18, 0x2664, FAR_CDECL, 4, foff, fseg, (uint16_t)(rt_bp - 0x22), 0);
+    const uint16_t result = CALL16(set_fleet_destination, foff, fseg, (uint16_t)(rt_bp - 0x22), 0);
     FRAME_LEAVE();
     return result;
   }
 #undef ORDER
 }
 
-/* The dword at fleet + 0x68 that chains fleets (no field in struct Fleet: unknown_68). */
+/* The dword at fleet + 0x68 that chains fleets (no field in struct Fleet: next). */
 enum { FLEET_CHAIN_LINK = 0x68 };
 /* Waypoint list entry kinds and the cursor (g_waypoint_table: a WaypointListHdr and Waypoint entries). */
 #define FL(f) FLEET(FP_SEG(f), FP_OFF(f))
@@ -228,7 +224,7 @@ static bool fleet_has_far_waypoint_kind(uint32_t fleet, uint16_t kind)
   return (int16_t)FL(fleet)->waypoint_count > 1 && waypoint_kind(fleet, 1) == kind;
 }
 /* The 16-bit offset arithmetic of `ship_count[index]` for an index that may be 0xffff. */
-static uint16_t fleet_ships(uint32_t fleet, uint16_t index)
+static uint16_t fleet_ships_at(uint32_t fleet, uint16_t index)
 {
   return rd16(FP_SEG(fleet), (uint16_t)(FP_OFF(fleet) + FLD(struct Fleet, ship_count) + (uint16_t)(2 * index)));
 }
@@ -261,22 +257,22 @@ static bool production_list_has(bool (*match)(const struct ProdItem *))
 /* Selects the fleet as the current map object and flags the cursor waypoint list (9:0x2a74(2, id), count := 1). */
 static void select_fleet_for_waypoints(uint32_t fleet)
 {
-  (void)CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 2, FL(fleet)->id);
+  (void)CALL(select_object, 2, FL(fleet)->id);
   g_waypoint_count_maybe = 1;
   CURSOR_HDR->count = 1;
-  (void)CALL_ORIG(7, 0x153e, FAR_CDECL, 2, 0xffff, 0x4b8c);
+  (void)CALL(fleet_record_io, 0xffff, 0x4b8c);
 }
 /* Selects the fleet and sets bits of the cursor's first waypoint (flags := (flags & keep) | bits, after the select),
  * then 7:0x153e(0xffff, 0x4b8c). `extra` also sets its two words fld_08 and fld_0a to 5. */
 static void select_fleet_with_order(uint32_t fleet, uint16_t keep, uint16_t bits, bool extra)
 {
-  (void)CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 2, FL(fleet)->id);
+  (void)CALL(select_object, 2, FL(fleet)->id);
   CURSOR_WP0->flags = (uint16_t)((CURSOR_WP0->flags & keep) | bits);
   if (extra) {
     CURSOR_WP0->fld_08 = 5;
     CURSOR_WP0->fld_0a = 5;
   }
-  (void)CALL_ORIG(7, 0x153e, FAR_CDECL, 2, 0xffff, 0x4b8c);
+  (void)CALL(fleet_record_io, 0xffff, 0x4b8c);
 }
 
 
@@ -338,7 +334,7 @@ void ai5_order_fleet(uint32_t fleet)
       if (!(far_away && kind == 2)) {
         if (kind == 2) break;
         if (kind == 1) {
-          planet = CALL_ORIG(7, 0x01e4, FAR_CDECL, 1, ORDER.target_id);
+          planet = CALL(planet_by_id, ORDER.target_id);
           if (planet == 0) break;
           if (PLANET(FP_SEG(planet), FP_OFF(planet))->owner != 0xffff &&
               (PLANET(FP_SEG(planet), FP_OFF(planet))->owner != g_current_player ||
@@ -351,12 +347,12 @@ void ai5_order_fleet(uint32_t fleet)
     (void)ai5_fleet_strong_enough(fleet, (uint16_t)(rt_bp - 0xa));
     ships = (uint16_t)(FLEET(fseg, foff)->ship_count[8] + FLEET(fseg, foff)->ship_count[9]);
     FLEET(fseg, foff)->flags = (uint8_t)(FLEET(fseg, foff)->flags | 0x80);
-    (void)CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 2, FLEET(fseg, foff)->id);
+    (void)CALL(select_object, 2, FLEET(fseg, foff)->id);
     if (FLEET(fseg, foff)->planet_id == 0xffff) {
-      (void)CALL_ORIG(18, 0x457a, FAR_CDECL, 3, foff, fseg, 0x1c2);
+      (void)CALL(send_fleet_to_enemy_planet, foff, fseg, 0x1c2);
       break;
     }
-    planet = CALL_ORIG(7, 0x01e4, FAR_CDECL, 1, FLEET(fseg, foff)->planet_id);
+    planet = CALL(planet_by_id, FLEET(fseg, foff)->planet_id);
     if (PLANET(FP_SEG(planet), FP_OFF(planet))->owner == g_current_player) {
       /* the fleet sits at a planet of the player: should it move on, and by which search? */
       route = STAY;
@@ -382,7 +378,7 @@ void ai5_order_fleet(uint32_t fleet)
       /* a planet of another player or none: only an unowned one is worth a visit */
       route = PLANET(FP_SEG(planet), FP_OFF(planet))->owner == 0xffff ? SCORE : STAY;
     } else {
-      (void)CALL_ORIG(18, 0x3bb4, FAR_CDECL, 3, foff, fseg, 0);
+      (void)CALL(clear_fleet_task, foff, fseg, 0);
       route = NEARBY;
       if ((uint8_t)(player_row(g_current_player)->status_flags & 0x1c) > 4) {
         if ((int16_t)(uint16_t)(g_ai_threshold_0 * 2) < (int16_t)STRENGTH && (int16_t)RAND(10) < 5) route = SCORE;
@@ -393,10 +389,10 @@ void ai5_order_fleet(uint32_t fleet)
     if (route == STAY) break;
     if (route == SCORE) {
       if ((g_game_flags & 0x10) != 0)
-        target = CALL_ORIG(18, 0x39f6, FAR_CDECL, 4, FP_OFF(planet), FP_SEG(planet), 0x2252, SEG_SEL(17));
-      if (target == 0) target = CALL_ORIG(18, 0x39f6, FAR_CDECL, 4, FP_OFF(planet), FP_SEG(planet), 0x216c, SEG_SEL(17));
+        target = CALL(best_planet_by, FP_OFF(planet), FP_SEG(planet), 0x2252, SEG_SEL(17));
+      if (target == 0) target = CALL(best_planet_by, FP_OFF(planet), FP_SEG(planet), 0x216c, SEG_SEL(17));
     } else {
-      target = CALL_ORIG(18, 0x3922, FAR_CDECL, 4, FP_OFF(planet), FP_SEG(planet), 0x3be2, SEG_SEL(18));
+      target = CALL(nearest_planet_that, FP_OFF(planet), FP_SEG(planet), 0x3be2, SEG_SEL(18));
     }
     if (target != 0) {
       const uint16_t tseg = FP_SEG(target), toff = FP_OFF(target);
@@ -408,7 +404,7 @@ void ai5_order_fleet(uint32_t fleet)
       ORDER.y = (uint16_t)(xy >> 16);
     } else {
       /* 18:0x3854 answers a record with id at +0 and position at +8 (the layout of struct Fleet) */
-      target = CALL_ORIG(18, 0x3854, FAR_CDECL, 4, foff, fseg, 0x2154, SEG_SEL(17));
+      target = CALL(nearest_fleet_that, foff, fseg, 0x2154, SEG_SEL(17));
       if (target == 0) break;
       ORDER.target_id = FLEET(FP_SEG(target), FP_OFF(target))->id;
       ORDER.flags = (uint16_t)((ORDER.flags & 0xf2ff) | 0x0200);
@@ -416,7 +412,7 @@ void ai5_order_fleet(uint32_t fleet)
       ORDER.y = FLEET(FP_SEG(target), FP_OFF(target))->y;
     }
     ORDER.flags = (uint16_t)(((ORDER.flags & 0xfff0) | 0x1000) & 0xff4f) | 0x0040; /* low nibble 0, bit 12 set, bit 6 set */
-    (void)CALL_ORIG(18, 0x2664, FAR_CDECL, 4, foff, fseg, (uint16_t)(rt_bp - 0x1c), 0);
+    (void)CALL(set_fleet_destination, foff, fseg, (uint16_t)(rt_bp - 0x1c), 0);
   } while (0);
   FRAME_LEAVE();
 #undef STRENGTH
@@ -427,14 +423,14 @@ void ai5_order_fleet(uint32_t fleet)
  * ENTER 0x38,0; PUSH DI; PUSH SI. FAR CDECL (fleet [BP+6]), AX = the id of the planet the fleet was
  * sent to, or 0xffff for none. In this order:
  *  1. A fleet at a planet of the player (fleet.planet_id != 0xffff, 7:0x01e4) whose 9:0x45aa rating is above 0x19 and
- *     whose resource surface_amounts_maybe[3] is at least 1000 "loads" cargo: the cargo room left is 10:0x292a(fleet, 2) minus the
- *     three cargo dwords, at most a twentieth of surface_amounts_maybe[3]. The planet's surface_amounts_maybe[3] is lowered by that amount and put
+ *     whose resource surface_cargo[3] is at least 1000 "loads" cargo: the cargo room left is 10:0x292a(fleet, 2) minus the
+ *     three cargo dwords, at most a twentieth of surface_cargo[3]. The planet's surface_cargo[3] is lowered by that amount and put
  *     back around two calls of 9:0x4de8, to measure how much the player's rating of it changes. Over the object
  *     pointer list the planet within squared distance 0x9c40 whose info slot bit 0 of byte +0xe is clear and that
  *     gains most from the amount (the weights 3, 6, 9 and 12 percent by distance 0x9c4, 0x2710, 0x57e4) is the target
  *     when the gain is large enough (against thresholds by the turn): the fleet is selected, 18:0x0750 (kind 3) and
  *     7:0x153e are queued and that slot's bit is set.
- *  2. Otherwise, a fleet at some planet whose first resource (surface_amounts_maybe[kind]) of 2500 or more is `kind`: the planet
+ *  2. Otherwise, a fleet at some planet whose first resource (surface_cargo[kind]) of 2500 or more is `kind`: the planet
  *     within range with the smallest value of that resource below 1000 is the target when it is below 200; the cargo
  *     room (at most a fifth of the resource) is queued with 18:0x0750 (kind `kind`) and 7:0x153e.
  *  3. Otherwise the planet within range with the best 9:0x45aa rating, lowered by 2, 4 or 6 for distances above 50, 100
@@ -452,23 +448,23 @@ uint16_t ai5_choose_target_planet(uint32_t fleet)
   uint16_t answer = 0xffff;
   bool found = false;
   if (FLEET(fseg, foff)->planet_id != 0xffff) {
-    here = CALL_ORIG(7, 0x01e4, FAR_CDECL, 1, FLEET(fseg, foff)->planet_id);
+    here = CALL(planet_by_id, FLEET(fseg, foff)->planet_id);
     /* part 1: load cargo at one of the player's rich planets */
     do {
       if (here == 0 || PLANET(FP_SEG(here), FP_OFF(here))->owner != g_current_player) break;
       const uint16_t hseg = FP_SEG(here), hoff = FP_OFF(here);
-      if ((int16_t)CALL_ORIG(9, 0x45aa, FAR_CDECL, 2, hoff, hseg) <= 0x19) break;
-      if ((int32_t)PLANET(hseg, hoff)->surface_amounts_maybe[3] < 0x3e8) break;
-      uint32_t amount = CALL_ORIG(10, 0x292a, FAR_CDECL, 3, foff, fseg, 2);
+      if (CALLS(planet_capacity_percent, hoff, hseg) <= 0x19) break;
+      if ((int32_t)PLANET(hseg, hoff)->surface_cargo[3] < 0x3e8) break;
+      uint32_t amount = CALL(fleet_fuel_capacity, foff, fseg, 2);
       for (uint16_t k = 0; k < 3; k++) amount = amount - FLEET(fseg, foff)->cargo[k];
-      const uint32_t share = (uint32_t)((int32_t)PLANET(hseg, hoff)->surface_amounts_maybe[3] / 0x14);
+      const uint32_t share = (uint32_t)((int32_t)PLANET(hseg, hoff)->surface_cargo[3] / 0x14);
       if ((int32_t)share < (int32_t)amount) amount = share;
       if ((int32_t)amount <= 0) break;
       /* the rating change that giving the amount away would bring: the planet's value is lowered and put back */
-      uint16_t base = (uint16_t)CALL_ORIG(9, 0x4de8, FAR_CDECL, 3, hoff, hseg, g_current_player);
-      PLANET(hseg, hoff)->surface_amounts_maybe[3] = PLANET(hseg, hoff)->surface_amounts_maybe[3] - amount;
-      base = (uint16_t)(base - (uint16_t)CALL_ORIG(9, 0x4de8, FAR_CDECL, 3, hoff, hseg, g_current_player));
-      PLANET(hseg, hoff)->surface_amounts_maybe[3] = PLANET(hseg, hoff)->surface_amounts_maybe[3] + amount;
+      uint16_t base = CALL16(planet_resources_per_year, hoff, hseg, g_current_player);
+      PLANET(hseg, hoff)->surface_cargo[3] = PLANET(hseg, hoff)->surface_cargo[3] - amount;
+      base = (uint16_t)(base - CALL16(planet_resources_per_year, hoff, hseg, g_current_player));
+      PLANET(hseg, hoff)->surface_cargo[3] = PLANET(hseg, hoff)->surface_cargo[3] + amount;
       uint16_t best_gain = 0;
       for (uint16_t i = 0; (int16_t)i < (int16_t)g_object_ptr_count; i++) {
         const uint32_t planet = object_ptr(i);
@@ -480,10 +476,10 @@ uint16_t ai5_choose_target_planet(uint32_t fleet)
         if (dist2 > 0x9c40) continue;
         const int16_t percent = dist2 > 0x57e4 ? 12 : dist2 > 0x2710 ? 9 : dist2 > 0x9c4 ? 6 : 3;
         const uint32_t gain = (uint32_t)((int32_t)((uint32_t)(int32_t)percent * amount) / -100) + amount;
-        PLANET(pseg, poff)->surface_amounts_maybe[3] = PLANET(pseg, poff)->surface_amounts_maybe[3] + gain;
-        uint16_t rating = (uint16_t)CALL_ORIG(9, 0x4de8, FAR_CDECL, 3, poff, pseg, g_current_player);
-        PLANET(pseg, poff)->surface_amounts_maybe[3] = PLANET(pseg, poff)->surface_amounts_maybe[3] - gain;
-        rating = (uint16_t)(rating - (uint16_t)CALL_ORIG(9, 0x4de8, FAR_CDECL, 3, poff, pseg, g_current_player));
+        PLANET(pseg, poff)->surface_cargo[3] = PLANET(pseg, poff)->surface_cargo[3] + gain;
+        uint16_t rating = CALL16(planet_resources_per_year, poff, pseg, g_current_player);
+        PLANET(pseg, poff)->surface_cargo[3] = PLANET(pseg, poff)->surface_cargo[3] - gain;
+        rating = (uint16_t)(rating - CALL16(planet_resources_per_year, poff, pseg, g_current_player));
         if ((int16_t)rating > (int16_t)best_gain) {
           best_gain = rating;
           target = planet;
@@ -493,9 +489,9 @@ uint16_t ai5_choose_target_planet(uint32_t fleet)
       if ((int16_t)(uint16_t)(base + 5) > (int16_t)best_gain) break;
       if (!((int16_t)(uint16_t)(base + 0xa) <= (int16_t)best_gain) && g_current_turn > 0x50) break;
       if (!((int16_t)(uint16_t)(base + 0xf) <= (int16_t)best_gain) && g_current_turn > 0xa0) break;
-      (void)CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 2, FLEET(fseg, foff)->id);
-      (void)CALL_ORIG(18, 0x0750, FAR_CDECL, 6, 1, FLEET(fseg, foff)->planet_id, 2, FLEET(fseg, foff)->id, 3, (uint16_t)amount);
-      (void)CALL_ORIG(7, 0x153e, FAR_CDECL, 2, FLEET(fseg, foff)->id, 0x4b8c);
+      (void)CALL(select_object, 2, FLEET(fseg, foff)->id);
+      (void)CALL(move_cargo, 1, FLEET(fseg, foff)->planet_id, 2, FLEET(fseg, foff)->id, 3, (uint16_t)amount);
+      (void)CALL(fleet_record_io, FLEET(fseg, foff)->id, 0x4b8c);
       *planet_info_byte(PLANET(FP_SEG(target), FP_OFF(target))->id, 0xe) |= 1;
       found = true;
     } while (0);
@@ -504,7 +500,7 @@ uint16_t ai5_choose_target_planet(uint32_t fleet)
       if (found || here == 0) break;
       const uint16_t hseg = FP_SEG(here), hoff = FP_OFF(here);
       uint16_t kind = 0;
-      while (kind <= 2 && (int32_t)PLANET(hseg, hoff)->surface_amounts_maybe[kind] < 0x9c4) kind++;
+      while (kind <= 2 && (int32_t)PLANET(hseg, hoff)->surface_cargo[kind] < 0x9c4) kind++;
       if ((int16_t)kind > 2) break;
       int32_t poorest = 1000;
       target = 0;
@@ -515,19 +511,19 @@ uint16_t ai5_choose_target_planet(uint32_t fleet)
         if (planet == here) continue;
         const int32_t dist2 = (int32_t)DIST2(FLEET(fseg, foff)->xy, planet_xy_at((uint16_t)(PLANET(pseg, poff)->id << 2)));
         if (dist2 > 0x9c40) continue;
-        const int32_t value = (int32_t)PLANET(pseg, poff)->surface_amounts_maybe[kind];
+        const int32_t value = (int32_t)PLANET(pseg, poff)->surface_cargo[kind];
         if (value >= poorest) continue;
         poorest = value;
         target = planet;
       }
       if (target == 0 || poorest >= 0xc8) break;
-      uint32_t amount = CALL_ORIG(10, 0x292a, FAR_CDECL, 3, foff, fseg, 2);
+      uint32_t amount = CALL(fleet_fuel_capacity, foff, fseg, 2);
       for (uint16_t k = 0; k < 3; k++) amount = amount - FLEET(fseg, foff)->cargo[k];
-      const uint32_t share = (uint32_t)((int32_t)PLANET(hseg, hoff)->surface_amounts_maybe[kind] / 5);
+      const uint32_t share = (uint32_t)((int32_t)PLANET(hseg, hoff)->surface_cargo[kind] / 5);
       if ((int32_t)share < (int32_t)amount) amount = share;
-      if ((int32_t)amount > 0) (void)CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 2, FLEET(fseg, foff)->id);
-      (void)CALL_ORIG(18, 0x0750, FAR_CDECL, 6, 1, FLEET(fseg, foff)->planet_id, 2, FLEET(fseg, foff)->id, kind, (uint16_t)amount);
-      (void)CALL_ORIG(7, 0x153e, FAR_CDECL, 2, FLEET(fseg, foff)->id, 0x4b8c);
+      if ((int32_t)amount > 0) (void)CALL(select_object, 2, FLEET(fseg, foff)->id);
+      (void)CALL(move_cargo, 1, FLEET(fseg, foff)->planet_id, 2, FLEET(fseg, foff)->id, kind, (uint16_t)amount);
+      (void)CALL(fleet_record_io, FLEET(fseg, foff)->id, 0x4b8c);
       found = true;
     } while (0);
   }
@@ -540,7 +536,7 @@ uint16_t ai5_choose_target_planet(uint32_t fleet)
       if (planet == here) continue;
       const int32_t dist2 = (int32_t)DIST2(FLEET(fseg, foff)->xy, planet_xy_at((uint16_t)(PLANET(FP_SEG(planet), FP_OFF(planet))->id << 2)));
       if (dist2 > 0x9c40) continue;
-      uint16_t rating = (uint16_t)CALL_ORIG(9, 0x45aa, FAR_CDECL, 2, FP_OFF(planet), FP_SEG(planet));
+      uint16_t rating = CALL16(planet_capacity_percent, FP_OFF(planet), FP_SEG(planet));
       if (dist2 > 0x57e4) rating = (uint16_t)(rating - 6);
       else if (dist2 > 0x2710) rating = (uint16_t)(rating - 4);
       else if (dist2 > 0x9c4) rating = (uint16_t)(rating - 2);
@@ -565,8 +561,8 @@ uint16_t ai5_choose_target_planet(uint32_t fleet)
     ORDER.flags = (uint16_t)(ORDER.flags | 0x1000);
     ORDER.flags = (uint16_t)((ORDER.flags & 0xff4f) | 0x40);
     for (uint16_t k = 0; k < 4; k++) /* the words at record offsets 8 to 0xe get 2 in their top nibble */
-      BP_LOCAL(uint16_t, -0x28 + 2 * k) = (uint16_t)((BP_LOCAL(uint16_t, -0x28 + 2 * k) & 0x0fff) | 0x2000);
-    if ((uint16_t)CALL_ORIG(18, 0x2664, FAR_CDECL, 4, foff, fseg, (uint16_t)(rt_bp - 0x30), 0) != 0)
+      BP_LOCAL(uint16_ua, -0x28 + 2 * k) = (uint16_t)((BP_LOCAL(uint16_ua, -0x28 + 2 * k) & 0x0fff) | 0x2000);
+    if (CALL16(set_fleet_destination, foff, fseg, (uint16_t)(rt_bp - 0x30), 0) != 0)
       answer = PLANET(tseg, toff)->id;
   }
   FRAME_LEAVE();
@@ -580,13 +576,13 @@ static void ai5_redesign_from(uint16_t src, uint16_t slot, int16_t buf)
 {
   memcpy(LIN(MK_FP(rt_ss, (uint16_t)(rt_bp + buf))), design_slot(src), sizeof(struct ShipDesign));
   BP_LOCAL(struct ShipDesign, buf).flags = (uint8_t)(BP_LOCAL(struct ShipDesign, buf).flags | 2);
-  (void)CALL_ORIG(18, 0x0630, FAR_CDECL, 2, (uint16_t)(rt_bp + buf), slot);
+  (void)CALL(commit_design_to_slot_maybe, (uint16_t)(rt_bp + buf), slot);
 }
 
 /* ai5_create_designs: 20:0x1da0 (Ghidra FUN_1098_1da0, alias fn_20_1da0), 1254 bytes. ENTER 0xa0,0;
  * PUSH DI; PUSH SI. FAR CDECL, no arguments, no result. The type-5 player's new ship designs: for the
  * slots of the design record array (DS_DEFAULT_SHIP_DESIGNS) whose flags have bit 1 set (and further
- * conditions on the turn, the previous slot's stamp word turn_stamp_maybe and the player's tech levels) it asks
+ * conditions on the turn, the previous slot's stamp word turn_designed and the player's tech levels) it asks
  * 18:0x0000(slot | kind << 16, part list in this segment's code, see cs_tab) to build a design; several slots
  * try up to 5 random part lists (8:0x8730) until 18:0x0000 answers non-zero. Slots 0, 1 and 2 are first copied to
  * the local buffer BP-0x9e with bit 1 of the flags set and given to 18:0x0630 (with the slot number).
@@ -615,17 +611,17 @@ void ai5_create_designs(void)
   }
   if ((design_slot(10)->flags & 2) != 0 && MSG(0x0a, 2, 0x1d89) == 0) (void)MSG(0x0a, 1, 0x1d89);
   if ((design_slot(11)->flags & 2) != 0) (void)MSG(0x0b, 2, 0x1d89);
-  if (g_current_turn < 0x14 && (design_slot(2)->flags & 2) == 0 && design_slot(2)->build_progress_maybe == 0) ai5_redesign_from(2, 2, -0x9e);
+  if (g_current_turn < 0x14 && (design_slot(2)->flags & 2) == 0 && design_slot(2)->total_remaining == 0) ai5_redesign_from(2, 2, -0x9e);
   for (uint16_t slot = 2; slot <= 4; slot++) {
     if ((design_slot(slot)->flags & 2) == 0) continue;
-    if (slot != 2 && (uint16_t)(g_current_turn - design_slot(slot - 1)->turn_stamp_maybe) <= 0x14) continue;
+    if (slot != 2 && (uint16_t)(g_current_turn - design_slot(slot - 1)->turn_designed) <= 0x14) continue;
     for (uint16_t tries = 0; (int16_t)tries < 5; tries++)
       if (MSG(slot, 7, (uint16_t)(0x1d8b + 2 * RAND(4))) != 0) break;
   }
   if (g_current_turn < 0x28 && (design_slot(7)->flags & 2) != 0) (void)MSG(7, 0x0f, 0x1d81);
   {
     const uint16_t a[] = {(uint16_t)(rt_bp - 0x10), 1, 0x0f};
-    if ((uint16_t)far_call(2, 0x50d8, a, 3) == 1 && (design_slot(1)->flags & 2) == 0 && design_slot(1)->build_progress_maybe == 0 &&
+    if ((uint16_t)far_call(2, 0x50d8, a, 3) == 1 && (design_slot(1)->flags & 2) == 0 && design_slot(1)->total_remaining == 0 &&
         design_slot(1)->slots[0].item != 0x0f) {
       ai5_redesign_from(1, 1, -0x9e);
       (void)MSG(1, 0x0f, 0x1d81);
@@ -633,7 +629,7 @@ void ai5_create_designs(void)
   }
   for (uint16_t slot = 5; slot <= 7; slot++) {
     if ((design_slot(slot)->flags & 2) == 0) continue;
-    if (slot != 5 && ((design_slot(slot - 1)->flags & 2) != 0 || (uint16_t)(g_current_turn - design_slot(slot - 1)->turn_stamp_maybe) <= 0x14))
+    if (slot != 5 && ((design_slot(slot - 1)->flags & 2) != 0 || (uint16_t)(g_current_turn - design_slot(slot - 1)->turn_designed) <= 0x14))
       continue;
     uint16_t first_list = slot == 5 ? 0x0b : 0x0f;
     if (slot == 7) first_list = (uint16_t)(((RAND(2) == 0) ? 4 : 0) + 0x0b);
@@ -644,11 +640,11 @@ void ai5_create_designs(void)
   }
   for (uint16_t slot = 8; slot <= 9; slot++) {
     if ((design_slot(slot)->flags & 2) == 0 || tech_level(g_current_player, 1) < 0x0e) continue;
-    if (slot != 8 && ((design_slot(slot - 1)->flags & 2) != 0 || (uint16_t)(g_current_turn - design_slot(slot - 1)->turn_stamp_maybe) <= 0x0f))
+    if (slot != 8 && ((design_slot(slot - 1)->flags & 2) != 0 || (uint16_t)(g_current_turn - design_slot(slot - 1)->turn_designed) <= 0x0f))
       continue;
     if (MSG(slot, 9, 0x1d7f) == 0) (void)MSG(slot, 0x13, (uint16_t)(0x1d59 + 2 * (slot == 8 ? 8 : 9)));
   }
-  if (design_slot(0)->hull != 5 && (uint8_t)(player_row(g_current_player)->status_flags & 0x1c) > 4 && design_slot(0)->build_progress_maybe == 0 &&
+  if (design_slot(0)->hull != 5 && (uint8_t)(player_row(g_current_player)->status_flags & 0x1c) > 4 && design_slot(0)->total_remaining == 0 &&
       tech_level(g_current_player, 5) >= 4 && tech_level(g_current_player, 4) >= 5 && tech_level(g_current_player, 3) >= 6 && tech_level(g_current_player, 2) >= 6 && tech_level(g_current_player, 0) >= 6) {
     ai5_redesign_from(0, 0, -0x9e);
     (void)MSG(0, 5, 0x1d6d);
@@ -714,11 +710,11 @@ void ai5_turn(uint16_t turn_arg)
   /* ---- 1. the strength limits, the budgets and the designs ---- */
   PLAYER_LEVEL = (uint16_t)((player_row(g_current_player)->status_flags & 0x1c) >> 2);
   /* 18:0x28fc(table 20:0x1d97, 8, flag 0xf0000) */
-  SAVED_STATE = (uint16_t)CALL_ORIG(18, 0x28fc, FAR_CDECL, 5, 0x1d97, SEG_SEL(20), 8, 0, 0x0f);
+  SAVED_STATE = CALL16(choose_research, 0x1d97, SEG_SEL(20), 8, 0, 0x0f);
   if (g_current_turn < 0x28 || ((design_slot(7)->flags & 2) == 0 && design_slot(7)->hull == 0x0f)) {
     SLOT7_CLAIMED = 1;
     const uint16_t request[] = {(uint16_t)(rt_bp - 0x10), 1, 0x0f};
-    if ((uint16_t)far_call(2, 0x50d8, request, 3) == 1 && design_slot(7)->build_progress_maybe == 0) {
+    if ((uint16_t)far_call(2, 0x50d8, request, 3) == 1 && design_slot(7)->total_remaining == 0) {
       ai5_redesign_from(7, 7, -0x13c);
       SLOT7_CLAIMED = 0;
     }
@@ -726,10 +722,10 @@ void ai5_turn(uint16_t turn_arg)
     SLOT7_CLAIMED = 0;
   }
   DESIGN_BOUND = (uint16_t)(7 - SLOT7_CLAIMED);
-  (void)CALL_ORIG(18, 0x36aa, FAR_CDECL, 1, SLOT7_CLAIMED != 0 ? 0x37c : 0x3fc);
-  (void)CALL_ORIG(18, 0x36aa, FAR_CDECL, 1, 1);
-  (void)CALL_ORIG(18, 0x36aa, FAR_CDECL, 1, 0xc000);
-  (void)CALL_ORIG(18, 0x36aa, FAR_CDECL, 1, 0x3000);
+  (void)CALL(merge_fleets_of_designs, SLOT7_CLAIMED != 0 ? 0x37c : 0x3fc);
+  (void)CALL(merge_fleets_of_designs, 1);
+  (void)CALL(merge_fleets_of_designs, 0xc000);
+  (void)CALL(merge_fleets_of_designs, 0x3000);
   {
     /* the strength limits by the turn */
     uint16_t limit = 6;
@@ -750,10 +746,10 @@ void ai5_turn(uint16_t turn_arg)
   memset(LIN(MK_FP(rt_ss, (uint16_t)(rt_bp - 0x60))), 0, 16);
   if (g_current_turn < 0x78) BUDGET = 0x32;
   else BUDGET = (g_current_turn < 0xc8) ? 0x46 : 0x64;
-  BUDGET_ANSWER = (uint16_t)CALL_ORIG(18, 0x5d3c, FAR_CDECL, 5, 0x0c, 0x0d, BUDGET, (uint16_t)(rt_bp - 0x94), (uint16_t)(rt_bp - 0x60));
+  BUDGET_ANSWER = CALL16(design_range_summary_maybe, 0x0c, 0x0d, BUDGET, (uint16_t)(rt_bp - 0x94), (uint16_t)(rt_bp - 0x60));
   for (uint16_t slot = 12; slot <= 13; slot++)
     if (WANTED(slot) != 0 && (design_slot(slot)->flags & 2) == 0 && design_slot(slot)->hull == 0x1d) WANTED(slot) = 0;
-  (void)CALL_ORIG(18, 0x5d3c, FAR_CDECL, 5, 0x0e, 0x0f, 0x1388, (uint16_t)(rt_bp - 0x9c), (uint16_t)(rt_bp - 0x60));
+  (void)CALL(design_range_summary_maybe, 0x0e, 0x0f, 0x1388, (uint16_t)(rt_bp - 0x9c), (uint16_t)(rt_bp - 0x60));
   if ((design_slot(15)->flags & 2) == 0) {
     const uint16_t request[] = {(uint16_t)(rt_bp - 0x10), 0x80, 6};
     if ((uint16_t)far_call(2, 0x50d8, request, 3) == 1) {
@@ -765,38 +761,38 @@ void ai5_turn(uint16_t turn_arg)
         if ((uint16_t)far_call(2, 0x50d8, request15, 3) == 1 && design_slot(14)->slots[0].item != 0x0f) pick = 15;
       }
       if (pick >= 0) {
-        if (design_slot((uint16_t)pick)->build_progress_maybe != 0) WANTED(0x0e) = 3;
+        if (design_slot((uint16_t)pick)->total_remaining != 0) WANTED(0x0e) = 3;
         else ai5_redesign_from((uint16_t)pick, (uint16_t)pick, -0x13c);
       }
     }
   }
-  (void)CALL_ORIG(18, 0x5d3c, FAR_CDECL, 5, 0x0a, 0x0b, BUDGET, (uint16_t)(rt_bp - 0x96), (uint16_t)(rt_bp - 0x60));
-  (void)CALL_ORIG(18, 0x5d3c, FAR_CDECL, 5, 0x08, 0x09, BUDGET, (uint16_t)(rt_bp - 0x92), (uint16_t)(rt_bp - 0x60));
-  (void)CALL_ORIG(18, 0x5d3c, FAR_CDECL, 5, 0x02, 0x04, BUDGET, (uint16_t)(rt_bp - 0x98), (uint16_t)(rt_bp - 0x60));
-  (void)CALL_ORIG(18, 0x5d3c, FAR_CDECL, 5, 0x05, DESIGN_BOUND, BUDGET, (uint16_t)(rt_bp - 0x9a), (uint16_t)(rt_bp - 0x60));
+  (void)CALL(design_range_summary_maybe, 0x0a, 0x0b, BUDGET, (uint16_t)(rt_bp - 0x96), (uint16_t)(rt_bp - 0x60));
+  (void)CALL(design_range_summary_maybe, 0x08, 0x09, BUDGET, (uint16_t)(rt_bp - 0x92), (uint16_t)(rt_bp - 0x60));
+  (void)CALL(design_range_summary_maybe, 0x02, 0x04, BUDGET, (uint16_t)(rt_bp - 0x98), (uint16_t)(rt_bp - 0x60));
+  (void)CALL(design_range_summary_maybe, 0x05, DESIGN_BOUND, BUDGET, (uint16_t)(rt_bp - 0x9a), (uint16_t)(rt_bp - 0x60));
   if (g_current_turn > 0x50) {
-    (void)CALL_ORIG(18, 0x5bae, FAR_CDECL, 1, (uint16_t)(rt_bp - 0x60));
+    (void)CALL(split_fleets_by_design_maybe, (uint16_t)(rt_bp - 0x60));
     memset(LIN(MK_FP(rt_ss, (uint16_t)(rt_bp - 0x6a))), 0, 10);
     SCRATCH(0) = 2;
-    (void)CALL_ORIG(18, 0x5bae, FAR_CDECL, 1, (uint16_t)(rt_bp - 0x6a));
+    (void)CALL(split_fleets_by_design_maybe, (uint16_t)(rt_bp - 0x6a));
     memset(LIN(MK_FP(rt_ss, (uint16_t)(rt_bp - 0x6a))), 0, 10);
     SCRATCH(1) = 2;
-    (void)CALL_ORIG(18, 0x5bae, FAR_CDECL, 1, (uint16_t)(rt_bp - 0x6a));
+    (void)CALL(split_fleets_by_design_maybe, (uint16_t)(rt_bp - 0x6a));
     memset(LIN(MK_FP(rt_ss, (uint16_t)(rt_bp - 0x6a))), 0, 10);
     WANTED(5) = 2;
     WANTED(4) = 2;
-    (void)CALL_ORIG(18, 0x5bae, FAR_CDECL, 1, (uint16_t)(rt_bp - 0x6a));
+    (void)CALL(split_fleets_by_design_maybe, (uint16_t)(rt_bp - 0x6a));
     memset(LIN(MK_FP(rt_ss, (uint16_t)(rt_bp - 0x6a))), 0, 10);
     WANTED(1) = 2;
     WANTED(0) = 2;
-    (void)CALL_ORIG(18, 0x5bae, FAR_CDECL, 1, (uint16_t)(rt_bp - 0x6a));
+    (void)CALL(split_fleets_by_design_maybe, (uint16_t)(rt_bp - 0x6a));
   }
   (void)far_call(20, 0x1da0, NULL, 0);
-  (void)CALL_ORIG(18, 0x4912, FAR_CDECL, 1, (uint16_t)(rt_bp - 0x6a));
+  (void)CALL(starbase_design_states, (uint16_t)(rt_bp - 0x6a));
   dwr16(0x5392, (uint16_t)(rt_bp - 0x6a)); /* DS:0x5392 is only g_DAT_1110_5392 in src/globals.h: no name to use */
-  STAT_80 = (uint16_t)CALL_ORIG(18, 0x2ba6, FAR_CDECL, 1, (uint16_t)(rt_bp - 0x7a));
+  STAT_80 = CALL16(wants_colony_ship, (uint16_t)(rt_bp - 0x7a));
   DESIGN_NO = (design_slot(1)->slots[0].item == 0x0f || (design_slot(7)->flags & 2) != 0 || design_slot(7)->hull != 0x0f) ? 1 : 7;
-  if (DESIGN_NO == 1 && SLOT7_CLAIMED != 0 && (uint16_t)(g_current_turn - design_slot(1)->turn_stamp_maybe) > 5) WANTED(7) = 2;
+  if (DESIGN_NO == 1 && SLOT7_CLAIMED != 0 && (uint16_t)(g_current_turn - design_slot(1)->turn_designed) > 5) WANTED(7) = 2;
 
   /* ---- 2. count the player's fleets by their ship designs ---- */
   clear_info_bytes(0xe);
@@ -857,10 +853,10 @@ void ai5_turn(uint16_t turn_arg)
   for (uint16_t i = 0; (int16_t)i < (int16_t)g_object_ptr_count; i++) {
     const uint32_t planet = object_ptr(i);
     if (planet == 0) break;
-    if ((PL(planet)->flags & 2) == 0 || (int32_t)PL(planet)->surface_amounts_maybe[3] < 0xc8) continue;
+    if ((PL(planet)->flags & 2) == 0 || (int32_t)PL(planet)->surface_cargo[3] < 0xc8) continue;
     const uint16_t kind = (uint16_t)(PL(planet)->starbase & 0xf);
     if (kind == 0 || (kind == 1 && g_current_turn > 0x19)) continue;
-    (void)CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 1, PL(planet)->id);
+    (void)CALL(select_object, 1, PL(planet)->id);
     if (PL(planet)->queue != 0 && FAR_REC(struct ProdQueueHdr, FP_SEG(PL(planet)->queue), FP_OFF(PL(planet)->queue))->count >= 0x18) continue;
 
     /* the planet can build: queue what the rules ask for, then commit the queue */
@@ -869,14 +865,14 @@ void ai5_turn(uint16_t turn_arg)
       (void)far_call(26, 0x0100, &turn_arg, 1);
       QUEUE_CHANGED = 0;
       if (production_list_has(match_finished_ship)) break; /* flushes the unchanged queue */
-      RATING_GAIN = (uint16_t)CALL_ORIG(9, 0x4de8, FAR_CDECL, 3, FP_OFF(planet), FP_SEG(planet), g_current_player);
+      RATING_GAIN = CALL16(planet_resources_per_year, FP_OFF(planet), FP_SEG(planet), g_current_player);
       /* a rich planet and a poor neighbour: queue a transfer (a share of the resource) */
       if (g_current_turn > 0x78 &&
-          (int16_t)CALL_ORIG(9, 0x4f76, FAR_CDECL, 3, FP_OFF(planet), FP_SEG(planet), (uint16_t)(rt_bp - 0x72)) >= 0x0a &&
-          (int32_t)PL(planet)->surface_amounts_maybe[3] > 0x2710 && RAND(4) == 0 && !production_list_has(match_item_3800)) {
+          CALLS(planet_mass_driver_warp, FP_OFF(planet), FP_SEG(planet), (uint16_t)(rt_bp - 0x72)) >= 0x0a &&
+          (int32_t)PL(planet)->surface_cargo[3] > 0x2710 && RAND(4) == 0 && !production_list_has(match_item_3800)) {
         const uint16_t start = RAND(3);
         uint16_t index = start;
-        while ((int16_t)(uint16_t)(start + 3) > (int16_t)index && (int32_t)PL(planet)->surface_amounts_maybe[(int16_t)index % 3] <= 0x1388) index++;
+        while ((int16_t)(uint16_t)(start + 3) > (int16_t)index && (int32_t)PL(planet)->surface_cargo[(int16_t)index % 3] <= 0x1388) index++;
         if ((uint16_t)(start - index) != 0xfffd) {
           const uint16_t kind3 = (uint16_t)((int16_t)index % 3);
           uint32_t best = 0;
@@ -884,21 +880,21 @@ void ai5_turn(uint16_t turn_arg)
           for (uint16_t k = 0; (int16_t)k < (int16_t)g_object_ptr_count; k++) {
             const uint32_t candidate = object_ptr(k);
             if (candidate == 0) break;
-            if ((int32_t)PL(candidate)->surface_amounts_maybe[kind3] >= (int32_t)best_value) continue;
-            if ((int16_t)CALL_ORIG(9, 0x4f76, FAR_CDECL, 3, FP_OFF(candidate), FP_SEG(candidate), (uint16_t)(rt_bp - 0x72)) < 0x0a) continue;
+            if ((int32_t)PL(candidate)->surface_cargo[kind3] >= (int32_t)best_value) continue;
+            if (CALLS(planet_mass_driver_warp, FP_OFF(candidate), FP_SEG(candidate), (uint16_t)(rt_bp - 0x72)) < 0x0a) continue;
             const uint32_t dist2 = DIST2(planet_xy_at((uint16_t)(PL(planet)->id << 2)), planet_xy_at((uint16_t)(PL(candidate)->id << 2)));
             if (!((int32_t)dist2 < 0x16444)) continue;
-            best_value = PL(candidate)->surface_amounts_maybe[kind3];
+            best_value = PL(candidate)->surface_cargo[kind3];
             best = candidate;
           }
-          int32_t share = (int32_t)PL(planet)->surface_amounts_maybe[kind3] / 5;
+          int32_t share = (int32_t)PL(planet)->surface_cargo[kind3] / 5;
           if (best != 0 && share > (int32_t)best_value) {
             if (share > 0x4e20) share = 0x4e20;
-            (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, (uint16_t)(kind3 + 0x0e), (uint16_t)(share / 100), 1, 1);
+            (void)CALL(queue_production, (uint16_t)(kind3 + 0x0e), (uint16_t)(share / 100), 1, 1);
             flush_queue(1);
             g_cursor_what_word = (uint16_t)((g_cursor_what_word & 0xdfff) | 0x1c00);
             g_cursor_what_word = (uint16_t)(g_cursor_what_word ^ (uint16_t)(((uint16_t)(PL(best)->id + 1) ^ g_cursor_what_word) & 0x03ff));
-            (void)CALL_ORIG(7, 0x0358, FAR_CDECL, 2, 0xffff, 0x4c08);
+            (void)CALL(planet_record_io, 0xffff, 0x4c08);
             flush = false; /* the planet is done: the queue was committed above */
             break;
           }
@@ -909,7 +905,7 @@ void ai5_turn(uint16_t turn_arg)
         quarter = (uint16_t)((int16_t)(uint16_t)(quarter + ((int16_t)quarter < 0 ? 3 : 0)) >> 2);
         if ((int16_t)quarter > (int16_t)N_D10_11 && RAND(3) == 0) {
           N_D10_11 = (uint16_t)(N_D10_11 + 1);
-          (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, CHOICE_0A, 1, 2, 1);
+          (void)CALL(queue_production, CHOICE_0A, 1, 2, 1);
           QUEUE_CHANGED = 1;
         }
       }
@@ -921,32 +917,32 @@ void ai5_turn(uint16_t turn_arg)
       if (!skip_surface) {
         bool low = false;
         for (uint16_t k = 0; (int16_t)k <= 2; k++)
-          if ((int32_t)PL(planet)->surface_amounts_maybe[k] < 0x1e) low = true;
+          if ((int32_t)PL(planet)->surface_cargo[k] < 0x1e) low = true;
         if (low) break; /* the planet is done */
-        if ((uint16_t)CALL_ORIG(18, 0x5fe6, FAR_CDECL, 2, FP_OFF(planet), FP_SEG(planet)) != 0) {
+        if (CALL16(nearest_free_planet_check_maybe, FP_OFF(planet), FP_SEG(planet)) != 0) {
           STAT_7A = (uint16_t)(STAT_7A + 1);
-          (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, DESIGN_NO, 1, 2, 1);
+          (void)CALL(queue_production, DESIGN_NO, 1, 2, 1);
           QUEUE_CHANGED = 1;
           if (g_current_turn < 5) break;
-          const uint32_t pop = PL(planet)->surface_amounts_maybe[3];
+          const uint32_t pop = PL(planet)->surface_cargo[3];
           const int16_t rate = (int16_t)CALL_ORIG(28, 0x41d4, FAR_CDECL, 1, g_current_player);
           const uint32_t product = (uint32_t)(int32_t)rate * pop;
           if (!((int32_t)product <= 0x8fc || (int16_t)RATING_GAIN <= 0x23 || (int16_t)PLAYER_LEVEL <= 0)) {
             STAT_7A = (uint16_t)(STAT_7A + 1);
-            (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, DESIGN_NO, 1, 2, 1);
+            (void)CALL(queue_production, DESIGN_NO, 1, 2, 1);
             if (!((int32_t)product <= 0xe10 || (int16_t)RATING_GAIN <= 0x32 || (int16_t)PLAYER_LEVEL <= 1))
-              (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, DESIGN_NO, 1, 2, 1);
+              (void)CALL(queue_production, DESIGN_NO, 1, 2, 1);
           }
         }
       }
       /* the design-CHOICE_0E rule: another warship when the planet has none under way */
-      if (CHOICE_0E != 0xffff && (int16_t)N_D14_15 < 0x3c && design_slot(CHOICE_0E)->build_progress_maybe < 0x1388 && RAND(2) == 0) {
+      if (CHOICE_0E != 0xffff && (int16_t)N_D14_15 < 0x3c && design_slot(CHOICE_0E)->total_remaining < 0x1388 && RAND(2) == 0) {
         uint32_t rate = 0;
         for (uint16_t k = 0; (int16_t)k < (int16_t)g_fleet_count; k++) {
           const uint32_t fleet = fleet_ptr(k);
           if (fleet == 0) break;
           if (FL(fleet)->planet_id != PL(planet)->id) continue;
-          if ((int16_t)fleet_ships(fleet, CHOICE_0E) <= 0) continue;
+          if ((int16_t)fleet_ships_at(fleet, CHOICE_0E) <= 0) continue;
           if (FL(fleet)->owner != g_current_player) continue;
           const uint16_t a[] = {FP_OFF(fleet), FP_SEG(fleet)};
           rate = far_call(16, 0x193e, a, 2);
@@ -956,13 +952,13 @@ void ai5_turn(uint16_t turn_arg)
           const uint16_t value = (uint16_t)(3 * (int16_t)planet_byte_sum(planet));
           if (((int32_t)(int16_t)value > (int32_t)rate && (int16_t)value > 0x96) || ((int16_t)N_D14_15 < 0x1e && RAND(10) != 0)) {
             N_D14_15 = (uint16_t)(N_D14_15 + 1);
-            (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, CHOICE_0E, 1, 2, 1);
+            (void)CALL(queue_production, CHOICE_0E, 1, 2, 1);
             QUEUE_CHANGED = 1;
           }
         }
       }
       /* the design-0 rule: another item of design 0 when the planet has a fleet of it */
-      if (design_slot(0)->hull == 5 && (int16_t)N_D0 < 0x3c && design_slot(CHOICE_0E)->build_progress_maybe < 0x1d4c && RAND(4) == 0) {
+      if (design_slot(0)->hull == 5 && (int16_t)N_D0 < 0x3c && design_slot(CHOICE_0E)->total_remaining < 0x1d4c && RAND(4) == 0) {
         uint16_t count = 0;
         for (uint16_t k = 0; (int16_t)k < (int16_t)g_fleet_count; k++) {
           const uint32_t fleet = fleet_ptr(k);
@@ -977,7 +973,7 @@ void ai5_turn(uint16_t turn_arg)
           const uint16_t draw = RAND((uint16_t)(count + count + 1));
           if (draw == 0) {
             N_D0 = (uint16_t)(N_D0 + 3);
-            (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, draw, 4, 2, 1);
+            (void)CALL(queue_production, draw, 4, 2, 1);
             QUEUE_CHANGED = 1;
           }
         }
@@ -985,7 +981,7 @@ void ai5_turn(uint16_t turn_arg)
       LOW_THIRD = 0;
       {
         uint16_t first = 0;
-        while ((int16_t)first <= 2 && (int32_t)PL(planet)->surface_amounts_maybe[first] >= 0x1388) first++;
+        while ((int16_t)first <= 2 && (int32_t)PL(planet)->surface_cargo[first] >= 0x1388) first++;
         LOW_THIRD = first == 2 ? 1 : 0;
       }
       /* the design-CHOICE_08 rule */
@@ -1003,15 +999,15 @@ void ai5_turn(uint16_t turn_arg)
         }
         if (order) {
           N_D2_9 = (uint16_t)(N_D2_9 + 2);
-          (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, CHOICE_08, LOW_THIRD == 0 ? 4 : 0x0c, 2, 1);
+          (void)CALL(queue_production, CHOICE_08, LOW_THIRD == 0 ? 4 : 0x0c, 2, 1);
           QUEUE_CHANGED = 1;
           break; /* the planet is done */
         }
       }
       /* the quota rule: the quota items for a planet with enough of everything */
-      if ((int16_t)QUOTA > 0 && (int32_t)PL(planet)->surface_amounts_maybe[3] > 0x2710 && !production_list_has(match_item_3400)) {
+      if ((int16_t)QUOTA > 0 && (int32_t)PL(planet)->surface_cargo[3] > 0x2710 && !production_list_has(match_item_3400)) {
         uint16_t first = 0;
-        while ((int16_t)first <= 2 && (int32_t)PL(planet)->surface_amounts_maybe[first] >= 0x7d0) first++;
+        while ((int16_t)first <= 2 && (int32_t)PL(planet)->surface_cargo[first] >= 0x7d0) first++;
         if (first != 2) {
           const uint16_t sum = planet_byte_sum(planet);
           bool build;
@@ -1020,8 +1016,8 @@ void ai5_turn(uint16_t turn_arg)
           else build = !((int16_t)sum >= 0x3c) && RAND(5) != 0;
           if (build) {
             QUOTA = (uint16_t)(QUOTA - 1);
-            (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, 0x0d, 1, 1, 1);
-            (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, 0x0c, 0x4b, 1, 1);
+            (void)CALL(queue_production, 0x0d, 1, 1, 1);
+            (void)CALL(queue_production, 0x0c, 0x4b, 1, 1);
             QUEUE_CHANGED = 1;
           }
         }
@@ -1031,15 +1027,15 @@ void ai5_turn(uint16_t turn_arg)
           !((int16_t)N_D2_9 >= 0x32 && (int16_t)RATING_GAIN <= 0x7d0) && !(LOW_THIRD == 0 && RAND(3) != 0)) {
         const uint16_t pick = (CHOICE_05 != 0xffff && RAND(3) == 0) ? CHOICE_05 : CHOICE_02;
         N_D2_9 = (uint16_t)(N_D2_9 + 1);
-        (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, pick, LOW_THIRD == 0 ? 2 : 0x0a, 2, 1);
+        (void)CALL(queue_production, pick, LOW_THIRD == 0 ? 2 : 0x0a, 2, 1);
         QUEUE_CHANGED = 1;
         if (LOW_THIRD != 0) break; /* the planet is done */
       }
       /* the build rule: as many items of design CHOICE_0C as the planet can afford (18:0x3558 / 0x3600: its stock and
        * the cost of one item, 7:0x3b60: the design's cost words) */
       if (CHOICE_0C != 0xffff && !((int16_t)(g_current_turn < 0x78 ? 0x50 : 0x3c) <= (int16_t)N_D12_13 || (int16_t)BUDGET_ANSWER >= 0x7d0)) {
-        (void)CALL_ORIG(18, 0x3558, FAR_CDECL, 3, FP_OFF(planet), FP_SEG(planet), (uint16_t)(rt_bp - 0x28));
-        (void)CALL_ORIG(18, 0x3600, FAR_CDECL, 3, FP_OFF(planet), FP_SEG(planet), (uint16_t)(rt_bp - 0x38));
+        (void)CALL(planet_budget, FP_OFF(planet), FP_SEG(planet), (uint16_t)(rt_bp - 0x28));
+        (void)CALL(queue_cost, FP_OFF(planet), FP_SEG(planet), (uint16_t)(rt_bp - 0x38));
         bool affordable = true;
         for (uint16_t k = 0; (int16_t)k < 4; k++) {
           L32(-0x28 + 4 * k) = L32(-0x28 + 4 * k) - L32(-0x38 + 4 * k);
@@ -1049,8 +1045,7 @@ void ai5_turn(uint16_t turn_arg)
           }
         }
         if (affordable) {
-          (void)CALL_ORIG(7, 0x3b60, FAR_CDECL, 4, g_current_player, (uint16_t)(DS_DEFAULT_SHIP_DESIGNS + (uint16_t)(CHOICE_0C * sizeof(struct ShipDesign))),
-                          MEM_SEL_DGROUP, (uint16_t)(rt_bp - 0x50));
+          (void)CALL(design_cost_words_maybe, g_current_player, (uint16_t)(DS_DEFAULT_SHIP_DESIGNS + (uint16_t)(CHOICE_0C * sizeof(struct ShipDesign))), MEM_SEL_DGROUP, (uint16_t)(rt_bp - 0x50));
           uint16_t copies = 0;
           while ((int16_t)copies < 0x14) {
             uint16_t k = 0;
@@ -1063,7 +1058,7 @@ void ai5_turn(uint16_t turn_arg)
           }
           if ((int16_t)copies > 0) {
             QUEUE_CHANGED = 1;
-            (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, CHOICE_0C, copies, 2, 1);
+            (void)CALL(queue_production, CHOICE_0C, copies, 2, 1);
             N_D12_13 = (uint16_t)(N_D12_13 + 1);
           }
         }
@@ -1098,16 +1093,16 @@ void ai5_turn(uint16_t turn_arg)
       if ((int16_t)FL(fleet)->ship_count[0] > 0 && g_current_turn > 0x28) {
         to_tail = false;
         if ((int16_t)FL(fleet)->waypoint_count > 1) {
-          if ((waypoint_of(fleet, 0)->flags & 0xf) != 0) (void)CALL_ORIG(18, 0x3bb4, FAR_CDECL, 3, FP_OFF(fleet), FP_SEG(fleet), 1);
+          if ((waypoint_of(fleet, 0)->flags & 0xf) != 0) (void)CALL(clear_fleet_task, FP_OFF(fleet), FP_SEG(fleet), 1);
           break;
         }
         if (((int16_t)N_D0_START > 0x37 || ((int16_t)N_D0_START > 0x28 && RAND(3) != 0)) &&
-            (uint16_t)CALL_ORIG(18, 0x5e82, FAR_CDECL, 8, FP_OFF(fleet), FP_SEG(fleet), 0, 0, 0x48, 0, 0x6c, 0) != 0)
+            CALL16(follow_nearest_fleet_maybe, FP_OFF(fleet), FP_SEG(fleet), 0, 0, 0x48, 0, 0x6c, 0) != 0)
           break;
         if ((int16_t)FL(fleet)->ship_count[0] >= 7 && RAND(5) == 0) {
-          const uint16_t found = (uint16_t)CALL_ORIG(18, 0x3ad8, FAR_CDECL, 4, FL(fleet)->x, FL(fleet)->y, 0x69, 1);
+          const uint16_t found = CALL16(random_planet_within, FL(fleet)->x, FL(fleet)->y, 0x69, 1);
           if (found != 0xffff && found != FL(fleet)->planet_id) {
-            (void)CALL_ORIG(18, 0x3bb4, FAR_CDECL, 3, FP_OFF(fleet), FP_SEG(fleet), 1);
+            (void)CALL(clear_fleet_task, FP_OFF(fleet), FP_SEG(fleet), 1);
             ORDER_13C.target_id = found;
             ORDER_13C.flags = (uint16_t)((ORDER_13C.flags & 0xf1ff) | 0x0100);
             const uint32_t xy = planet_xy_at((uint16_t)(found << 2));
@@ -1116,7 +1111,7 @@ void ai5_turn(uint16_t turn_arg)
             ORDER_13C.flags = (uint16_t)((ORDER_13C.flags & 0xfff6) | 6);
             ORDER_13C.flags = (uint16_t)(ORDER_13C.flags | 0x1000);
             ORDER_13C.flags = (uint16_t)((ORDER_13C.flags & 0xff4f) | 0x40);
-            (void)CALL_ORIG(18, 0x2664, FAR_CDECL, 4, FP_OFF(fleet), FP_SEG(fleet), (uint16_t)(rt_bp - 0x13c), 0);
+            (void)CALL(set_fleet_destination, FP_OFF(fleet), FP_SEG(fleet), (uint16_t)(rt_bp - 0x13c), 0);
             to_tail = true;
             break;
           }
@@ -1129,7 +1124,7 @@ void ai5_turn(uint16_t turn_arg)
         break;
       }
       if (!((int16_t)FL(fleet)->ship_count[14] > 0 || (int16_t)FL(fleet)->ship_count[15] > 0) || FL(fleet)->waypoint_count != 1) {
-        if ((uint16_t)CALL_ORIG(18, 0x2db2, FAR_CDECL, 2, FP_OFF(fleet), FP_SEG(fleet)) != 0) {
+        if (CALL16(fleet_has_warship, FP_OFF(fleet), FP_SEG(fleet)) != 0) {
           WD(FP_SEG(fleet), FP_OFF(fleet), FLEET_CHAIN_LINK, OWN_CHAIN);
           OWN_CHAIN = fleet;
           uint16_t design = 2;
@@ -1141,7 +1136,7 @@ void ai5_turn(uint16_t turn_arg)
           if (*byte != 0) *byte |= 0x80;
           break;
         }
-        if ((uint16_t)CALL_ORIG(18, 0x2e90, FAR_CDECL, 2, FP_OFF(fleet), FP_SEG(fleet)) == 0) break;
+        if (CALL16(fleet_has_freighter, FP_OFF(fleet), FP_SEG(fleet)) == 0) break;
         uint16_t planet_id = 0xffff;
         if ((int16_t)FL(fleet)->waypoint_count > 1 && (waypoint_of(fleet, 0)->flags & 0xf) == 0) {
           if (waypoint_kind(fleet, 1) == 1) planet_id = waypoint_of(fleet, 1)->target_id;
@@ -1149,16 +1144,16 @@ void ai5_turn(uint16_t turn_arg)
           planet_id = FL(fleet)->planet_id;
         }
         if (planet_id == 0xffff) break;
-        const uint32_t planet = CALL_ORIG(7, 0x01e4, FAR_CDECL, 1, planet_id);
+        const uint32_t planet = CALL(planet_by_id, planet_id);
         if (planet != 0 && PL(planet)->owner == g_current_player) break;
         if (FL(fleet)->cargo[3] != 0) break;
         select_fleet_for_waypoints(fleet);
-        (void)CALL_ORIG(18, 0x3bb4, FAR_CDECL, 3, FP_OFF(fleet), FP_SEG(fleet), 0);
+        (void)CALL(clear_fleet_task, FP_OFF(fleet), FP_SEG(fleet), 0);
         break;
       }
       /* a fleet of designs 14 and 15 with exactly one waypoint */
       if (((int16_t)N_D14_15 > 0x3a || ((int16_t)N_D14_15 > 0x30 && RAND(3) != 0)) &&
-          (uint16_t)CALL_ORIG(18, 0x5e82, FAR_CDECL, 8, FP_OFF(fleet), FP_SEG(fleet), 0x0e, 0x0f, 0x48, 0, 0x6c, 0) != 0) {
+          CALL16(follow_nearest_fleet_maybe, FP_OFF(fleet), FP_SEG(fleet), 0x0e, 0x0f, 0x48, 0, 0x6c, 0) != 0) {
         to_tail = false;
         break;
       }
@@ -1168,7 +1163,7 @@ void ai5_turn(uint16_t turn_arg)
         break;
       }
       if (here_id != 0xffff) {
-        const uint32_t planet = CALL_ORIG(7, 0x01e4, FAR_CDECL, 1, here_id);
+        const uint32_t planet = CALL(planet_by_id, here_id);
         if (planet != 0 && PL(planet)->owner == g_current_player) {
           const uint16_t sum = planet_byte_sum(planet);
           if ((int16_t)sum < 0x1e || ((int16_t)sum < 0x3c && RAND(3) == 0)) {
@@ -1194,7 +1189,7 @@ void ai5_turn(uint16_t turn_arg)
       if ((int16_t)FL(fleet)->waypoint_count > 1) {
         if (SLOT7_CLAIMED == 0 || WANTED(7) == 0 || FL(fleet)->ship_count[7] == 0) break;
         select_fleet_for_waypoints(fleet);
-        (void)CALL_ORIG(18, 0x4510, FAR_CDECL, 3, FP_OFF(fleet), FP_SEG(fleet), 0);
+        (void)CALL(send_fleet_to_refuel, FP_OFF(fleet), FP_SEG(fleet), 0);
         break;
       }
       if (FL(fleet)->ship_count[1] == 0 && (SLOT7_CLAIMED == 0 || FL(fleet)->ship_count[7] == 0)) break;
@@ -1203,34 +1198,34 @@ void ai5_turn(uint16_t turn_arg)
         break;
       }
       if ((int16_t)PLAYER_LEVEL > 1 && FL(fleet)->planet_id != 0xffff) {
-        const uint32_t planet = CALL_ORIG(7, 0x01e4, FAR_CDECL, 1, FL(fleet)->planet_id);
+        const uint32_t planet = CALL(planet_by_id, FL(fleet)->planet_id);
         if (planet != 0 && PL(planet)->owner != 0xffff && PL(planet)->owner != g_current_player && (PL(planet)->flags & 2) == 0 &&
             (uint16_t)(PL(planet)->population_estimate_maybe & 0x0fff) < 0x32)
           break;
         if (planet != 0 && PL(planet)->owner == 0xffff) {
-          if (FL(fleet)->cargo[3] == 0) (void)CALL_ORIG(18, 0x4510, FAR_CDECL, 3, FP_OFF(fleet), FP_SEG(fleet), 1);
+          if (FL(fleet)->cargo[3] == 0) (void)CALL(send_fleet_to_refuel, FP_OFF(fleet), FP_SEG(fleet), 1);
           else select_fleet_with_order(fleet, 0xfff2, 2, false);
           break;
         }
       }
-      const uint16_t target = (uint16_t)CALL_ORIG(18, 0x098a, FAR_CDECL, 3, FP_OFF(fleet), FP_SEG(fleet), (uint16_t)(rt_bp - 0x48));
+      const uint16_t target = CALL16(nearest_planet_to_colonize, FP_OFF(fleet), FP_SEG(fleet), (uint16_t)(rt_bp - 0x48));
       if (target == 0xffff && L32(-0x48) == 0) {
         if (FL(fleet)->planet_id != 0xffff) select_fleet_with_order(fleet, 0xfff5, 5, false);
         break;
       }
-      (void)CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 2, FL(fleet)->id);
+      (void)CALL(select_object, 2, FL(fleet)->id);
       if (FL(fleet)->planet_id != 0xffff) {
-        const uint32_t planet = CALL_ORIG(7, 0x01e4, FAR_CDECL, 1, FL(fleet)->planet_id);
+        const uint32_t planet = CALL(planet_by_id, FL(fleet)->planet_id);
         int32_t amount = 0;
         if (planet != 0) {
-          amount = (int32_t)PL(planet)->surface_amounts_maybe[3] / 10;
+          amount = (int32_t)PL(planet)->surface_cargo[3] / 10;
           if (amount > 0x19) amount = 0x19;
         }
-        (void)CALL_ORIG(18, 0x0750, FAR_CDECL, 6, 1, FL(fleet)->planet_id, 2, FL(fleet)->id, 3, (uint16_t)amount);
-        (void)CALL_ORIG(7, 0x153e, FAR_CDECL, 2, FL(fleet)->id, 0x4b8c);
+        (void)CALL(move_cargo, 1, FL(fleet)->planet_id, 2, FL(fleet)->id, 3, (uint16_t)amount);
+        (void)CALL(fleet_record_io, FL(fleet)->id, 0x4b8c);
       }
-      if (target != 0xffff) (void)CALL_ORIG(18, 0x0864, FAR_CDECL, 3, FP_OFF(fleet), FP_SEG(fleet), target);
-      else (void)CALL_ORIG(18, 0x08fe, FAR_CDECL, 4, FP_OFF(fleet), FP_SEG(fleet), L16(-0x48), L16(-0x46));
+      if (target != 0xffff) (void)CALL(send_colonizer, FP_OFF(fleet), FP_SEG(fleet), target);
+      else (void)CALL(send_fleet_to_map_object, FP_OFF(fleet), FP_SEG(fleet), L16(-0x48), L16(-0x46));
     } while (0);
   }
 
@@ -1239,11 +1234,11 @@ void ai5_turn(uint16_t turn_arg)
     const uint32_t fleet = fleet_ptr(i);
     if (fleet == 0) break;
     if (FL(fleet)->owner != g_current_player || (int16_t)FL(fleet)->waypoint_count > 1) continue;
-    if ((uint16_t)CALL_ORIG(18, 0x2e90, FAR_CDECL, 2, FP_OFF(fleet), FP_SEG(fleet)) == 0) continue;
+    if (CALL16(fleet_has_freighter, FP_OFF(fleet), FP_SEG(fleet)) == 0) continue;
     if (FL(fleet)->battle_plan != 4) {
-      (void)CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 2, FL(fleet)->id);
+      (void)CALL(select_object, 2, FL(fleet)->id);
       g_waypoint_mode_maybe = 4;
-      (void)CALL_ORIG(7, 0x153e, FAR_CDECL, 2, 0xffff, 0x4b8c);
+      (void)CALL(fleet_record_io, 0xffff, 0x4b8c);
     }
     const uint16_t a[] = {FP_OFF(fleet), FP_SEG(fleet)};
     (void)far_call(20, 0x23ba, a, 2);
@@ -1259,14 +1254,14 @@ void ai5_turn(uint16_t turn_arg)
     while ((int16_t)design < 0x10 && !((int16_t)FL(fleet)->ship_count[design] > 0 && WANTED(design) == 0)) design++;
     if (design == 0x10) {
       if (FL(fleet)->planet_id != 0xffff) {
-        const uint32_t planet = CALL_ORIG(7, 0x01e4, FAR_CDECL, 1, FL(fleet)->planet_id);
+        const uint32_t planet = CALL(planet_by_id, FL(fleet)->planet_id);
         if (planet != 0 && PL(planet)->owner == g_current_player && ((PL(planet)->flags & 2) != 0 || RAND(5) == 0)) {
           select_fleet_with_order(fleet, 0xfff5, 5, false);
           continue;
         }
       }
       if (FL(fleet)->planet_id == 0xffff && fleet_has_far_waypoint_kind(fleet, 1)) continue;
-      if ((uint16_t)CALL_ORIG(18, 0x4510, FAR_CDECL, 3, FP_OFF(fleet), FP_SEG(fleet), 0) != 0) continue;
+      if (CALL16(send_fleet_to_refuel, FP_OFF(fleet), FP_SEG(fleet), 0) != 0) continue;
     }
     /* the first design from 2 to 9 with ships (design 7 is left to the claimed slot) decides how it is ordered */
     uint16_t found = 2;
@@ -1280,23 +1275,23 @@ void ai5_turn(uint16_t turn_arg)
         const uint16_t draw = RAND(100);
         strong_order = (int32_t)(int16_t)draw > total - 10 || RAND(20) == 0;
       }
-      if (!strong_order || (uint16_t)CALL_ORIG(18, 0x5e82, FAR_CDECL, 8, FP_OFF(fleet), FP_SEG(fleet), 2, 9, 0x64, 0, 0xc8, 0) == 0)
+      if (!strong_order || CALL16(follow_nearest_fleet_maybe, FP_OFF(fleet), FP_SEG(fleet), 2, 9, 0x64, 0, 0xc8, 0) == 0)
         (void)far_call(20, 0x2998, a, 2);
       continue;
     }
-    if ((uint16_t)CALL_ORIG(18, 0x2db2, FAR_CDECL, 2, FP_OFF(fleet), FP_SEG(fleet)) == 0) continue;
+    if (CALL16(fleet_has_warship, FP_OFF(fleet), FP_SEG(fleet)) == 0) continue;
     if (fleet_has_far_waypoint_kind(fleet, 2)) continue;
     const bool ask = (int16_t)(g_current_turn <= 0x78 ? 0x46 : 0x32) < (int16_t)N_D12_13 ||
                      ((int16_t)(g_current_turn <= 0x78 ? 0x3c : 0x28) < (int16_t)N_D12_13 && RAND(3) == 0);
-    if (ask && !((int16_t)fleet_ships(fleet, CHOICE_0C) >= 0x14 && RAND(20) != 0) &&
-        (uint16_t)CALL_ORIG(18, 0x5e82, FAR_CDECL, 8, FP_OFF(fleet), FP_SEG(fleet), 0x0c, 0x0d, 0x24, 0, 0x48, 0) != 0)
+    if (ask && !((int16_t)fleet_ships_at(fleet, CHOICE_0C) >= 0x14 && RAND(20) != 0) &&
+        CALL16(follow_nearest_fleet_maybe, FP_OFF(fleet), FP_SEG(fleet), 0x0c, 0x0d, 0x24, 0, 0x48, 0) != 0)
       continue;
-    (void)CALL_ORIG(18, 0x1434, FAR_CDECL, 7, FP_OFF(fleet), FP_SEG(fleet), (uint16_t)OWN_CHAIN, (uint16_t)(OWN_CHAIN >> 16),
+    (void)CALL(order_attack, FP_OFF(fleet), FP_SEG(fleet), (uint16_t)OWN_CHAIN, (uint16_t)(OWN_CHAIN >> 16),
                     (uint16_t)OTHER_CHAIN, (uint16_t)(OTHER_CHAIN >> 16), (uint16_t)((g_game_flags & 0x10) >> 4));
   }
 
   /* ---- 5. restore the state ---- */
-  (void)CALL_ORIG(18, 0x59ba, FAR_CDECL, 5, SAVED_STATE, turn_arg, 0, (uint16_t)(rt_bp - 0x28), (uint16_t)(rt_bp - 0x38));
-  (void)rt_call_far(MK_FP(SEG_SEL(21), 0x1e2a), FAR_CDECL, NULL, 0);
+  (void)CALL(plan_planet_production, SAVED_STATE, turn_arg, 0, (uint16_t)(rt_bp - 0x28), (uint16_t)(rt_bp - 0x38));
+  (void)CALL(fn_21_1e2a);
   FRAME_LEAVE();
 }

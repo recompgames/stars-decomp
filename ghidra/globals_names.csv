@@ -35,8 +35,8 @@ offset,name,type,evidence
 0x0160,file_text_ptr_segment_maybe,uint16_t,seg03.c read_batch_file_name: far pointer DS:0x15E (offset) / DS:0x160 (segment)
 0x0162,timer_id,,seg04.c WM_DESTROY kills the timer DS:0x162; starts the 10000 ms timer into DS:0x162
 0x0164,timer_state,,seg04.c timer id 0xd stored in DS:0x164
-0x016a,fmt_ptr_a_maybe,,"seg04.c: _wsprintf(DS:0x5866, DS:[0x16a], ...) in frame_on_command, paint_host_player_list and HOSTMODEDIALOG"
-0x0170,fmt_ptr_dword_maybe,,seg06.c format_message codes U V v: a dword with _wsprintf(DS:0x170)
+0x016a,fmt_int,,the format %d: 8:0x8ef0 formats a word with it
+0x0170,fmt_long,,the format %ld: 8:0x8f18 formats a dword with it
 0x0178,fmt_percent,,seg13.c 13:zoom text: rewritten with the format at DS:[0x178] (%d%%)
 0x0180,fmt_ptr_word_maybe,,seg05.c info_on_click: _wsprintf with the format DS:[0x180] and a word
 0x018a,fmt_ptr_decimal_pair_maybe,,seg06.c format_message: w / 100 and w % 100 with _wsprintf(DS:0x18a)
@@ -113,6 +113,11 @@ offset,name,type,evidence
 0x0cd2,production_list,,seg19.c header comments: production entries are added to the list at DS:0xcd2 through 18:0x2732 and the list is committed or discarded with 26:0x0810. Also covers the used offsets DS:0x0cd4 (no label of their own; pass 2 reaches them through this macro)
 0x0d3e,tech_pending_flag_maybe,,seg06.c MESSAGEWNDPROC: set to 1 before posting command 0x100 to the main window
 0x1434,host_name_text_maybe,,seg04.c check_game_file: player name copied to DS:0x1434 (cleared when the dword is 0)
+0x151e,random_seed_a,,"first generator of random_below (8:0x8730), modulus 2147483563"
+0x1522,random_seed_b,,"second generator of random_below (8:0x8730), modulus 2147483399"
+0x1526,random_states_saved,,how many pairs of seeds 8:0x0000 has put on the stack DS:0x541c
+0x1528,planet_name_cached,,the planet name in DS:0x2548 when it is not -1; nothing in 8:0x8b56 sets it
+0x1530,string_cached,,the string number in DS:0x565e when it is not -1; nothing in 8:0x8df4 sets it
 0x15c2,ini_value_c0_maybe,,seg01.c ini key 0xc0 (default 1); seg04.c save_settings writes it
 0x15fe,busy_flag_maybe,,"seg17.c ai_player_turn sets 1 around the turn, seg06.c update_message_controls does nothing while it is set"
 0x1600,planet_info_array,,seg17.c info array DS:0x1600 (16 bytes a planet)
@@ -121,6 +126,7 @@ offset,name,type,evidence
 0x1606,planet_flag_table_segment_maybe,,seg21.c: far pointer DS:0x1604/0x1606
 0x1608,object_ptr_list,,seg21.c 21:0x123e: far pointer list DS:0x1608 (DS:0x4b62 of them) of fleet/planet records. Also covers the used offsets DS:0x160a (no label of their own; pass 2 reaches them through this macro)
 0x1766,report_fields_ptr_maybe,,seg01.c load_fields tables 0x164e/0x1684/0x16ba/0x16f0; seg04.c compares DS:0x1766 with them
+0x177a,score_table,,"stars.h DS_SCORES: far pointer to ScoreRecord[player_count] (0x18 each); 14:0x0508 allocates it, 14:0x35b0 writes BLK_45 from it, 23:0x3b78 fills it, 32:0x158e reads it"
 0x177e,hwnd_dismissible_window_maybe,,seg03.c filter_key_message: ESC destroys the window DS:0x177E
 0x188a,dialog_result_a_maybe,,seg04.c frame_on_command: read after DialogBox(0xd6)
 0x188c,dialog_result_b_maybe,,seg04.c frame_on_command: read after DialogBox(0xd6)
@@ -138,7 +144,11 @@ offset,name,type,evidence
 0x1c6a,fp_operand_a,,docs/CONVENTIONS.md 34:0x0d68: sqrt operand (pow base) stored as a double at DS:0x1C6A; src/crt34.h
 0x1c72,fp_operand_b,,docs/CONVENTIONS.md 34:0x0d84: pow exponent stored as a double at DS:0x1C72; src/crt34.h
 0x1e1e,fp_skip_operand_store_maybe,,docs/CONVENTIONS.md 34:0x0d68/34:0x0d84 and src/crt34.h: the operands are stored as doubles at DS:0x1C6A/0x1C72 only when DS:0x1E1E is 0
+0x2040,tenth_degrees_per_radian,,8:0x9482 multiplies an angle by it for LOGFONT.lfEscapement
+0x2048,one_half,,8:0x9482 adds it before a conversion to an integer
 0x207c,double_just_below_one,,seg33.c 33:0x01a0: the double 0.99999... at DS:0x207C so the square root rounds up. Also covers the used offsets DS:0x2080 (no label of their own; pass 2 reaches them through this macro)
+0x24e8,cipher_seed_a,,first generator of the file cipher (8:0x8a1e)
+0x24ec,cipher_seed_b,,second generator of the file cipher (8:0x8a1e)
 0x2510,window_pos,,"seg01.c fn_01_0af8: x, y read from DS:0x2510/0x2512 for CreateWindow. Also covers the used offsets DS:0x2512 (no label of their own; pass 2 reaches them through this macro)"
 0x2514,window_size,,"seg01.c fn_01_0af8: cx, cy read from DS:0x2514/0x2516 for CreateWindow. Also covers the used offsets DS:0x2516 (no label of their own; pass 2 reaches them through this macro)"
 0x2518,window_placement_flags,,seg01.c fn_01_0af8: DS:0x2518 & 3 turns nCmdShow 1 into 3
@@ -157,7 +167,8 @@ offset,name,type,evidence
 0x2536,msg_text_rect_end,,"seg06.c: rectangle DS:0x2532 (left, top) and DS:0x2536 (right, bottom). Also covers the used offsets DS:0x2538 (no label of their own; pass 2 reaches them through this macro)"
 0x253a,color_btnface,,"seg03.c 3:0x054c: the COLORREF of system colour 15 (COLOR_BTNFACE) cached in DS:0x253A; WM_CTLCOLOR background. Also covers the used offsets DS:0x253b, DS:0x253c (no label of their own; pass 2 reaches them through this macro)"
 0x253e,region_tiny,,"seg01.c CreateRectRgn(0,0,10,10) stored in DS:0x253e"
-0x255c,ai_fleet_index_maybe,,seg19.c ai3_turn/ai7_turn: DS:0x255c = 0 before walking the fleets once more; seg17.c ai1_turn stores a counter
+0x2548,planet_name_text,,8:0x8b56 unpacks a planet name here
+0x255c,colonize_states_noted,,18:0x098a: not 0 once PlanetInfo.colonize_state has been filled this turn; seg19.c ai3_turn and ai7_turn clear it
 0x255e,panel_layout_mode,,seg04.c layout_panels: mode word DS:0x255e (1 or 2: panels along the right side)
 0x2583,zip_preset0_in_use,,stars.h ZipPreset.in_use at DS:0x2583 + n*0x28; seg01.c sets entry 0
 0x2646,panel_header_height_maybe,,seg04.c FRAMEWNDPROC WM_CREATE: DS:0x2646 = (DS:0x267a + 12) * 2
@@ -325,6 +336,7 @@ offset,name,type,evidence
 0x53f0,frame_flags_a_maybe,,"seg04.c FRAMEWNDPROC/frame_on_command: bit 2 tested, bits 3 toggled (the byte pair DS:0x53f0/0x53f1 is also read as a word)"
 0x53f1,frame_flags_b_maybe,,seg04.c FRAMEWNDPROC: high byte xor-ed into the word DS:0x53f0 (bit 9)
 0x53f2,frame_aux_maybe,,seg04.c FRAMEWNDPROC: cleared with the frame flags after a command
+0x541c,random_state_stack,,"8:0x0000 saves the two random seeds here, 8:0x8654 takes them back"
 0x543e,region_huge,,"seg01.c CreateRectRgn(-10,-10,2000,2000) stored in DS:0x543e"
 0x5440,hwnd_text_control_c_maybe,,seg03.c filter_key_message: compared with the focus; seg04.c passes it to 9:0x431c
 0x5442,cursor_hot_spot,,"seg01.c cursors table, resource 0x109; SetCursor over the cycle-button strip (seg05.c zone 9), over a hit message-window item (seg06.c) and in HOSTMODEDIALOG (seg04.c)"
@@ -341,6 +353,7 @@ offset,name,type,evidence
 0x553e,message_text_buffer,,seg06.c 6:0x7778 format_message expands a message into DS:0x553e
 0x5658,hwnd_modeless_list_maybe,,seg06.c MESSAGEWNDPROC: InvalidateRect(DS:0x5658) when the dialog DS:0x14e exists
 0x565a,player_icon_sprites,,seg01.c load_res(0x85); seg05.c paint_info_panel: 32 x 32 sprites chosen by the owner icon number (player row byte >> 3) as (icon & 7) columns by (icon >> 3) rows
+0x565e,string_text,,8:0x8df4 unpacks a string of the game here
 0x573c,hwnd_order_button,,seg05.c header: the order button DS:0x573c
 0x5740,pen_none_maybe,,seg01.c fn_01_0000: DS:0x5740 cleared between the two pen groups
 0x5750,brush_none_maybe,,seg01.c fn_01_0000: DS:0x5750 cleared between the two brush groups
@@ -363,4 +376,3 @@ offset,name,type,evidence
 0x5a5c,brush_blue,,seg01.c brushes1: colour 0xff0000 (blue) stored in DS:0x5a5c; seg04.c paint_host_player_list
 0x5a62,entry_list_ptr_maybe,,"seg21.c 21:0x1e8a: near pointer, count DS:0x6686, walked from the last entry"
 0x6686,entry_list_count_maybe,,seg21.c 21:0x1e8a: count DS:0x6686 of the list DS:0x5a62
-0x177a,score_table,,"stars.h DS_SCORES: far pointer to ScoreRecord[player_count] (0x18 each); 14:0x0508 allocates it, 14:0x35b0 writes BLK_45 from it, 23:0x3b78 fills it, 32:0x158e reads it"

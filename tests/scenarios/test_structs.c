@@ -135,10 +135,10 @@ static void test_design_reader_oracle(void) {
   CHECK_EQ(d->slot_count, 2);
   CHECK_EQ(d->version, 7);
   CHECK_EQ(d->flags, 0x14);
-  CHECK_EQ(d->turn_stamp_maybe, 0x5678);
-  CHECK_EQ(d->fld_7f, 0xAABBCCDDu);
-  CHECK_EQ(d->build_progress_maybe, 0x11223344u);
-  CHECK_EQ(d->fld_32 & 3, 0x2A & 3);
+  CHECK_EQ(d->turn_designed, 0x5678);
+  CHECK_EQ(d->total_built, 0xAABBCCDDu);
+  CHECK_EQ(d->total_remaining, 0x11223344u);
+  CHECK_EQ(d->picture & 3, 0x2A & 3);
   CHECK_MEM(&d->slots[0], slots, 8);
   CHECK_EQ(strcmp((char *)d->name, "Zed"), 0);
   memcpy(LINN(0x14C), &cur_save, 2);
@@ -185,10 +185,10 @@ static void test_planet_reader_oracle(void) {
   CHECK_EQ(pl->env_original[0], 0x10);
   CHECK_EQ(pl->env_original[2], 0x30);
   CHECK_EQ(pl->population_estimate_maybe, 0xBEEF);
-  CHECK_EQ(pl->surface_amounts_maybe[0], 7);
-  CHECK_EQ(pl->surface_amounts_maybe[1], 0x0102);
-  CHECK_EQ(pl->surface_amounts_maybe[2], 0x0A0B0C0Du);
-  CHECK_EQ(pl->surface_amounts_maybe[3], 0);
+  CHECK_EQ(pl->surface_cargo[0], 7);
+  CHECK_EQ(pl->surface_cargo[1], 0x0102);
+  CHECK_EQ(pl->surface_cargo[2], 0x0A0B0C0Du);
+  CHECK_EQ(pl->surface_cargo[3], 0);
   CHECK_EQ(pl->turn, 0x0777);
 }
 
@@ -370,7 +370,7 @@ int main(void) {
     CHECK_EQ(offsetof(struct Planet, route_target), 0x30); /* 16:0x13f8 */
     CHECK_EQ(offsetof(struct Planet, env_current), 0x0C);
     CHECK_EQ(offsetof(struct Planet, env_original), 0x0F);
-    CHECK_EQ(offsetof(struct Player, cost_adjust_pct), 0x38); /* 26:0x29da DS:0x5A9C */
+    CHECK_EQ(offsetof(struct Player, research_percent), 0x38); /* 26:0x29da DS:0x5A9C */
     CHECK_EQ(offsetof(struct Player, fld_0a), 0x0A);          /* 23:0x3b78 DS:0x5A6E */
     struct Fleet fl;
     memset(&fl, 0, sizeof fl);

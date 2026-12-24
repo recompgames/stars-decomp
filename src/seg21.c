@@ -62,30 +62,13 @@ static inline double drd_f64(uint16_t off) {
 
 /* Stack locals of the current frame, at the original BP offsets. */
 #define L8(o) BP_LOCAL(uint8_t, (o))
-#define L16(o) BP_LOCAL(uint16_t, (o))
-#define L32(o) BP_LOCAL(uint32_t, (o))
+#define L16(o) BP_LOCAL(uint16_ua, (o))
+#define L32(o) BP_LOCAL(uint32_ua, (o))
 #define LF64(o) BP_LOCAL(double, (o))
 
 /* The two DGROUP tables the callbacks index: DS:0x31ba is the planet coordinate table (4 bytes per
  * planet id: x, y words), the far pointer DS:0x1604/0x1606 the per-planet flag table. */
 #define PLANET_XY(id) drd32((uint16_t)(((uint16_t)(id) << 2) + 0x31ba))
-
-/* IDIV r/m32 and IDIV r/m16: #DE when the divisor is 0 or the quotient does not fit. The original
- * traps there; the recorded-error hook is a hard stop here (rule b). */
-static __attribute__((unused)) int32_t idiv32(int32_t a, int32_t b) {
-  if (b == 0 || (a == INT32_MIN && b == -1)) {
-    fprintf(stderr, "seg21: divide error (idiv32 %d / %d)\n", (int32_t)a, (int32_t)b);
-    abort();
-  }
-  return a / b;
-}
-static __attribute__((unused)) int16_t idiv16(int32_t a, int16_t b) {
-  if (b == 0 || a / b > 32767 || a / b < -32768) {
-    fprintf(stderr, "seg21: divide error (idiv16 %d / %d)\n", (int32_t)a, (int32_t)b);
-    abort();
-  }
-  return (int16_t)(a / b);
-}
 
 /* 21:0x2bd8 (Ghidra FUN_10a0_2bd8), 32 bytes, a leaf. PUSH BP; MOV BP,SP (no locals). FAR CDECL,
  * two far pointers (the first, at [BP+6], is not read; the second at [BP+0xA] is the record). A
@@ -145,7 +128,7 @@ uint16_t fn_21_272c(uint32_t a, uint32_t b)
   {
     uint32_t cb = PLANET_XY(rd16(bseg, boff));
     uint32_t ca = PLANET_XY(rd16(aseg, aoff));
-    r = CALL_ORIG(8, 0xbc50, FAR_CDECL, 4, (uint16_t)ca, (uint16_t)(ca >> 16), (uint16_t)cb, (uint16_t)(cb >> 16));
+    r = CALL(distance_squared, (uint16_t)ca, (uint16_t)(ca >> 16), (uint16_t)cb, (uint16_t)(cb >> 16));
   }
   ax = (uint16_t)r;
   dx = (uint16_t)(r >> 16);
@@ -194,7 +177,7 @@ uint16_t fn_21_27ba(uint32_t a, uint32_t b)
   {
     uint32_t cb = PLANET_XY(rd16(bseg, boff));
     uint32_t ca = PLANET_XY(rd16(aseg, aoff));
-    r = CALL_ORIG(8, 0xbc50, FAR_CDECL, 4, (uint16_t)ca, (uint16_t)(ca >> 16), (uint16_t)cb, (uint16_t)(cb >> 16));
+    r = CALL(distance_squared, (uint16_t)ca, (uint16_t)(ca >> 16), (uint16_t)cb, (uint16_t)(cb >> 16));
   }
   ax = (uint16_t)r;
   dx = (uint16_t)(r >> 16);
@@ -257,9 +240,9 @@ L2918:
   bx = (uint16_t)(bx + L16(-0xe));
   if ((rd8(L16(-2), (uint16_t)(bx + 1)) & 4) == 0) goto Lfail;
 L2937:
-  si = (uint16_t)CALL_ORIG(9, 0x4f76, FAR_CDECL, 3, aoff, aseg, (uint16_t)(rt_bp - 0xa));
+  si = CALL16(planet_mass_driver_warp, aoff, aseg, (uint16_t)(rt_bp - 0xa));
   if (L16(-0xa) != 0) si++;
-  di = (uint16_t)CALL_ORIG(9, 0x4f76, FAR_CDECL, 3, boff, bseg, (uint16_t)(rt_bp - 0xa));
+  di = CALL16(planet_mass_driver_warp, boff, bseg, (uint16_t)(rt_bp - 0xa));
   if (L16(-0xa) != 0) di++;
   ax = si;
   if ((int16_t)si > (int16_t)di) ax = di;
@@ -274,7 +257,7 @@ L2937:
   {
     uint32_t cb = PLANET_XY(rd16(bseg, boff));
     uint32_t ca = PLANET_XY(rd16(aseg, aoff));
-    r = CALL_ORIG(8, 0xbc50, FAR_CDECL, 4, (uint16_t)ca, (uint16_t)(ca >> 16), (uint16_t)cb, (uint16_t)(cb >> 16));
+    r = CALL(distance_squared, (uint16_t)ca, (uint16_t)(ca >> 16), (uint16_t)cb, (uint16_t)(cb >> 16));
   }
   st = fp80_from_f64(LF64(-0x28));
   L16(-0x2a) = (uint16_t)(r >> 16);
@@ -326,7 +309,7 @@ uint16_t fn_21_29da(uint32_t a, uint32_t b)
   bx = (uint16_t)((uint16_t)(rd16(es, si) * 2) + cx);
   if ((rd8(dx, bx) & 0x60) != 0) goto Lfail;
   ax = (uint16_t)(rd16(bseg, (uint16_t)(si + 2)) * 0xc0 + 0x5a64);
-  ax = (uint16_t)CALL_ORIG(28, 0x21ee, FAR_CDECL, 2, ax, 0xe);
+  ax = CALL16(race_attribute, ax, 0xe);
   if (ax == 8) goto Lfail;
   es = bseg;
   if ((rd8(es, (uint16_t)(si + 5)) & 2) == 0) goto L2a90;
@@ -337,10 +320,10 @@ uint16_t fn_21_29da(uint32_t a, uint32_t b)
   es = drd16((uint16_t)(di + 0x10e));
   di = esoff;
   if (rd8(es, (uint16_t)(bx + di + 0x7b)) != 7) goto Lfail;
-  di = (uint16_t)CALL_ORIG(9, 0x4f76, FAR_CDECL, 3, boff, bseg, (uint16_t)(rt_bp - 0x1e));
+  di = CALL16(planet_mass_driver_warp, boff, bseg, (uint16_t)(rt_bp - 0x1e));
   if (L16(-0x1e) != 0) di++;
 L2a90:
-  si = (uint16_t)CALL_ORIG(9, 0x4f76, FAR_CDECL, 3, aoff, aseg, (uint16_t)(rt_bp - 0x1e));
+  si = CALL16(planet_mass_driver_warp, aoff, aseg, (uint16_t)(rt_bp - 0x1e));
   si = (uint16_t)(si + 3);
   L16(-0x20) = si;
   LF64(-0x1c) = fp80_to_f64(fp80_from_i32((int16_t)L16(-0x20)));
@@ -350,7 +333,7 @@ L2a90:
   {
     uint32_t cb = PLANET_XY(rd16(bseg, boff));
     uint32_t ca = PLANET_XY(rd16(aseg, aoff));
-    ax = (uint16_t)CALL_ORIG(7, 0x28ea, FAR_CDECL, 4, (uint16_t)ca, (uint16_t)(ca >> 16), (uint16_t)cb, (uint16_t)(cb >> 16));
+    ax = CALL16(distance_between_places, (uint16_t)ca, (uint16_t)(ca >> 16), (uint16_t)cb, (uint16_t)(cb >> 16));
   }
   bx = ax;
   st = fp80_from_f64(drd_f64(bx));
@@ -427,8 +410,8 @@ uint16_t fn_21_1d76(uint32_t fleet)
   int32_t d0, d1, d2, dsi;
   L16(-0x24) = di;
   L16(-0x22) = cx;
-  (void)CALL_ORIG(18, 0x3558, FAR_CDECL, 3, di, cx, (uint16_t)(rt_bp - 0x10));
-  (void)CALL_ORIG(18, 0x3600, FAR_CDECL, 3, L16(-0x24), L16(-0x22), (uint16_t)(rt_bp - 0x20));
+  (void)CALL(planet_budget, di, cx, (uint16_t)(rt_bp - 0x10));
+  (void)CALL(queue_cost, L16(-0x24), L16(-0x22), (uint16_t)(rt_bp - 0x20));
   d1 = (int32_t)(L32(-0xc) - L32(-0x1c));
   d0 = (int32_t)(L32(-0x10) - L32(-0x20));
   if (d0 < d1) si = 1;
@@ -441,7 +424,7 @@ uint16_t fn_21_1d76(uint32_t fleet)
     FRAME_LEAVE();
     return 0;
   }
-  (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, (uint16_t)(si + 0xe), 1, 1, 0);
+  (void)CALL(queue_production, (uint16_t)(si + 0xe), 1, 1, 0);
   FRAME_LEAVE();
   return 1;
 }
@@ -452,8 +435,8 @@ uint16_t fn_21_1d76(uint32_t fleet)
  * compare) and the signed dword +0x28 is at least 0x1f4. Otherwise it queues 9:0x2a74(1, rec.id), calls
  * 26:0x0100 with the 0x100-byte local buffer at BP-0x100, and returns the result of 18:0x50c8 when the
  * three bytes +9, +0xa and +0xb are all above 0xf, else the result of 18:0x50a0. */
-DECOMP(21, 0x2bf8, fn_21_2bf8, FAR_CDECL)
-uint16_t fn_21_2bf8(uint32_t rec)
+DECOMP(21, 0x2bf8, starbase_design_for_planet_maybe, FAR_CDECL)
+uint16_t starbase_design_for_planet_maybe(uint32_t rec)
 {
   FRAME_ENTER_REGS(0x100, 1);
   uint16_t si = (uint16_t)rec, es = (uint16_t)(rec >> 16), ax;
@@ -462,16 +445,16 @@ uint16_t fn_21_2bf8(uint32_t rec)
   ax = (uint16_t)CALL_ORIG(9, 0x474c, FAR_CDECL, 3, si, es, drd16(0x014c));
   if ((int16_t)ax < 0xf) goto Lm1;
   if ((int32_t)rd32(es, (uint16_t)(si + 0x28)) < 0x1f4) goto Lm1;
-  (void)CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 1, rd16(es, si));
-  (void)rt_call_far(MK_FP(SEG_SEL(26), 0x0100), FAR_CDECL, (const uint16_t[]){(uint16_t)(rt_bp - 0x100)}, 1);
+  (void)CALL(select_object, 1, rd16(es, si));
+  (void)CALL(production_open_queue, (uint16_t)(rt_bp - 0x100));
   if (rd8(es, (uint16_t)(si + 9)) <= 0xf) goto L2c66;
   if (rd8(es, (uint16_t)(si + 0xa)) <= 0xf) goto L2c66;
   if (rd8(es, (uint16_t)(si + 0xb)) <= 0xf) goto L2c66;
-  r = (uint16_t)CALL_ORIG(18, 0x50c8, FAR_CDECL, 0);
+  r = CALL16(newest_station_design);
   FRAME_LEAVE();
   return r;
 L2c66:
-  r = (uint16_t)CALL_ORIG(18, 0x50a0, FAR_CDECL, 0);
+  r = CALL16(newest_fort_design);
   FRAME_LEAVE();
   return r;
 Lm1:
@@ -497,15 +480,15 @@ uint16_t fn_21_30c2(uint32_t fleet, uint16_t unused, int16_t b, int16_t c, int16
   FRAME_ENTER_REGS(6, 2);
   uint16_t si = (uint16_t)fleet, hi = (uint16_t)(fleet >> 16), di, ax, dx;
   (void)unused;
-  L16(-4) = (uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0x64);
-  di = (uint16_t)CALL_ORIG(9, 0x4a62, FAR_CDECL, 4, si, hi, drd16(0x014c), 0);
+  L16(-4) = CALL16(random_below, 0x64);
+  di = CALL16(planet_max_mines, si, hi, drd16(0x014c), 0);
   ax = (uint16_t)CALL_ORIG(9, 0x4b0c, FAR_CDECL, 2, si, hi);
   di = (uint16_t)(di - ax);
   if ((int16_t)di >= 0) goto L3104;
   L16(-2) = 0;
   goto L3129;
 L3104:
-  di = (uint16_t)CALL_ORIG(9, 0x4a62, FAR_CDECL, 4, si, hi, drd16(0x014c), 0);
+  di = CALL16(planet_max_mines, si, hi, drd16(0x014c), 0);
   ax = (uint16_t)CALL_ORIG(9, 0x4b0c, FAR_CDECL, 2, si, hi);
   di = (uint16_t)(di - ax);
   L16(-2) = di;
@@ -528,7 +511,7 @@ L3174:
 L3184:
   si = 0x5a;
 L3187:
-  ax = (uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0x64);
+  ax = CALL16(random_below, 0x64);
   if ((int16_t)ax < (int16_t)si) goto L32a4;
   si = (uint16_t)c;
   dx = L16(-4);
@@ -536,32 +519,32 @@ L3187:
   if ((int16_t)dx <= 0x32) goto L325e;
   L16(-6) = (uint16_t)((int16_t)si * 0x234);
   if ((drd8((uint16_t)(L16(-6) + 0x4544)) & 2) != 0) goto L31d2;
-  (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, (uint16_t)((si << 2) + 6), 2, 2, 1);
+  (void)CALL(queue_production, (uint16_t)((si << 2) + 6), 2, 2, 1);
 L31d2:
   if ((drd8((uint16_t)(L16(-6) + 0x45d1)) & 2) != 0) goto L31f5;
-  (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, (uint16_t)((si << 2) + 7), 2, 2, 1);
+  (void)CALL(queue_production, (uint16_t)((si << 2) + 7), 2, 2, 1);
 L31f5:
   if ((drd8((uint16_t)(L16(-6) + 0x465e)) & 2) != 0) goto L3225;
-  ax = (uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0x64);
+  ax = CALL16(random_below, 0x64);
   if ((int16_t)ax >= 0x4b) goto L3225;
-  (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, (uint16_t)((si + 2) << 2), 1, 2, 1);
+  (void)CALL(queue_production, (uint16_t)((si + 2) << 2), 1, 2, 1);
 L3225:
   if ((drd8((uint16_t)(L16(-6) + 0x46eb)) & 2) != 0) goto L3257;
-  ax = (uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0x64);
+  ax = CALL16(random_below, 0x64);
   if ((int16_t)ax >= 0x32) goto L3257;
-  (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, (uint16_t)((si << 2) + 9), 1, 2, 1);
+  (void)CALL(queue_production, (uint16_t)((si << 2) + 9), 1, 2, 1);
 L3257:
   FRAME_LEAVE();
   return 1;
 L325e:
   if (d == -1) goto L3284;
   if ((int16_t)dx <= 0x19) goto L3284;
-  (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, (uint16_t)d, 1, 2, 1);
+  (void)CALL(queue_production, (uint16_t)d, 1, 2, 1);
   FRAME_LEAVE();
   return 2;
 L3284:
   if (b == -1) goto L32a4;
-  (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, (uint16_t)b, 1, 2, 1);
+  (void)CALL(queue_production, (uint16_t)b, 1, 2, 1);
   FRAME_LEAVE();
   return 3;
 L32a4:
@@ -594,7 +577,7 @@ uint16_t fn_21_1aec(uint32_t rec, uint16_t dir)
 
   L32(-4) = PLANET_XY(rd16(seg, off));
   L16(-8) = (uint16_t)((uint16_t)(drd16(0x0074) + 1) * 0x190);
-  ax = (uint16_t)CALL_ORIG(9, 0x4f76, FAR_CDECL, 3, off, seg, 0);
+  ax = CALL16(planet_mass_driver_warp, off, seg, 0);
   ax = (uint16_t)(ax + 3);
   L16(-0x1e) = ax;
   L16(-0x20) = (uint16_t)(ax * ax);
@@ -661,7 +644,7 @@ L1bb6:
 L1bde:
   st = fp80_mul(fp80_from_i32((int16_t)L16(-8)), fp80_from_f64(drd_f64(0x20ac)));
   ax = (uint16_t)fp80_to_i32_ftol(st);
-  L16(-6) = (uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, ax);
+  L16(-6) = CALL16(random_below, ax);
   st = fp80_mul(fp80_from_i32((int16_t)L16(-8)), fp80_from_f64(drd_f64(0x20b4)));
   ax = (uint16_t)fp80_to_i32_ftol(st);
   L16(-6) = (uint16_t)(L16(-6) - ax);
@@ -720,7 +703,7 @@ L1ca0:
   ax = L16(-6);
   L16(-2) = (uint16_t)(L16(-2) - ax);
 L1ca6:
-  ax = (uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, L16(-0x20));
+  ax = CALL16(random_below, L16(-0x20));
   L16(-6) = ax;
   if (L16(-2) != 0) goto L1cc0;
   L16(-2) = (uint16_t)(L16(-2) + ax);
@@ -744,9 +727,9 @@ L1cde:
 L1cec:
   L16(-2) = (uint16_t)(L16(-2) + 0x3e8);
   L16(-4) = (uint16_t)(L16(-4) + 0x3e8);
-  ax = (uint16_t)CALL_ORIG(7, 0x294e, FAR_CDECL, 4, L16(-4), L16(-2), 0x21, (uint16_t)(rt_bp - 0x18));
+  ax = CALL16(find_nearest_object, L16(-4), L16(-2), 0x21, (uint16_t)(rt_bp - 0x18));
   if (ax == 0) goto Lm1;
-  r = CALL_ORIG(7, 0x01e4, FAR_CDECL, 1, L16(-0x10));
+  r = CALL(planet_by_id, L16(-0x10));
   L16(-0x1c) = (uint16_t)r;
   L16(-0x1a) = (uint16_t)(r >> 16);
   if (((uint16_t)(r >> 16) | (uint16_t)r) == 0) goto L1d30;
@@ -755,7 +738,7 @@ L1d30:
   {
     uint32_t cp = PLANET_XY(L16(-0x10));
     uint32_t cr = PLANET_XY(rd16(seg, off));
-    r = CALL_ORIG(8, 0xbc50, FAR_CDECL, 4, (uint16_t)cp, (uint16_t)(cp >> 16), (uint16_t)cr, (uint16_t)(cr >> 16));
+    r = CALL(distance_squared, (uint16_t)cp, (uint16_t)(cp >> 16), (uint16_t)cr, (uint16_t)(cr >> 16));
   }
   {
     uint16_t cx = (uint16_t)r, si = (uint16_t)(r >> 16);
@@ -803,7 +786,7 @@ void fn_21_32aa(uint32_t rec)
   dx = rd16(rseg, (uint16_t)(roff + 0x66));
   ax = (uint16_t)(ax + 0x16);
   memcpy(LIN(MK_FP(rt_ss, (uint16_t)(rt_bp - 0x1a))), LIN(MK_FP(dx, ax)), 18);
-  r = CALL_ORIG(8, 0xbc50, FAR_CDECL, 4, rd16(rseg, (uint16_t)(roff + 8)), rd16(rseg, (uint16_t)(roff + 0xa)), L16(-0x1a), L16(-0x18));
+  r = CALL(distance_squared, rd16(rseg, (uint16_t)(roff + 8)), rd16(rseg, (uint16_t)(roff + 0xa)), L16(-0x1a), L16(-0x18));
   ax = (uint16_t)r;
   dx = (uint16_t)(r >> 16);
   if ((int16_t)dx < 0) goto L3306;
@@ -814,7 +797,7 @@ L32fb:
 L3306:
   if ((L8(-0x13) & 0xf) == 2) goto L35cc;
   if ((L8(-0x13) & 0xf) != 1) goto L335d;
-  r = CALL_ORIG(7, 0x01e4, FAR_CDECL, 1, L16(-0x16));
+  r = CALL(planet_by_id, L16(-0x16));
   si = (uint16_t)r;
   L16(-2) = (uint16_t)(r >> 16);
   if (((uint16_t)(r >> 16) | si) == 0) goto L35cc;
@@ -835,12 +818,12 @@ L335d:
   di = rd16(rseg, (uint16_t)(roff + 0x1e));
   di = (uint16_t)(di + rd16(rseg, (uint16_t)(roff + 0x26)));
   wr8(rseg, (uint16_t)(roff + 5), (uint8_t)(rd8(rseg, (uint16_t)(roff + 5)) | 0x80));
-  (void)CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 2, rd16(rseg, roff));
+  (void)CALL(select_object, 2, rd16(rseg, roff));
   if (rd16(rseg, (uint16_t)(roff + 6)) != 0xffff) goto L33b0;
-  (void)CALL_ORIG(18, 0x457a, FAR_CDECL, 3, roff, rseg, 0x1c2);
+  (void)CALL(send_fleet_to_enemy_planet, roff, rseg, 0x1c2);
   goto L35cc;
 L33b0:
-  r = CALL_ORIG(7, 0x01e4, FAR_CDECL, 1, rd16(rseg, (uint16_t)(roff + 6)));
+  r = CALL(planet_by_id, rd16(rseg, (uint16_t)(roff + 6)));
   L16(-4) = (uint16_t)r;
   L16(-2) = (uint16_t)(r >> 16);
   if (rd16(L16(-2), (uint16_t)(L16(-4) + 2)) != drd16(0x014c)) goto L3454;
@@ -856,18 +839,18 @@ L33e2:
   if ((int16_t)ax < (int16_t)si) goto L3408;
   if ((int16_t)si < 0x3c) goto L35cc;
 L3408:
-  ax = (uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0xa);
+  ax = CALL16(random_below, 0xa);
   if ((int16_t)ax < 5) goto L34db;
   ax = drd8(0x5340);
   cx = ax;
   ax = (uint16_t)(ax + ax);
   ax = (uint16_t)(ax + cx);
   if ((int16_t)ax >= (int16_t)si) goto L3439;
-  ax = (uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0xa);
+  ax = CALL16(random_below, 0xa);
   if ((int16_t)ax < 7) goto L34db;
 L3439:
   if ((int16_t)si <= 0x78) goto L35cc;
-  ax = (uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0xa);
+  ax = CALL16(random_below, 0xa);
   if ((int16_t)ax >= 7) goto L35cc;
   goto L34db;
 L3454:
@@ -878,27 +861,27 @@ L3454:
   if (rd16(L16(-2), (uint16_t)(L16(-4) + 2)) != 0xffff) goto L35cc;
   goto L34db;
 L3470:
-  (void)CALL_ORIG(18, 0x3bb4, FAR_CDECL, 3, roff, rseg, 0);
+  (void)CALL(clear_fleet_task, roff, rseg, 0);
   bx = (uint16_t)(drd16(0x014c) * 0xc0);
   if (((drd8((uint16_t)(bx + 0x5a6b)) & 0x1c)) <= 4) goto L3516;
   ax = drd8(0x5340);
   ax = (uint16_t)(ax + ax);
   if ((int16_t)ax >= (int16_t)si) goto L34ac;
-  ax = (uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0xa);
+  ax = CALL16(random_below, 0xa);
   if ((int16_t)ax < 5) goto L34db;
 L34ac:
   ax = drd8(0x5340);
   ax = (uint16_t)(ax << 2);
   if ((int16_t)ax >= (int16_t)si) goto L34c7;
-  ax = (uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0xa);
+  ax = CALL16(random_below, 0xa);
   if ((int16_t)ax < 7) goto L34db;
 L34c7:
   if ((int16_t)si <= 0x78) goto L3516;
-  ax = (uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0xa);
+  ax = CALL16(random_below, 0xa);
   if ((int16_t)ax >= 7) goto L3516;
 L34db:
   if ((drd8(0x0080) & 0x10) == 0) goto L34f6;
-  r = CALL_ORIG(18, 0x39f6, FAR_CDECL, 4, L16(-4), L16(-2), 0x2252, SEG_SEL(17));
+  r = CALL(best_planet_by, L16(-4), L16(-2), 0x2252, SEG_SEL(17));
   ax = (uint16_t)r;
   dx = (uint16_t)(r >> 16);
   goto L34f9;
@@ -909,10 +892,10 @@ L34f9:
   si = ax;
   L16(-6) = dx;
   if ((dx | si) != 0) goto L352d;
-  r = CALL_ORIG(18, 0x39f6, FAR_CDECL, 4, L16(-4), L16(-2), 0x216c, SEG_SEL(17));
+  r = CALL(best_planet_by, L16(-4), L16(-2), 0x216c, SEG_SEL(17));
   goto L3525;
 L3516:
-  r = CALL_ORIG(18, 0x3922, FAR_CDECL, 4, L16(-4), L16(-2), 0x3be2, SEG_SEL(18));
+  r = CALL(nearest_planet_that, L16(-4), L16(-2), 0x3be2, SEG_SEL(18));
 L3525:
   si = (uint16_t)r;
   L16(-6) = (uint16_t)(r >> 16);
@@ -931,7 +914,7 @@ L352d:
   dx = drd16((uint16_t)(bx + 0x31bc));
   goto L35a2;
 L356a:
-  r = CALL_ORIG(18, 0x3854, FAR_CDECL, 4, roff, rseg, 0x2154, SEG_SEL(17));
+  r = CALL(nearest_fleet_that, roff, rseg, 0x2154, SEG_SEL(17));
   si = (uint16_t)r;
   L16(-2) = (uint16_t)(r >> 16);
   if ((L16(-2) | si) == 0) goto L35cc;
@@ -951,7 +934,7 @@ L35a2:
   ax = L16(-0x14);
   ax = (uint16_t)((ax & 0xff4f) | 0x0040);
   L16(-0x14) = ax;
-  (void)CALL_ORIG(18, 0x2664, FAR_CDECL, 4, roff, rseg, (uint16_t)(rt_bp - 0x1a), 0);
+  (void)CALL(set_fleet_destination, roff, rseg, (uint16_t)(rt_bp - 0x1a), 0);
 L35cc:
   FRAME_LEAVE();
 }
@@ -976,7 +959,7 @@ static uint16_t cs_w(uint16_t addr)
 }
 /* 18:0x0000(kind dword (lo, hi), far pointer cs:(table word at addr + 0x10c8)): queue one message. */
 #define MSG18(lo, hi, addr) \
-  ((uint16_t)CALL_ORIG(18, 0x0000, FAR_CDECL, 4, (lo), (hi), (uint16_t)(cs_w((uint16_t)(addr)) + 0x10c8), SEG_SEL(21)))
+  (CALL16(create_design_in_slot, (lo), (hi), (uint16_t)(cs_w((uint16_t)(addr)) + 0x10c8), SEG_SEL(21)))
 
 /* 21:0x2c74 (Ghidra FUN_10a0_2c74), 1102 bytes. ENTER 0x90,0; PUSH DI; PUSH SI (non-leaf: 18:0x0630,
  * 18:0x0000, 8:0x8730). FAR CDECL, no arguments, no result. Queues, through 18:0x0000(kind | tech << 16,
@@ -1003,7 +986,7 @@ void fn_21_2c74(void)
   if (drd16(0x0082) <= 5) goto L2cd1;
   memcpy(LIN(MK_FP(rt_ss, (uint16_t)(rt_bp - 0x8e))), LINN(0x417a), 0x8d);
   L8(-0x12) = (uint8_t)(L8(-0x12) | 2);
-  (void)CALL_ORIG(18, 0x0630, FAR_CDECL, 2, (uint16_t)(rt_bp - 0x8e), 0);
+  (void)CALL(commit_design_to_slot_maybe, (uint16_t)(rt_bp - 0x8e), 0);
 L2cd1:
   if ((drd8(0x41f6) & 2) == 0) goto L2cef;
   (void)MSG18(0, 5, 0x120d);
@@ -1015,7 +998,7 @@ L2cef:
 L2d1f:
   si = 5;
 L2d22:
-  ax = (uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, si);
+  ax = CALL16(random_below, si);
   if (MSG18(4, 6, (uint16_t)(ax * 2 + 0x11f5)) != 0) goto L2d50;
   si--;
   if ((int16_t)si > 0) goto L2d22;
@@ -1028,7 +1011,7 @@ L2d50:
 L2d8c:
   si = 5;
 L2d8f:
-  ax = (uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, si);
+  ax = CALL16(random_below, si);
   if (MSG18(5, 6, (uint16_t)(ax * 2 + 0x11ff)) != 0) goto L2dbd;
   si--;
   if ((int16_t)si > 0) goto L2d8f;
@@ -1060,7 +1043,7 @@ L2e4a:
   si = 3;
   di = cx;
 L2e5d:
-  ax = (uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, si);
+  ax = CALL16(random_below, si);
   if (MSG18(di, 0x1d, (uint16_t)(ax * 2 + 0x1237)) != 0) goto L2e8a;
   si--;
   if ((int16_t)si > 0) goto L2e5d;
@@ -1071,7 +1054,7 @@ L2e8b:
   si = 4;
   L16(-6) = di;
 L2e91:
-  ax = (uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, si);
+  ax = CALL16(random_below, si);
   if (MSG18(di, 9, (uint16_t)(ax * 2 + 0x122f)) != 0) goto L2ebe;
   si--;
   if ((int16_t)si > 0) goto L2e91;
@@ -1082,7 +1065,7 @@ L2ebf:
   si = 3;
   L16(-6) = di;
 L2ec5:
-  ax = (uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, si);
+  ax = CALL16(random_below, si);
   if (MSG18(di, 9, (uint16_t)(ax * 2 + 0x1229)) != 0) goto L2ef2;
   si--;
   if ((int16_t)si > 0) goto L2ec5;
@@ -1104,7 +1087,7 @@ L2f0c:
   if ((int16_t)cx <= 0) goto L2f46;
   L16(-6) = di;
 L2f18:
-  ax = (uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, si);
+  ax = CALL16(random_below, si);
   bx = (uint16_t)(ax + L16(-4));
   bx = (uint16_t)(bx + bx);
   if (MSG18(di, 7, (uint16_t)(bx + 0x11f5)) != 0) goto L2f46;
@@ -1147,7 +1130,7 @@ L301a:
   si = 7;
   L16(-8) = di;
 L3020:
-  ax = (uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, si);
+  ax = CALL16(random_below, si);
   if (MSG18(di, 9, (uint16_t)(ax * 2 + 0x1229)) != 0) goto L304b;
   si--;
   if ((int16_t)si > 0) goto L3020;
@@ -1155,7 +1138,7 @@ L304b:
   if (si != 0) goto L307d;
   si = 9;
 L3052:
-  ax = (uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, si);
+  ax = CALL16(random_below, si);
   if (MSG18(di, 7, (uint16_t)(ax * 2 + 0x1217)) != 0) goto L307d;
   si--;
   if ((int16_t)si > 0) goto L3052;
@@ -1163,7 +1146,7 @@ L307d:
   if (si != 0) goto L30af;
   si = 0xa;
 L3084:
-  ax = (uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, si);
+  ax = CALL16(random_below, si);
   if (MSG18(di, 6, (uint16_t)(ax * 2 + 0x11f5)) != 0) goto L30af;
   si--;
   if ((int16_t)si > 0) goto L3084;
@@ -1203,13 +1186,13 @@ void fn_21_23d0(uint32_t rec, uint32_t tab)
   uint16_t si = 0, di, ax, bx, cx, es;
   uint32_t r;
 
-  r = CALL_ORIG(7, 0x01e4, FAR_CDECL, 1, rd16(rseg, (uint16_t)(roff + 6)));
+  r = CALL(planet_by_id, rd16(rseg, (uint16_t)(roff + 6)));
   L16(-4) = (uint16_t)r;
   L16(-2) = (uint16_t)(r >> 16);
   if (((uint16_t)(r >> 16) | (uint16_t)r) != 0) goto L2420;
-  ax = (uint16_t)CALL_ORIG(7, 0x294e, FAR_CDECL, 4, rd16(rseg, (uint16_t)(roff + 8)), rd16(rseg, (uint16_t)(roff + 0xa)), 0x21, (uint16_t)(rt_bp - 0x18));
+  ax = CALL16(find_nearest_object, rd16(rseg, (uint16_t)(roff + 8)), rd16(rseg, (uint16_t)(roff + 0xa)), 0x21, (uint16_t)(rt_bp - 0x18));
   if (ax == 0) goto L241a;
-  r = CALL_ORIG(7, 0x01e4, FAR_CDECL, 1, L16(-0x10));
+  r = CALL(planet_by_id, L16(-0x10));
   goto L26a6;
 L241a:
   r = 0;
@@ -1223,21 +1206,21 @@ L2420:
   if ((int16_t)rd16(es, (uint16_t)(bx + 0x2a)) > (int16_t)si) goto L243f;
   if (rd16(es, (uint16_t)(bx + 0x28)) <= 0x7d0) goto L2472;
 L243f:
-  (void)CALL_ORIG(18, 0x0750, FAR_CDECL, 6, 1, rd16(rseg, (uint16_t)(roff + 6)), 2, rd16(rseg, roff), 3, 0x3e8);
-  (void)CALL_ORIG(7, 0x153e, FAR_CDECL, 2, rd16(rseg, roff), 0x4b8c);
+  (void)CALL(move_cargo, 1, rd16(rseg, (uint16_t)(roff + 6)), 2, rd16(rseg, roff), 3, 0x3e8);
+  (void)CALL(fleet_record_io, rd16(rseg, roff), 0x4b8c);
   si = 1;
   goto L25b3;
 L2472:
-  (void)CALL_ORIG(18, 0x0750, FAR_CDECL, 6, 1, rd16(rseg, (uint16_t)(roff + 6)), 2, rd16(rseg, roff), 3, 0xfc18);
-  (void)CALL_ORIG(7, 0x153e, FAR_CDECL, 2, rd16(rseg, roff), 0x4b8c);
+  (void)CALL(move_cargo, 1, rd16(rseg, (uint16_t)(roff + 6)), 2, rd16(rseg, roff), 3, 0xfc18);
+  (void)CALL(fleet_record_io, rd16(rseg, roff), 0x4b8c);
   goto L25b3;
 L24a2:
   L16(-6) = si;
   if (rd16(es, (uint16_t)(bx + 2)) == 0xffff) goto L25a4;
-  ax = (uint16_t)CALL_ORIG(28, 0x21ee, FAR_CDECL, 2, (uint16_t)(rd16(es, (uint16_t)(bx + 2)) * 0xc0 + 0x5a64), 0xe);
+  ax = CALL16(race_attribute, (uint16_t)(rd16(es, (uint16_t)(bx + 2)) * 0xc0 + 0x5a64), 0xe);
   if (ax == 8) goto L25a4;
   if ((rd8(L16(-2), (uint16_t)(L16(-4) + 5)) & 2) != 0) goto L25a4;
-  (void)CALL_ORIG(7, 0x153e, FAR_CDECL, 2, rd16(rseg, roff), 0x4b8c);
+  (void)CALL(fleet_record_io, rd16(rseg, roff), 0x4b8c);
   es = L16(-2);
   bx = L16(-4);
   ORDER_ZERO(-0x2a);
@@ -1255,7 +1238,7 @@ L24a2:
   cx = L16(-0x1c);
   cx = (uint16_t)((cx & 0x0fff) | 0x2000);
   L16(-0x1c) = cx;
-  (void)CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 2, rd16(rseg, roff));
+  (void)CALL(select_object, 2, rd16(rseg, roff));
   si = ax;
   es = drd16(0x4bf2);
   bx = drd16(0x4bf0);
@@ -1267,9 +1250,9 @@ L2562:
   di = (uint16_t)(bx + 0x16);
 L2565:
   memcpy(LIN(MK_FP(es, di)), LIN(MK_FP(rt_ss, (uint16_t)(rt_bp - 0x2a))), 18);
-  (void)CALL_ORIG(7, 0x153e, FAR_CDECL, 2, 0xffff, 0x4b8c);
-  (void)CALL_ORIG(18, 0x4510, FAR_CDECL, 3, roff, rseg, 0);
-  (void)CALL_ORIG(7, 0x153e, FAR_CDECL, 2, rd16(rseg, roff), 0x4b8c);
+  (void)CALL(fleet_record_io, 0xffff, 0x4b8c);
+  (void)CALL(send_fleet_to_refuel, roff, rseg, 0);
+  (void)CALL(fleet_record_io, rd16(rseg, roff), 0x4b8c);
   si = L16(-6);
   goto L25b3;
 L25a4:
@@ -1280,11 +1263,11 @@ L246c:
   si = 1;
 L25b3:
   if (si == 0) goto L2694;
-  r = CALL_ORIG(18, 0x3922, FAR_CDECL, 4, L16(-4), L16(-2), 0x272c, SEG_SEL(21));
+  r = CALL(nearest_planet_that, L16(-4), L16(-2), 0x272c, SEG_SEL(21));
   si = (uint16_t)r;
   L16(-6) = (uint16_t)(r >> 16);
   if (((uint16_t)(r >> 16) | si) != 0) goto L25eb;
-  r = CALL_ORIG(18, 0x3922, FAR_CDECL, 4, L16(-4), L16(-2), 0x27ba, SEG_SEL(21));
+  r = CALL(nearest_planet_that, L16(-4), L16(-2), 0x27ba, SEG_SEL(21));
   si = (uint16_t)r;
   L16(-6) = (uint16_t)(r >> 16);
 L25eb:
@@ -1293,8 +1276,8 @@ L25eb:
   ax = drd16(0x014c);
   if (rd16(L16(-2), (uint16_t)(L16(-4) + 2)) != ax) goto L26ab;
   di = toff;
-  (void)CALL_ORIG(18, 0x0750, FAR_CDECL, 6, 1, rd16(rseg, (uint16_t)(roff + 6)), 2, rd16(rseg, roff), 3, 0xfc18);
-  (void)CALL_ORIG(7, 0x153e, FAR_CDECL, 2, rd16(rseg, roff), 0x4b8c);
+  (void)CALL(move_cargo, 1, rd16(rseg, (uint16_t)(roff + 6)), 2, rd16(rseg, roff), 3, 0xfc18);
+  (void)CALL(fleet_record_io, rd16(rseg, roff), 0x4b8c);
   bx = rd16(L16(-2), L16(-4));
   bx = (uint16_t)(bx + bx);
   bx = (uint16_t)(bx + di);
@@ -1327,7 +1310,7 @@ L2668:
   wr16(tseg, di, (uint16_t)(rd16(tseg, di) ^ cx));
   goto L26ab;
 L2694:
-  r = CALL_ORIG(18, 0x3922, FAR_CDECL, 4, L16(-4), L16(-2), 0x2858, SEG_SEL(21));
+  r = CALL(nearest_planet_that, L16(-4), L16(-2), 0x2858, SEG_SEL(21));
 L26a6:
   si = (uint16_t)r;
   L16(-6) = (uint16_t)(r >> 16);
@@ -1345,14 +1328,14 @@ L26ab:
   L16(-0x26) = cx;
   L8(-0x24) = (uint8_t)(L8(-0x24) & 0xf0);
   L8(-0x23) = (uint8_t)(L8(-0x23) | 0x10);
-  ax = (uint16_t)CALL_ORIG(10, 0x678c, FAR_CDECL, 3, roff, rseg, 1);
+  ax = CALL16(fleet_best_warp, roff, rseg, 1);
   {
     uint8_t al = (uint8_t)((uint8_t)ax << 4);
     al = (uint8_t)(al ^ L8(-0x24));
     ax = (uint16_t)(al & 0xf0);
     L16(-0x24) = (uint16_t)(L16(-0x24) ^ ax);
   }
-  ax = (uint16_t)CALL_ORIG(18, 0x2664, FAR_CDECL, 4, roff, rseg, (uint16_t)(rt_bp - 0x2a), 0);
+  ax = CALL16(set_fleet_destination, roff, rseg, (uint16_t)(rt_bp - 0x2a), 0);
   if (ax == 0) goto L2728;
   wr8(rseg, (uint16_t)(roff + 5), (uint8_t)(rd8(rseg, (uint16_t)(roff + 5)) | 0x80));
 L2728:
@@ -1391,8 +1374,8 @@ uint16_t fn_21_1e8a(uint32_t rec)
   int32_t q;
 
   di = roff;
-  (void)CALL_ORIG(18, 0x3558, FAR_CDECL, 3, di, rseg, (uint16_t)(rt_bp - 0x28));
-  (void)CALL_ORIG(18, 0x3600, FAR_CDECL, 3, di, rseg, (uint16_t)(rt_bp - 0x38));
+  (void)CALL(planet_budget, di, rseg, (uint16_t)(rt_bp - 0x28));
+  (void)CALL(queue_cost, di, rseg, (uint16_t)(rt_bp - 0x38));
   L16(-0x18) = 0;
   L16(-2) = 0;
   bx = 0;
@@ -1447,7 +1430,7 @@ L1f92:
   eax = drd32((uint16_t)(bx + si)) & 0x1fc00;
   dx = (uint16_t)(eax >> 16);
   if (eax != 0x2000) goto L2035;
-  ax = (uint16_t)CALL_ORIG(9, 0x4a62, FAR_CDECL, 4, di, rseg, drd16(0x014c), dx);
+  ax = CALL16(planet_max_mines, di, rseg, drd16(0x014c), dx);
   L16(-0x7a) = ax;
   ax = (uint16_t)CALL_ORIG(9, 0x4b0c, FAR_CDECL, 2, di, rseg);
   ax = (uint16_t)(ax - L16(-0x7a));
@@ -1457,7 +1440,7 @@ L1f92:
   L16(-0x10) = 0;
   goto L2018;
 L1fec:
-  ax = (uint16_t)CALL_ORIG(9, 0x4a62, FAR_CDECL, 4, di, rseg, drd16(0x014c), 0);
+  ax = CALL16(planet_max_mines, di, rseg, drd16(0x014c), 0);
   L16(-0x7c) = ax;
   ax = (uint16_t)CALL_ORIG(9, 0x4b0c, FAR_CDECL, 2, di, rseg);
   ax = (uint16_t)(ax - L16(-0x7c));
@@ -1465,7 +1448,7 @@ L1fec:
   ax = (uint16_t)(ax - L16(-8));
   L16(-0x10) = ax;
 L2018:
-  (void)rt_call_far(MK_FP(SEG_SEL(26), 0x21e4), FAR_CDECL, (const uint16_t[]){di, rseg, (uint16_t)(drd16(0x5a62) + si), MEM_SEL_DGROUP, (uint16_t)(rt_bp - 0x58), drd16(0x014c), 1}, 7);
+  (void)CALL(production_item_cost, di, rseg, (uint16_t)(drd16(0x5a62) + si), MEM_SEL_DGROUP, (uint16_t)(rt_bp - 0x58), drd16(0x014c), 1);
 L2035:
   bx = drd16(0x5a62);
   eax = drd32((uint16_t)(bx + si)) & 0x1fc00;
@@ -1489,12 +1472,12 @@ L2082:
   ax = (uint16_t)(ax - L16(-0xa));
   L16(-0x12) = ax;
 L20ae:
-  (void)rt_call_far(MK_FP(SEG_SEL(26), 0x21e4), FAR_CDECL, (const uint16_t[]){di, rseg, (uint16_t)(drd16(0x5a62) + si), MEM_SEL_DGROUP, (uint16_t)(rt_bp - 0x68), drd16(0x014c), 1}, 7);
+  (void)CALL(production_item_cost, di, rseg, (uint16_t)(drd16(0x5a62) + si), MEM_SEL_DGROUP, (uint16_t)(rt_bp - 0x68), drd16(0x014c), 1);
 L20cb:
   bx = drd16(0x5a62);
   eax = drd32((uint16_t)(bx + si)) & 0x1fc00;
   if (eax != 0x2c00) goto L20fc;
-  (void)rt_call_far(MK_FP(SEG_SEL(26), 0x21e4), FAR_CDECL, (const uint16_t[]){di, rseg, (uint16_t)(bx + si), MEM_SEL_DGROUP, (uint16_t)(rt_bp - 0x78), drd16(0x014c), 1}, 7);
+  (void)CALL(production_item_cost, di, rseg, (uint16_t)(bx + si), MEM_SEL_DGROUP, (uint16_t)(rt_bp - 0x78), drd16(0x014c), 1);
 L20fc:
   bx = drd16(0x5a62);
   eax = drd32((uint16_t)(bx + si)) & 0x1fc00;
@@ -1512,7 +1495,7 @@ L2120:
   si = (uint16_t)q;
   if ((int16_t)si > (int16_t)di) si = di;
   if ((int16_t)si <= 0) goto L2176;
-  (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, 0xc, si, 1, 0);
+  (void)CALL(queue_production, 0xc, si, 1, 0);
   goto L216e;
 L2176:
   if ((int32_t)L32(-0x48) <= 0) goto L228c;
@@ -1599,15 +1582,15 @@ L236f:
   di = 0;
 L2371:
   if ((int16_t)L16(-0xa) <= 0) goto L238a;
-  (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, 7, L16(-0xa), 1, 1);
+  (void)CALL(queue_production, 7, L16(-0xa), 1, 1);
 L238a:
   if ((int16_t)si <= 0) goto L239c;
-  (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, 8, si, 1, 0);
+  (void)CALL(queue_production, 8, si, 1, 0);
 L239c:
   if ((int16_t)di <= 0) goto L23bd;
   if (drd16(0x0082) <= 0x64) goto L23bd;
   ax = (uint16_t)(L16(-0x18) < 1 ? 1 : 0);
-  (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, 0xb, di, 1, ax);
+  (void)CALL(queue_production, 0xb, di, 1, ax);
 L23bd:
   ax = (uint16_t)(L16(-0xa) + di + si);
   if ((int16_t)ax > 0) goto L216e;
@@ -1636,13 +1619,13 @@ void fn_21_1e2a(void)
 L1e3a:
   L32(-4) = rd32(drd16(0x160a), (uint16_t)(drd16(0x1608) + si));
   if (L32(-4) == 0) goto L1e86;
-  (void)CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 1, rd16(L16(-2), L16(-4)));
-  (void)rt_call_far(MK_FP(SEG_SEL(26), 0x0100), FAR_CDECL, (const uint16_t[]){(uint16_t)(rt_bp - 0x104)}, 1);
+  (void)CALL(select_object, 1, rd16(L16(-2), L16(-4)));
+  (void)CALL(production_open_queue, (uint16_t)(rt_bp - 0x104));
   {
     const uint16_t a_[] = {L16(-4), L16(-2)};
-    r = rt_call_far(MK_FP(SEG_SEL(21), 0x1e8a), FAR_CDECL, a_, 2);
+    r = rt_call_far((uint32_t)FN_fn_21_1e8a, FAR_CDECL, a_, 2);
   }
-  (void)rt_call_far(MK_FP(SEG_SEL(26), 0x0810), FAR_CDECL, (const uint16_t[]){(uint16_t)r}, 1);
+  (void)CALL(production_close_queue, (uint16_t)r);
   si = (uint16_t)(si + 4);
   di++;
   if ((int16_t)di < (int16_t)drd16(0x4b62)) goto L1e3a;
@@ -1700,7 +1683,7 @@ void fn_21_123e(void)
   L16(-0x140) = 0;
   goto L19b0;
 L1258:
-  r = CALL_ORIG(18, 0x3922, FAR_CDECL, 4, L16(-0x104), L16(-0x102), 0x2882, SEG_SEL(21));
+  r = CALL(nearest_planet_that, L16(-0x104), L16(-0x102), 0x2882, SEG_SEL(21));
   L16(-0x108) = (uint16_t)r;
   L16(-0x106) = (uint16_t)(r >> 16);
 L1273:
@@ -1731,7 +1714,7 @@ L1273:
   ax = L16(-0x142);
   if ((int16_t)ax > 7) ax = 7;
   L16(-0x14c) = ax;
-  (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, 0xe, ax, 1, 0);
+  (void)CALL(queue_production, 0xe, ax, 1, 0);
   ax = L16(-0x14c);
   L16(-0x142) = (uint16_t)(L16(-0x142) - ax);
   wr8(L16(-0x148), (uint16_t)(L16(-0x14a) + 1), (uint8_t)(rd8(L16(-0x148), (uint16_t)(L16(-0x14a) + 1)) & 0xfe));
@@ -1744,7 +1727,7 @@ L133b:
   ax = L16(-0x142);
   if ((int16_t)ax > 7) ax = 7;
   L16(-0x14c) = ax;
-  (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, 0xf, ax, 1, 0);
+  (void)CALL(queue_production, 0xf, ax, 1, 0);
   ax = L16(-0x14c);
   L16(-0x142) = (uint16_t)(L16(-0x142) - ax);
   wr8(L16(-0x148), (uint16_t)(L16(-0x14a) + 1), (uint8_t)(rd8(L16(-0x148), (uint16_t)(L16(-0x14a) + 1)) & 0xfd));
@@ -1757,18 +1740,18 @@ L1390:
   ax = L16(-0x142);
   if ((int16_t)ax > 7) ax = 7;
   L16(-0x14c) = ax;
-  (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, 0x10, ax, 1, 0);
+  (void)CALL(queue_production, 0x10, ax, 1, 0);
   ax = L16(-0x14c);
   L16(-0x142) = (uint16_t)(L16(-0x142) - ax);
   wr8(L16(-0x148), (uint16_t)(L16(-0x14a) + 1), (uint8_t)(rd8(L16(-0x148), (uint16_t)(L16(-0x14a) + 1)) & 0xfb));
   L16(-0x10a) = 1;
 L13e5:
   if (L16(-0x10a) == 0) goto L19a0;
-  ax = (uint16_t)CALL_ORIG(9, 0x4f76, FAR_CDECL, 3, L16(-0x104), L16(-0x102), (uint16_t)(rt_bp - 0x134));
+  ax = CALL16(planet_mass_driver_warp, L16(-0x104), L16(-0x102), (uint16_t)(rt_bp - 0x134));
   ax = (uint16_t)(ax - 4);
   L16(-0x150) = ax;
   if (L16(-0x134) != 0) L16(-0x150) = (uint16_t)(L16(-0x150) + 1);
-  ax = (uint16_t)CALL_ORIG(9, 0x4f76, FAR_CDECL, 3, L16(-0x108), L16(-0x106), (uint16_t)(rt_bp - 0x134));
+  ax = CALL16(planet_mass_driver_warp, L16(-0x108), L16(-0x106), (uint16_t)(rt_bp - 0x134));
   ax = (uint16_t)(ax - 4);
   L16(-0x152) = ax;
   if (L16(-0x134) != 0) L16(-0x152) = (uint16_t)(L16(-0x152) + 1);
@@ -1780,7 +1763,7 @@ L13e5:
 L145a:
   w4c36_step2(ax);
 L1465:
-  (void)CALL_ORIG(7, 0x0358, FAR_CDECL, 2, 0xffff, 0x4c08);
+  (void)CALL(planet_record_io, 0xffff, 0x4c08);
   goto L19a0;
 L1476:
   if ((rd8(L16(-0x12c), L16(-0x12e)) & 0x80) != 0) goto L1878;
@@ -1788,7 +1771,7 @@ L1476:
   if ((drd8((uint16_t)(bx + 0x5a6b)) & 0x1c) > 4) goto L14b8;
   bx = (uint16_t)(drd16(0x014c) * 0xc0);
   if ((drd8((uint16_t)(bx + 0x5a6b)) & 0x1c) != 4) goto L1878;
-  ax = (uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 3);
+  ax = CALL16(random_below, 3);
   if (ax != 0) goto L1878;
 L14b8:
   ax = (uint16_t)(drd16(0x007a) * 2);
@@ -1818,7 +1801,7 @@ L14b8:
   wr16(L16(-0x154), L16(-0x156), ax);
   wr16(L16(-0x154), (uint16_t)(L16(-0x156) + 2), dx);
   if ((int32_t)L32(-0x14a) <= 0x96) goto L158a;
-  r = CALL_ORIG(18, 0x3922, FAR_CDECL, 4, L16(-0x104), L16(-0x102), 0x29da, SEG_SEL(21));
+  r = CALL(nearest_planet_that, L16(-0x104), L16(-0x102), 0x29da, SEG_SEL(21));
   L16(-0x108) = (uint16_t)r;
   L16(-0x106) = (uint16_t)(r >> 16);
   goto L1593;
@@ -1846,7 +1829,7 @@ L1593:
   L16(-0x162) = dx;
   L16(-0x150) = 0;
   if ((rd8(es, (uint16_t)(bx + 5)) & 2) == 0) goto L160a;
-  ax = (uint16_t)CALL_ORIG(9, 0x4f76, FAR_CDECL, 3, L16(-0x108), L16(-0x106), (uint16_t)(rt_bp - 0x134));
+  ax = CALL16(planet_mass_driver_warp, L16(-0x108), L16(-0x106), (uint16_t)(rt_bp - 0x134));
   L16(-0x13c) = ax;
   if (L16(-0x134) == 0) goto L160e;
   L16(-0x13c) = (uint16_t)(L16(-0x13c) + 1);
@@ -1854,7 +1837,7 @@ L1593:
 L160a:
   L16(-0x13c) = 0;
 L160e:
-  ax = (uint16_t)CALL_ORIG(9, 0x4f76, FAR_CDECL, 3, L16(-0x104), L16(-0x102), (uint16_t)(rt_bp - 0x134));
+  ax = CALL16(planet_mass_driver_warp, L16(-0x104), L16(-0x102), (uint16_t)(rt_bp - 0x134));
   ax = (uint16_t)(ax + 3);
   L16(-0x136) = ax;
   L16(-0x14e) = (uint16_t)(ax * ax);
@@ -1862,7 +1845,7 @@ L160e:
   {
     uint32_t cq = PLANET_XY(rd16(L16(-0x106), L16(-0x108)));
     uint32_t cp = PLANET_XY(rd16(L16(-0x102), L16(-0x104)));
-    ax = (uint16_t)CALL_ORIG(7, 0x28ea, FAR_CDECL, 4, (uint16_t)cp, (uint16_t)(cp >> 16), (uint16_t)cq, (uint16_t)(cq >> 16));
+    ax = CALL16(distance_between_places, (uint16_t)cp, (uint16_t)(cp >> 16), (uint16_t)cq, (uint16_t)(cq >> 16));
   }
   memcpy(LIN(MK_FP(rt_ss, (uint16_t)(rt_bp - 0x174))), LIN(MK_FP(MEM_SEL_DGROUP, ax)), 8);
   ax = L16(-0x13c);
@@ -1950,13 +1933,13 @@ L17a6:
   goto L1752;
 L17c6:
   if ((int16_t)L16(-0x15c) <= 0) goto L17de;
-  (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, 0xe, L16(-0x15c), 1, 0);
+  (void)CALL(queue_production, 0xe, L16(-0x15c), 1, 0);
 L17de:
   if ((int16_t)L16(-0x15a) <= 0) goto L17f6;
-  (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, 0xf, L16(-0x15a), 1, 0);
+  (void)CALL(queue_production, 0xf, L16(-0x15a), 1, 0);
 L17f6:
   if ((int16_t)L16(-0x158) <= 0) goto L180e;
-  (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, 0x10, L16(-0x158), 1, 0);
+  (void)CALL(queue_production, 0x10, L16(-0x158), 1, 0);
 L180e:
   ax = L16(-0x136);
   ax = (uint16_t)(ax - 4);
@@ -1964,7 +1947,7 @@ L180e:
   ax = rd16(L16(-0x106), L16(-0x108));
   ax = (uint16_t)(ax + 1);
   w4c36_step2(ax);
-  (void)CALL_ORIG(7, 0x0358, FAR_CDECL, 2, 0xffff, 0x4c08);
+  (void)CALL(planet_record_io, 0xffff, 0x4c08);
   wr8(L16(-0x15e), L16(-0x160), (uint8_t)(rd8(L16(-0x15e), L16(-0x160)) | 0x60));
   st1 = fp80_from_f64(LF64(-0x174));
   /* FCOM m64; FSTP ST(0); FNSTSW; SAHF; JBE: taken when ST0 <= mem (or unordered) */
@@ -1981,7 +1964,7 @@ L1878:
   if ((rd8(es, bx) & 0x80) == 0) goto L199c;
 L188a:
   if ((rd8(es, bx) & 0x80) != 0) goto L18e2;
-  ax = (uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 7);
+  ax = CALL16(random_below, 7);
   L16(-0x138) = ax;
   es = L16(-0x12c);
   bx = L16(-0x12e);
@@ -2006,7 +1989,7 @@ L18c1:
   ax = (uint16_t)(rd8(es, bx) & 7);
   {
     const uint16_t a_[] = {L16(-0x104), L16(-0x102), ax};
-    r = rt_call_far(MK_FP(SEG_SEL(21), 0x1aec), FAR_CDECL, a_, 3);
+    r = rt_call_far((uint32_t)FN_fn_21_1aec, FAR_CDECL, a_, 3);
   }
   L16(-0x13a) = (uint16_t)r;
 L18e2:
@@ -2025,7 +2008,7 @@ L18f5:
   if ((rd8(L16(-0x186), L16(-0x188)) & 0x60) != 0) goto L1956;
   {
     const uint16_t a_[] = {L16(-0x104), L16(-0x102)};
-    r = rt_call_far(MK_FP(SEG_SEL(21), 0x1d76), FAR_CDECL, a_, 2);
+    r = rt_call_far((uint32_t)FN_fn_21_1d76, FAR_CDECL, a_, 2);
   }
   ax = (uint16_t)r;
   if (ax == 0) goto L1956;
@@ -2046,7 +2029,7 @@ L18f5:
 L1956:
   wr8(L16(-0x12c), L16(-0x12e), (uint8_t)(rd8(L16(-0x12c), L16(-0x12e)) & 0xef));
 L195e:
-  ax = (uint16_t)CALL_ORIG(9, 0x4f76, FAR_CDECL, 3, L16(-0x104), L16(-0x102), (uint16_t)(rt_bp - 0x134));
+  ax = CALL16(planet_mass_driver_warp, L16(-0x104), L16(-0x102), (uint16_t)(rt_bp - 0x134));
   ax = (uint16_t)(ax - 1);
   L16(-0x136) = ax;
   w4c36_step1(ax);
@@ -2061,7 +2044,7 @@ L1994:
 L199c:
   wr8(es, bx, (uint8_t)(rd8(es, bx) & 0xef));
 L19a0:
-  (void)rt_call_far(MK_FP(SEG_SEL(26), 0x0810), FAR_CDECL, (const uint16_t[]){L16(-0x10a)}, 1);
+  (void)CALL(production_close_queue, L16(-0x10a));
 L19ac:
   L16(-0x140) = (uint16_t)(L16(-0x140) + 1);
 L19b0:
@@ -2088,11 +2071,11 @@ L19b0:
   ax = (uint16_t)(ax + L16(-0x13e));
   L16(-0x132) = ax;
   L16(-0x130) = dx;
-  (void)CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 1, rd16(es, bx));
-  (void)rt_call_far(MK_FP(SEG_SEL(26), 0x0100), FAR_CDECL, (const uint16_t[]){(uint16_t)(rt_bp - 0x100)}, 1);
+  (void)CALL(select_object, 1, rd16(es, bx));
+  (void)CALL(production_open_queue, (uint16_t)(rt_bp - 0x100));
   L16(-0x10a) = 0;
-  (void)CALL_ORIG(18, 0x3558, FAR_CDECL, 3, L16(-0x104), L16(-0x102), (uint16_t)(rt_bp - 0x11a));
-  (void)CALL_ORIG(18, 0x3600, FAR_CDECL, 3, L16(-0x104), L16(-0x102), (uint16_t)(rt_bp - 0x12a));
+  (void)CALL(planet_budget, L16(-0x104), L16(-0x102), (uint16_t)(rt_bp - 0x11a));
+  (void)CALL(queue_cost, L16(-0x104), L16(-0x102), (uint16_t)(rt_bp - 0x12a));
   if ((rd8(L16(-0x12c), L16(-0x12e)) & 0x80) != 0) goto L1476;
   es = L16(-0x102);
   bx = L16(-0x104);
@@ -2172,17 +2155,17 @@ void fn_21_0000(uint16_t param_1)
   wr16(es, bx, ax);
 L004c:
   dwr16(0x255c, 0);
-  r = CALL_ORIG(18, 0x28fc, FAR_CDECL, 5, 0x109e, SEG_SEL(21), 0x2a, (uint16_t)(rt_bp - 0x1e), 0x11);
+  r = CALL(choose_research, 0x109e, SEG_SEL(21), 0x2a, (uint16_t)(rt_bp - 0x1e), 0x11);
   L16(-0x44) = (uint16_t)r;
   {
     const uint16_t a_[] = {L16(-0x44)};
     (void)call21(0x2c74, 1, a_);
   }
-  (void)CALL_ORIG(18, 0x36aa, FAR_CDECL, 1, 1);
-  (void)CALL_ORIG(18, 0x36aa, FAR_CDECL, 1, 0x30);
-  (void)CALL_ORIG(18, 0x36aa, FAR_CDECL, 1, 0xc000);
-  (void)CALL_ORIG(18, 0x36aa, FAR_CDECL, 1, 0x3c0);
-  (void)CALL_ORIG(18, 0x36aa, FAR_CDECL, 1, 0x3c00);
+  (void)CALL(merge_fleets_of_designs, 1);
+  (void)CALL(merge_fleets_of_designs, 0x30);
+  (void)CALL(merge_fleets_of_designs, 0xc000);
+  (void)CALL(merge_fleets_of_designs, 0x3c0);
+  (void)CALL(merge_fleets_of_designs, 0x3c00);
   L16(-0x34) = 1;
   if (drd16(0x0082) <= 0x32) goto L00c3;
   ax = (uint16_t)((uint16_t)(drd16(0x0082) - 0x32) / 0xa);
@@ -2240,13 +2223,13 @@ L018e:
 L0194:
   si = 0x46;
 L0197:
-  (void)CALL_ORIG(18, 0x5d3c, FAR_CDECL, 5, 4, 5, si, (uint16_t)(rt_bp - 0x20), (uint16_t)(rt_bp - 0x64));
+  (void)CALL(design_range_summary_maybe, 4, 5, si, (uint16_t)(rt_bp - 0x20), (uint16_t)(rt_bp - 0x64));
   di = L16(-0x20);
   wr8(rt_ss, (uint16_t)(rt_bp + di - 0x64), 0);
-  (void)CALL_ORIG(18, 0x5d3c, FAR_CDECL, 5, 0xe, 0xf, si, (uint16_t)(rt_bp - 0x22), (uint16_t)(rt_bp - 0x64));
+  (void)CALL(design_range_summary_maybe, 0xe, 0xf, si, (uint16_t)(rt_bp - 0x22), (uint16_t)(rt_bp - 0x64));
   di = L16(-0x20);
   wr8(rt_ss, (uint16_t)(rt_bp + di - 0x64), 0);
-  ax = (uint16_t)CALL_ORIG(18, 0x5d3c, FAR_CDECL, 5, 2, 3, si, (uint16_t)(rt_bp - 0x24), (uint16_t)(rt_bp - 0x64));
+  ax = CALL16(design_range_summary_maybe, 2, 3, si, (uint16_t)(rt_bp - 0x24), (uint16_t)(rt_bp - 0x64));
   dx = (uint16_t)((int16_t)ax < 0 ? 0xffff : 0);
   L16(-0xc) = ax;
   L16(-0xa) = dx;
@@ -2280,7 +2263,7 @@ L0246:
 L0267:
   memcpy(LIN(MK_FP(rt_ss, (uint16_t)(rt_bp - 0x112))), LIN(MK_FP(MEM_SEL_DGROUP, (uint16_t)(bx - 0x7b))), 0x8d);
   L8(-0x96) = (uint8_t)(L8(-0x96) | 2);
-  (void)CALL_ORIG(18, 0x0630, FAR_CDECL, 2, (uint16_t)(rt_bp - 0x112), L16(-0x1c));
+  (void)CALL(commit_design_to_slot_maybe, (uint16_t)(rt_bp - 0x112), L16(-0x1c));
   goto L02a0;
 L0294:
   si = L16(-0x1c);
@@ -2308,17 +2291,17 @@ L02d6:
   if (bx <= 0x4777) goto L0210;
   L32(-0x10) = drd32(0x428a);
   if (drd16(0x0082) <= 0x50) goto L036b;
-  (void)CALL_ORIG(18, 0x5bae, FAR_CDECL, 1, (uint16_t)(rt_bp - 0x64));
+  (void)CALL(split_fleets_by_design_maybe, (uint16_t)(rt_bp - 0x64));
   memset(LIN(MK_FP(rt_ss, (uint16_t)(rt_bp - 0x54))), 0, 16);
   L8(-0x54) = 2;
-  (void)CALL_ORIG(18, 0x5bae, FAR_CDECL, 1, (uint16_t)(rt_bp - 0x54));
+  (void)CALL(split_fleets_by_design_maybe, (uint16_t)(rt_bp - 0x54));
   memset(LIN(MK_FP(rt_ss, (uint16_t)(rt_bp - 0x54))), 0, 16);
   L8(-0x53) = 2;
-  (void)CALL_ORIG(18, 0x5bae, FAR_CDECL, 1, (uint16_t)(rt_bp - 0x54));
+  (void)CALL(split_fleets_by_design_maybe, (uint16_t)(rt_bp - 0x54));
   memset(LIN(MK_FP(rt_ss, (uint16_t)(rt_bp - 0x54))), 0, 16);
   L8(-0x51) = 2;
   L8(-0x52) = 2;
-  (void)CALL_ORIG(18, 0x5bae, FAR_CDECL, 1, (uint16_t)(rt_bp - 0x54));
+  (void)CALL(split_fleets_by_design_maybe, (uint16_t)(rt_bp - 0x54));
 L036b:
   bx = L16(-0x3a);
   eax = drd32(0x1604);
@@ -2443,7 +2426,7 @@ L0528:
   L16(-0x18) = dx;
   if ((dx | ax) == 0) goto L06ba;
   if (drd16(0x255c) != 0) goto L0556;
-  (void)CALL_ORIG(18, 0x098a, FAR_CDECL, 3, ax, L16(-0x18), 0);
+  (void)CALL(nearest_planet_to_colonize, ax, L16(-0x18), 0);
 L0556:
   ax = drd16(0x014c);
   es = L16(-0x18);
@@ -2588,7 +2571,7 @@ L072f:
   if (bx != 0x10) goto L07cf;
   es = L16(-0x18);
   if (rd16(es, (uint16_t)(di + 6)) == 0xffff) goto L07aa;
-  r = CALL_ORIG(7, 0x01e4, FAR_CDECL, 1, rd16(es, (uint16_t)(di + 6)));
+  r = CALL(planet_by_id, rd16(es, (uint16_t)(di + 6)));
   si = (uint16_t)r;
   L16(-0x14) = (uint16_t)(r >> 16);
   if ((L16(-0x14) | si) == 0) goto L07aa;
@@ -2596,11 +2579,11 @@ L072f:
   es = L16(-0x14);
   if (rd16(es, (uint16_t)(si + 2)) != ax) goto L07aa;
   if ((rd8(es, (uint16_t)(si + 5)) & 2) != 0) goto L0779;
-  ax = (uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 5);
+  ax = CALL16(random_below, 5);
   if (ax != 0) goto L07aa;
 L0779:
   es = L16(-0x18);
-  (void)CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 2, rd16(es, di));
+  (void)CALL(select_object, 2, rd16(es, di));
 L0789:
   es = drd16(0x4bf2);
   bx = drd16(0x4bf0);
@@ -2608,14 +2591,14 @@ L0789:
   ax = (uint16_t)((ax & 0xfff5) | 5);
   wr16(es, (uint16_t)(bx + 0xa), ax);
 L0799:
-  (void)CALL_ORIG(7, 0x153e, FAR_CDECL, 2, 0xffff, 0x4b8c);
+  (void)CALL(fleet_record_io, 0xffff, 0x4b8c);
   goto L0bf1;
 L07aa:
   es = L16(-0x18);
   if ((int16_t)rd16(es, (uint16_t)(di + 0x62)) <= 1) goto L07bd;
   if (rd16(es, (uint16_t)(di + 6)) == 0xffff) goto L0bf1;
 L07bd:
-  ax = (uint16_t)CALL_ORIG(18, 0x4510, FAR_CDECL, 3, di, es, 0);
+  ax = CALL16(send_fleet_to_refuel, di, es, 0);
   if (ax != 0) goto L0bf1;
 L07cf:
   es = L16(-0x18);
@@ -2684,13 +2667,13 @@ L087c:
   bx = L16(-0x1a);
   es = L16(-0x18);
   if (rd16(es, (uint16_t)(bx + 0x62)) != 1) goto L0bf1;
-  ax = (uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0x64);
+  ax = CALL16(random_below, 0x64);
   if ((int16_t)ax >= 0x4b) goto L0bf1;
   if ((int16_t)di > 9) goto L08d6;
-  (void)CALL_ORIG(18, 0x5e82, FAR_CDECL, 8, L16(-0x1a), L16(-0x18), 6, 9, 0x64, 0, 0xc8, 0);
+  (void)CALL(follow_nearest_fleet_maybe, L16(-0x1a), L16(-0x18), 6, 9, 0x64, 0, 0xc8, 0);
   goto L0bf1;
 L08d6:
-  (void)CALL_ORIG(18, 0x5e82, FAR_CDECL, 8, L16(-0x1a), L16(-0x18), 0xa, 0xd, 0x64, 0, 0xc8, 0);
+  (void)CALL(follow_nearest_fleet_maybe, L16(-0x1a), L16(-0x18), 0xa, 0xd, 0x64, 0, 0xc8, 0);
   goto L0bf1;
 L08e8:
   ax = rd16(es, (uint16_t)(bx + 0x14));
@@ -2699,14 +2682,14 @@ L08e8:
   if ((int16_t)rd16(es, (uint16_t)(bx + 0x62)) <= 1) goto L0916;
 L08fa:
   ax = (uint16_t)((drd8(0x0080) & 0x10) >> 4);
-  (void)CALL_ORIG(18, 0x1434, FAR_CDECL, 7, bx, es, L16(-0x30), L16(-0x2e), L16(-0x28), L16(-0x26), ax);
+  (void)CALL(order_attack, bx, es, L16(-0x30), L16(-0x2e), L16(-0x28), L16(-0x26), ax);
 L0916:
   bx = L16(-0x1a);
   es = L16(-0x18);
   if (rd16(es, (uint16_t)(bx + 0x62)) != 1) goto L0bf1;
-  ax = (uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0x64);
+  ax = CALL16(random_below, 0x64);
   if ((int16_t)ax >= 0x4b) goto L0bf1;
-  (void)CALL_ORIG(18, 0x5e82, FAR_CDECL, 8, L16(-0x1a), L16(-0x18), 4, 5, 0x64, 0, 0xc8, 0);
+  (void)CALL(follow_nearest_fleet_maybe, L16(-0x1a), L16(-0x18), 4, 5, 0x64, 0, 0xc8, 0);
   goto L0bf1;
 L0944:
   bx = L16(-0x1a);
@@ -2715,11 +2698,11 @@ L0944:
   if (drd16(0x0082) > 5) goto L096c;
   if ((int16_t)rd16(es, (uint16_t)(bx + 0xc)) <= 0) goto L096c;
   if (rd16(es, (uint16_t)(bx + 0x62)) != 1) goto L096c;
-  (void)CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 2, rd16(es, bx));
+  (void)CALL(select_object, 2, rd16(es, bx));
   goto L0789;
 L096c:
   if ((int16_t)rd16(es, (uint16_t)(bx + 0xe)) <= 0) goto L0a50;
-  ax = (uint16_t)CALL_ORIG(18, 0x098a, FAR_CDECL, 3, bx, es, 0);
+  ax = CALL16(nearest_planet_to_colonize, bx, es, 0);
   L16(-2) = ax;
   if ((uint16_t)(ax + 1) != 0) goto L09b2;
   {
@@ -2739,20 +2722,20 @@ L096c:
   wr8(L16(-0x2a), (uint16_t)(bx + L16(-0x2c)), (uint8_t)(rd8(L16(-0x2a), (uint16_t)(bx + L16(-0x2c))) | 1));
   goto L0bf1;
 L09b2:
-  (void)CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 2, rd16(L16(-0x18), L16(-0x1a)));
+  (void)CALL(select_object, 2, rd16(L16(-0x18), L16(-0x1a)));
   bx = L16(-0x1a);
   es = L16(-0x18);
   if (rd16(es, (uint16_t)(bx + 6)) == 0xffff) goto L0a11;
-  (void)CALL_ORIG(7, 0x0358, FAR_CDECL, 2, rd16(es, (uint16_t)(bx + 6)), 0x4c08);
+  (void)CALL(planet_record_io, rd16(es, (uint16_t)(bx + 6)), 0x4c08);
   ax = drd16(0x014c);
   if (drd16(0x4c0a) != ax) goto L0a11;
   bx = L16(-0x1a);
   es = L16(-0x18);
-  (void)CALL_ORIG(18, 0x0750, FAR_CDECL, 6, 1, rd16(es, (uint16_t)(bx + 6)), 2, rd16(es, bx), 3, 0xfa);
-  (void)CALL_ORIG(7, 0x153e, FAR_CDECL, 2, rd16(L16(-0x18), L16(-0x1a)), 0x4b8c);
+  (void)CALL(move_cargo, 1, rd16(es, (uint16_t)(bx + 6)), 2, rd16(es, bx), 3, 0xfa);
+  (void)CALL(fleet_record_io, rd16(L16(-0x18), L16(-0x1a)), 0x4b8c);
 L0a11:
   if (L16(-2) == 0xffff) goto L0a50;
-  ax = (uint16_t)CALL_ORIG(18, 0x0864, FAR_CDECL, 3, L16(-0x1a), L16(-0x18), L16(-2));
+  ax = CALL16(send_colonizer, L16(-0x1a), L16(-0x18), L16(-2));
   if (ax == 0) goto L0bf1;
   bx = L16(-0x1a);
   es = L16(-0x18);
@@ -2780,24 +2763,24 @@ L0a50:
 L0aa0:
   if ((int16_t)L16(-0x36) > 0x37) goto L0aba;
   if ((int16_t)L16(-0x36) <= 0x28) goto L0ad5;
-  ax = (uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 3);
+  ax = CALL16(random_below, 3);
   if (ax == 0) goto L0ad5;
 L0aba:
-  ax = (uint16_t)CALL_ORIG(18, 0x5e82, FAR_CDECL, 8, L16(-0x1a), L16(-0x18), 0, 0, 0x48, 0, 0x6c, 0);
+  ax = CALL16(follow_nearest_fleet_maybe, L16(-0x1a), L16(-0x18), 0, 0, 0x48, 0, 0x6c, 0);
   if (ax != 0) goto L0bf1;
 L0ad5:
   bx = L16(-0x1a);
   es = L16(-0x18);
   if ((int16_t)rd16(es, (uint16_t)(bx + 0xc)) < 7) goto L0b74;
-  ax = (uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 5);
+  ax = CALL16(random_below, 5);
   if (ax != 0) goto L0b74;
-  ax = (uint16_t)CALL_ORIG(18, 0x3ad8, FAR_CDECL, 4, rd16(L16(-0x18), (uint16_t)(L16(-0x1a) + 8)), rd16(L16(-0x18), (uint16_t)(L16(-0x1a) + 0xa)), 0x69, 1);
+  ax = CALL16(random_planet_within, rd16(L16(-0x18), (uint16_t)(L16(-0x1a) + 8)), rd16(L16(-0x18), (uint16_t)(L16(-0x1a) + 0xa)), 0x69, 1);
   si = ax;
   if ((int16_t)si == -1) goto L0b74;
   bx = L16(-0x1a);
   es = L16(-0x18);
   if (rd16(es, (uint16_t)(bx + 6)) == ax) goto L0b74;
-  (void)CALL_ORIG(18, 0x3bb4, FAR_CDECL, 3, bx, es, 1);
+  (void)CALL(clear_fleet_task, bx, es, 1);
   L16(-0x92) = si;
   ax = L16(-0x90);
   ax = (uint16_t)((ax & 0xf1ff) | 0x0100);
@@ -2812,7 +2795,7 @@ L0ad5:
   ax = L16(-0x90);
   ax = (uint16_t)((ax & 0xff4f) | 0x0040);
   L16(-0x90) = ax;
-  (void)CALL_ORIG(18, 0x2664, FAR_CDECL, 4, L16(-0x1a), L16(-0x18), (uint16_t)(rt_bp - 0x96), 0);
+  (void)CALL(set_fleet_destination, L16(-0x1a), L16(-0x18), (uint16_t)(rt_bp - 0x96), 0);
   goto L0bf1;
 L0b74:
   {
@@ -2821,7 +2804,7 @@ L0b74:
     bx = (uint16_t)wp;
   }
   if ((rd8(es, (uint16_t)(bx + 0xa)) & 0xf) == 6) goto L0bf1;
-  (void)CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 2, rd16(L16(-0x18), L16(-0x1a)));
+  (void)CALL(select_object, 2, rd16(L16(-0x18), L16(-0x1a)));
   es = drd16(0x4bf2);
   bx = drd16(0x4bf0);
   ax = rd16(es, (uint16_t)(bx + 0xa));
@@ -2832,9 +2815,9 @@ L0b74:
   goto L0799;
 L0bbc:
   if (rd8(es, (uint16_t)(bx + 0x60)) == 4) goto L0be2;
-  (void)CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 2, rd16(es, bx));
+  (void)CALL(select_object, 2, rd16(es, bx));
   dwr8(0x4bec, 4);
-  (void)CALL_ORIG(7, 0x153e, FAR_CDECL, 2, 0xffff, 0x4b8c);
+  (void)CALL(fleet_record_io, 0xffff, 0x4b8c);
 L0be2:
   {
     const uint16_t a_[] = {L16(-0x1a), L16(-0x18), L16(-0x2c), L16(-0x2a)};
@@ -2869,15 +2852,15 @@ L0c20:
   bx = (uint16_t)(bx + L16(-0x3a));
   L16(-0x2c) = bx;
   L16(-0x2a) = dx;
-  (void)CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 1, cx);
-  (void)rt_call_far(MK_FP(SEG_SEL(26), 0x0100), FAR_CDECL, (const uint16_t[]){param_1}, 1);
+  (void)CALL(select_object, 1, cx);
+  (void)CALL(production_open_queue, param_1);
   ax = (uint16_t)CALL_ORIG(28, 0x41d4, FAR_CDECL, 1, drd16(0x014c));
   dx = (uint16_t)((int16_t)ax < 0 ? 0xffff : 0);
   es = L16(-0x14);
   /* the low 32 bits of the signed product: the same as the unsigned one, the sign extension of AX is a uint32_t */
   L32(-6) = rd32(es, (uint16_t)(si + 0x28)) * (uint32_t)(int32_t)(int16_t)ax;
-  (void)CALL_ORIG(18, 0x3558, FAR_CDECL, 3, si, L16(-0x14), (uint16_t)(rt_bp - 0x74));
-  (void)CALL_ORIG(18, 0x3600, FAR_CDECL, 3, si, L16(-0x14), (uint16_t)(rt_bp - 0x84));
+  (void)CALL(planet_budget, si, L16(-0x14), (uint16_t)(rt_bp - 0x74));
+  (void)CALL(queue_cost, si, L16(-0x14), (uint16_t)(rt_bp - 0x84));
   L16(-0x1c) = 0;
   L16(-2) = 0;
   L16(-0x16) = si;
@@ -2890,20 +2873,20 @@ L0cc3:
   if ((int16_t)bx < 0x10) goto L0cc3;
   si = L16(-0x16);
   di = (uint16_t)CALL_ORIG(9, 0x474c, FAR_CDECL, 3, si, L16(-0x14), drd16(0x014c));
-  ax = (uint16_t)CALL_ORIG(9, 0x462a, FAR_CDECL, 3, si, L16(-0x14), drd16(0x014c));
+  ax = CALL16(planet_value_for_player, si, L16(-0x14), drd16(0x014c));
   L16(-8) = ax;
   if ((int16_t)di >= 0xa) goto L0d3c;
   q = idiv32((int32_t)(L32(-0x68) - L32(-0x78)), 0x46);
   ax = (uint16_t)q;
   ax = (uint16_t)(ax + 1);
-  (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, 0xc, ax, 1, 1);
+  (void)CALL(queue_production, 0xc, ax, 1, 1);
   L16(-0x1c) = 1;
   goto L1038;
 L0d3c:
   L16(-2) = di;
   if ((int16_t)ax <= (int16_t)di) goto L0d6c;
   if ((int32_t)(L32(-0x68) - L32(-0x78)) <= 0x46) goto L0d6c;
-  (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, 0xc, 1, 1, 1);
+  (void)CALL(queue_production, 0xc, 1, 1, 1);
   L16(-0x1c) = 1;
 L0d6c:
   es = L16(-0x14);
@@ -2921,15 +2904,15 @@ L0d6c:
 L0db9:
   if ((rd8(L16(-0x2a), L16(-0x2c)) & 1) != 0) goto L0e20;
   if ((int32_t)L32(-0x10) >= 0x28) goto L0e20;
-  ax = (uint16_t)CALL_ORIG(18, 0x5fe6, FAR_CDECL, 2, si, L16(-0x14));
+  ax = CALL16(nearest_free_planet_check_maybe, si, L16(-0x14));
   if (ax == 0) goto L0e20;
-  (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, 1, 1, 2, 1);
+  (void)CALL(queue_production, 1, 1, 2, 1);
   es = L16(-0x18);
   wr8(es, di, (uint8_t)(rd8(es, di) | 8));
   L16(-0x1c) = 1;
   if ((int32_t)L32(-6) <= 0x3a98) goto L0e27;
   if (drd16(0x0082) >= 0x64) goto L0e27;
-  (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, 1, 1, 2, 1);
+  (void)CALL(queue_production, 1, 1, 2, 1);
   goto L0e27;
 L0e20:
   es = L16(-0x18);
@@ -2940,13 +2923,13 @@ L0e27:
   if ((drd8(0x4310) & 2) != 0) goto L0e7d;
   if ((int32_t)L32(-0xc) >= 0x32) goto L0e7d;
   if ((rd8(L16(-0x2a), L16(-0x2c)) & 6) >= 2) goto L0e7d;
-  r = CALL_ORIG(18, 0x3922, FAR_CDECL, 4, si, L16(-0x14), 0x27ba, SEG_SEL(21));
+  r = CALL(nearest_planet_that, si, L16(-0x14), 0x27ba, SEG_SEL(21));
   if ((((uint16_t)(r >> 16)) | (uint16_t)r) == 0) goto L0e7d;
-  (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, L16(-0x24), 1, 2, 1);
+  (void)CALL(queue_production, L16(-0x24), 1, 2, 1);
   L16(-0x1c) = 1;
 L0e7d:
   if (drd16(0x417a) != 5) goto L0f3e;
-  ax = (uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 4);
+  ax = CALL16(random_below, 4);
   if (ax != 0) goto L0f3e;
   if ((int16_t)L16(-0x42) >= 0x2710) goto L0f3e;
   es = L16(-0x14);
@@ -2981,15 +2964,15 @@ L0ef2:
 L0ef9:
   if ((int16_t)L16(-8) < 0xa) goto L0f52;
   if ((int16_t)L16(-8) >= 0x11) goto L0f56;
-  ax = (uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0xa);
+  ax = CALL16(random_below, 0xa);
   if (ax != 0) goto L0f3e;
 L0f15:
   ax = L16(-8);
   ax = (uint16_t)(ax + ax);
   ax = (uint16_t)(ax + 1);
-  ax = (uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, ax);
+  ax = CALL16(random_below, ax);
   if (ax != 0) goto L0f3e;
-  (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, ax, 4, 2, 1);
+  (void)CALL(queue_production, ax, 4, 2, 1);
   L16(-0x1c) = 1;
   goto L0f3e;
 L0f52:
@@ -3011,14 +2994,14 @@ L0f5d:
   if (ax != 0) goto L0fe7;
   if ((L16(-0x122) & 0x40) != 0) goto L0fe7;
   if ((int16_t)L16(-0x3c) >= 0x28) goto L0fe7;
-  r = CALL_ORIG(18, 0x3922, FAR_CDECL, 4, L16(-0x16), L16(-0x14), 0x2bd8, SEG_SEL(21));
+  r = CALL(nearest_planet_that, L16(-0x16), L16(-0x14), 0x2bd8, SEG_SEL(21));
   L16(-4) = (uint16_t)r;
   L16(-2) = (uint16_t)(r >> 16);
   if (((uint16_t)(r >> 16) | (uint16_t)r) == 0) goto L0fd2;
   {
     uint32_t cf = PLANET_XY(rd16(L16(-2), L16(-4)));
     uint32_t cg = PLANET_XY(rd16(L16(-0x14), L16(-0x16)));
-    r = CALL_ORIG(8, 0xbc50, FAR_CDECL, 4, (uint16_t)cg, (uint16_t)(cg >> 16), (uint16_t)cf, (uint16_t)(cf >> 16));
+    r = CALL(distance_squared, (uint16_t)cg, (uint16_t)(cg >> 16), (uint16_t)cf, (uint16_t)(cf >> 16));
   }
   ax = (uint16_t)r;
   dx = (uint16_t)(r >> 16);
@@ -3026,13 +3009,13 @@ L0f5d:
   if ((int16_t)dx < 1) goto L0fbe;
   if (ax > 0x5f90) goto L0fd2;
 L0fbe:
-  ax = (uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0x64);
+  ax = CALL16(random_below, 0x64);
   if ((int16_t)ax < 0x32) goto L0fe1;
 L0fcd:
   ax = 0xffff;
   goto L0fe4;
 L0fd2:
-  ax = (uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0x64);
+  ax = CALL16(random_below, 0x64);
   if ((int16_t)ax >= 0xa) goto L0fcd;
 L0fe1:
   ax = L16(-0x22);
@@ -3055,15 +3038,15 @@ L0ffe:
   if (di == 2) L16(-0x3c) = (uint16_t)(L16(-0x3c) + 1);
   if (di == 3) L16(-0x40) = (uint16_t)(L16(-0x40) + 1);
 L1038:
-  (void)rt_call_far(MK_FP(SEG_SEL(26), 0x0810), FAR_CDECL, (const uint16_t[]){L16(-0x1c)}, 1);
+  (void)CALL(production_close_queue, L16(-0x1c));
   L16(-0x26) = (uint16_t)(L16(-0x26) + 4);
   ax = drd16(0x4b62);
   L16(-0x28) = (uint16_t)(L16(-0x28) + 1);
   if ((int16_t)L16(-0x28) < (int16_t)ax) goto L0c20;
 L1054:
   (void)CALL_ORIG(8, 0xb90e, FAR_CDECL, 1, 0xfc62);
-  ax = (uint16_t)CALL_ORIG(18, 0x50c8, FAR_CDECL, 2, (uint16_t)(rt_bp - 0x74), (uint16_t)(rt_bp - 0x84));
-  (void)CALL_ORIG(18, 0x59ba, FAR_CDECL, 5, L16(-0x44), param_1, ax, (uint16_t)(rt_bp - 0x74), (uint16_t)(rt_bp - 0x84));
+  ax = CALL16(newest_station_design, (uint16_t)(rt_bp - 0x74), (uint16_t)(rt_bp - 0x84));
+  (void)CALL(plan_planet_production, L16(-0x44), param_1, ax, (uint16_t)(rt_bp - 0x74), (uint16_t)(rt_bp - 0x84));
   (void)CALL_ORIG(8, 0xb90e, FAR_CDECL, 1, 0xfc62);
   (void)call21(0x123e, 0, NULL);
   (void)CALL_ORIG(8, 0xb90e, FAR_CDECL, 1, 0xfc62);

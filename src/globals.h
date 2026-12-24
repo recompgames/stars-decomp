@@ -110,10 +110,10 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_timer_id (*(uint16_t *)LINN(0x0162))
 /* seg04.c timer id 0xd stored in DS:0x164 */
 #define g_timer_state (*(uint16_t *)LINN(0x0164))
-/* seg04.c: _wsprintf(DS:0x5866, DS:[0x16a], ...) in frame_on_command, paint_host_player_list and HOSTMODEDIALOG */
-#define g_fmt_ptr_a_maybe (*(uint16_t *)LINN(0x016a))
-/* seg06.c format_message codes U V v: a dword with _wsprintf(DS:0x170) */
-#define g_fmt_ptr_dword_maybe (*(uint16_t *)LINN(0x0170))
+/* the format %d: 8:0x8ef0 formats a word with it */
+#define g_fmt_int (*(uint16_t *)LINN(0x016a))
+/* the format %ld: 8:0x8f18 formats a dword with it */
+#define g_fmt_long (*(uint16_t *)LINN(0x0170))
 /* seg13.c 13:zoom text: rewritten with the format at DS:[0x178] (%d%%) */
 #define g_fmt_percent (*(uint16_t *)LINN(0x0178))
 /* seg05.c info_on_click: _wsprintf with the format DS:[0x180] and a word */
@@ -466,11 +466,16 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_s_Arial_Bold_1110_14c7 ((uint8_t *)LINN(0x14c7))
 #define g_s_Stars__Race_Files___R___1110_14fb ((uint8_t *)LINN(0x14fb))
 #define g_s_Random_1110_1516 ((uint8_t *)LINN(0x1516))
-#define g_DAT_1110_151e (*(uint32_ua *)LINN(0x151e))
-#define g_DAT_1110_1522 (*(uint32_ua *)LINN(0x1522))
-#define g_DAT_1110_1526 (*(uint16_t *)LINN(0x1526))
-#define g_DAT_1110_1528 (*(uint8_t *)LINN(0x1528))
-#define g_DAT_1110_1530 (*(uint8_t *)LINN(0x1530))
+/* first generator of random_below (8:0x8730), modulus 2147483563 */
+#define g_random_seed_a (*(uint32_ua *)LINN(0x151e))
+/* second generator of random_below (8:0x8730), modulus 2147483399 */
+#define g_random_seed_b (*(uint32_ua *)LINN(0x1522))
+/* how many pairs of seeds 8:0x0000 has put on the stack DS:0x541c */
+#define g_random_states_saved (*(uint16_t *)LINN(0x1526))
+/* the planet name in DS:0x2548 when it is not -1; nothing in 8:0x8b56 sets it */
+#define g_planet_name_cached (*(int8_t *)LINN(0x1528))
+/* the string number in DS:0x565e when it is not -1; nothing in 8:0x8df4 sets it */
+#define g_string_cached (*(int8_t *)LINN(0x1530))
 #define g_DAT_1110_1536 (*(uint32_ua *)LINN(0x1536))
 #define g_DAT_1110_153a (*(uint32_ua *)LINN(0x153a))
 #define g_DAT_1110_154a (*(uint32_ua *)LINN(0x154a))
@@ -738,8 +743,10 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_DAT_1110_2028 ((uint8_t *)LINN(0x2028))
 #define g_DAT_1110_2030 ((uint8_t *)LINN(0x2030))
 #define g_DAT_1110_2038 ((uint8_t *)LINN(0x2038))
-#define g_DAT_1110_2040 ((uint8_t *)LINN(0x2040))
-#define g_DAT_1110_2048 ((uint8_t *)LINN(0x2048))
+/* 8:0x9482 multiplies an angle by it for LOGFONT.lfEscapement */
+#define g_tenth_degrees_per_radian ((uint8_t *)LINN(0x2040))
+/* 8:0x9482 adds it before a conversion to an integer */
+#define g_one_half ((uint8_t *)LINN(0x2048))
 #define g_DAT_1110_2050 ((uint8_t *)LINN(0x2050))
 #define g_DAT_1110_2058 ((uint8_t *)LINN(0x2058))
 #define g_DAT_1110_2064 (*(uint32_t *)LINN(0x2064))
@@ -763,8 +770,10 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_DAT_1110_20dc ((uint8_t *)LINN(0x20dc))
 #define g_DAT_1110_20ec (*(uint16_t *)LINN(0x20ec))
 #define g_s_R6000___stack_overflow_1110_20ee ((uint8_t *)LINN(0x20ee))
-#define g_DAT_1110_24e8 (*(uint32_t *)LINN(0x24e8))
-#define g_DAT_1110_24ec (*(uint32_t *)LINN(0x24ec))
+/* first generator of the file cipher (8:0x8a1e) */
+#define g_cipher_seed_a (*(uint32_t *)LINN(0x24e8))
+/* second generator of the file cipher (8:0x8a1e) */
+#define g_cipher_seed_b (*(uint32_t *)LINN(0x24ec))
 #define g_DAT_1110_24f0 (*(uint16_t *)LINN(0x24f0))
 #define g_DAT_1110_24f2 (*(uint8_t *)LINN(0x24f2))
 #define g_DAT_1110_24f3 (*(uint8_t *)LINN(0x24f3))
@@ -810,10 +819,11 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_DAT_1110_2540 (*(uint16_t *)LINN(0x2540))
 #define g_DAT_1110_2542 (*(uint32_ua *)LINN(0x2542))
 #define g_DAT_1110_2546 (*(uint16_t *)LINN(0x2546))
-#define g_DAT_1110_2548 (*(uint8_t *)LINN(0x2548))
+/* 8:0x8b56 unpacks a planet name here */
+#define g_planet_name_text (*(uint8_t *)LINN(0x2548))
 #define g_DAT_1110_2549 (*(uint8_t *)LINN(0x2549))
-/* seg19.c ai3_turn/ai7_turn: DS:0x255c = 0 before walking the fleets once more; seg17.c ai1_turn stores a counter */
-#define g_ai_fleet_index_maybe (*(uint16_t *)LINN(0x255c))
+/* 18:0x098a: not 0 once PlanetInfo.colonize_state has been filled this turn; seg19.c ai3_turn and ai7_turn clear it */
+#define g_colonize_states_noted (*(uint16_t *)LINN(0x255c))
 /* seg04.c layout_panels: mode word DS:0x255e (1 or 2: panels along the right side) */
 #define g_panel_layout_mode (*(uint16_t *)LINN(0x255e))
 #define g_DAT_1110_2560 (*(uint8_t *)LINN(0x2560))
@@ -1457,6 +1467,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_DAT_1110_5400 (*(uint16_t *)LINN(0x5400))
 #define g_DAT_1110_5402 (*(uint32_ua *)LINN(0x5402))
 #define g_DAT_1110_5406 (*(uint16_t *)LINN(0x5406))
+/* 8:0x0000 saves the two random seeds here, 8:0x8654 takes them back */
+#define g_random_state_stack ((uint32_t *)LINN(0x541c))
 #define g_DAT_1110_543c (*(uint16_t *)LINN(0x543c))
 /* seg01.c CreateRectRgn(-10,-10,2000,2000) stored in DS:0x543e */
 #define g_region_huge (*(uint16_t *)LINN(0x543e))
@@ -1535,7 +1547,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 /* seg01.c load_res(0x85); seg05.c paint_info_panel: 32 x 32 sprites chosen by the owner icon number (player row byte >> 3) as (icon & 7) columns by (icon >> 3) rows */
 #define g_player_icon_sprites (*(uint16_t *)LINN(0x565a))
 #define g_DAT_1110_565c (*(uint16_t *)LINN(0x565c))
-#define g_DAT_1110_565e (*(uint8_t *)LINN(0x565e))
+/* 8:0x8df4 unpacks a string of the game here */
+#define g_string_text (*(uint8_t *)LINN(0x565e))
 #define g_DAT_1110_565f (*(uint8_t *)LINN(0x565f))
 #define g_DAT_1110_5731 (*(uint8_t *)LINN(0x5731))
 #define g_DAT_1110_5733 (*(uint8_t *)LINN(0x5733))

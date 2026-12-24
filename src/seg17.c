@@ -63,8 +63,8 @@ static inline uint32_t drd32(uint16_t off) { return rd32(MEM_SEL_DGROUP, off); }
 
 /* Stack locals of the current frame, at the original BP offsets. */
 #define L8(o) BP_LOCAL(uint8_t, (o))
-#define L16(o) BP_LOCAL(uint16_t, (o))
-#define L32(o) BP_LOCAL(uint32_t, (o))
+#define L16(o) BP_LOCAL(uint16_ua, (o))
+#define L32(o) BP_LOCAL(uint32_ua, (o))
 
 
 /* The 32-bit register pair of the original: lo is the 16-bit register, hi the upper half of the 32-bit
@@ -281,11 +281,11 @@ uint16_t cb_score_planet_by_distance(uint32_t a, uint32_t b)
   {
     uint32_t cb = drd32((uint16_t)((uint16_t)(rd16(bsg, boff) << 2) + 0x31ba));
     uint32_t ca = drd32((uint16_t)((uint16_t)(rd16(asg, aoff) << 2) + 0x31ba));
-    uint32_t r = CALL_ORIG(8, 0xbc50, FAR_CDECL, 4, (uint16_t)ca, (uint16_t)(ca >> 16), (uint16_t)cb, (uint16_t)(cb >> 16));
+    uint32_t r = CALL(distance_squared, (uint16_t)ca, (uint16_t)(ca >> 16), (uint16_t)cb, (uint16_t)(cb >> 16));
     v = (uint8_t)(v + dist_bonus(r));
   }
   if ((v & 0x80) != 0) {
-    if ((uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 4) != 0) goto none;
+    if (CALL16(random_below, 4) != 0) goto none;
   }
   FRAME_LEAVE();
   return v;
@@ -317,11 +317,11 @@ uint16_t cb_score_planet_rec_by_distance(uint32_t a, uint32_t b)
   {
     uint32_t cb = drd32((uint16_t)((uint16_t)(rd16(bsg, boff) << 2) + 0x31ba));
     uint32_t ca = drd32((uint16_t)((uint16_t)(rd16(asg, aoff) << 2) + 0x31ba));
-    uint32_t r = CALL_ORIG(8, 0xbc50, FAR_CDECL, 4, (uint16_t)ca, (uint16_t)(ca >> 16), (uint16_t)cb, (uint16_t)(cb >> 16));
+    uint32_t r = CALL(distance_squared, (uint16_t)ca, (uint16_t)(ca >> 16), (uint16_t)cb, (uint16_t)(cb >> 16));
     v = (uint8_t)(v + dist_bonus(r));
   }
   if ((v & 0x80) != 0) {
-    if ((uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 4) != 0) goto none;
+    if (CALL16(random_below, 4) != 0) goto none;
   }
   FRAME_LEAVE();
   return v;
@@ -343,7 +343,7 @@ uint16_t cb_score_planet_info1(uint32_t a, uint32_t b)
   if ((uint16_t)b == (uint16_t)a && (uint16_t)(b >> 16) == (uint16_t)(a >> 16)) goto none;
   v = rd8(drd16(0x1602), (uint16_t)((uint16_t)(rd16((uint16_t)(b >> 16), (uint16_t)b) << 4) + drd16(0x1600) + 1));
   if (v == 0) goto none;
-  if ((int16_t)(uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 100) >= 0x19 && (v & 0x80) != 0) goto none;
+  if ((int16_t)CALL16(random_below, 100) >= 0x19 && (v & 0x80) != 0) goto none;
   FRAME_LEAVE();
   return v;
 none:
@@ -372,9 +372,9 @@ uint16_t cb_score_planet_info3(uint32_t a, uint32_t b)
   if ((uint8_t)(b0a - 1) != 0) goto none;
   if (b3 == 0) goto none;
   if ((b0a & 0x80) != 0) {
-    if ((int16_t)(uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 100) >= 0x19) goto none;
+    if ((int16_t)CALL16(random_below, 100) >= 0x19) goto none;
   }
-  if ((uint16_t)CALL_ORIG(28, 0x21ee, FAR_CDECL, 2, (uint16_t)(0x5a64 + (uint16_t)(rd16(bsg, (uint16_t)(boff + 2)) * 0xc0)), 0x0e) == 8)
+  if (CALL16(race_attribute, (uint16_t)(0x5a64 + (uint16_t)(rd16(bsg, (uint16_t)(boff + 2)) * 0xc0)), 0x0e) == 8)
     goto none;
   FRAME_LEAVE();
   return b3;
@@ -453,10 +453,10 @@ void ai_player_turn(uint16_t player, uint16_t type)
           off = (uint16_t)(off + 2);
           n--;
         }
-        (void)CALL_ORIG(7, 0x09ae, FAR_CDECL, 0);
-        (void)CALL_ORIG(18, 0x40ba, FAR_CDECL, 0);
-        (void)CALL_ORIG(18, 0x5e0e, FAR_CDECL, 0);
-        (void)CALL_ORIG(18, 0x60b2, FAR_CDECL, 0);
+        (void)CALL(refresh_design_ratings);
+        (void)CALL(note_bombers_above);
+        (void)CALL(square_minefield_counts);
+        (void)rt_call_far((uint32_t)FN_list_own_planets_shuffled, FAR_CDECL, NULL, 0);
         if (type != 0xffff) dwr16((uint16_t)(0x5a6a + (uint16_t)(si * 0xc0)), type);
         uint16_t sel = (uint16_t)(drd16((uint16_t)(0x5a6a + (uint16_t)(si * 0xc0))) >> 13);
         const uint16_t buf[] = {(uint16_t)(rt_bp - 0x106)};
@@ -547,7 +547,7 @@ L1799:
   bx = (uint16_t)((uint16_t)(bx + bx));
   ax = (uint16_t)(cs_w((uint16_t)(bx + 0x351)));
   ax = (uint16_t)((uint16_t)(ax + 0x224));
-  { uint32_t r_ = CALL_ORIG(18, 0x0, FAR_CDECL, 4, di, 0xb, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(create_design_in_slot, di, 0xb, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   goto L17e9;
 L17b2:
   dx = (uint16_t)(0);
@@ -555,12 +555,12 @@ L17b2:
   L16(-0x4) = (uint16_t)(di);
   si = (uint16_t)(dx);
 L17bc:
-  { uint32_t r_ = CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0x6); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(random_below, 0x6); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   bx = (uint16_t)(ax);
   bx = (uint16_t)((uint16_t)(bx + ax));
   ax = (uint16_t)(cs_w((uint16_t)(bx + 0x361)));
   ax = (uint16_t)((uint16_t)(ax + 0x224));
-  { uint32_t r_ = CALL_ORIG(18, 0x0, FAR_CDECL, 4, di, 0x1f, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(create_design_in_slot, di, 0x1f, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(ax | ax));
   if ((uint16_t)(ax) != 0) goto L17e9;
   si = (uint16_t)((uint16_t)(si + 1));
@@ -582,15 +582,15 @@ L17e9:
 L1831:
   ax = (uint16_t)(cs_w(0x39b));
   ax = (uint16_t)((uint16_t)(ax + 0x224));
-  { uint32_t r_ = CALL_ORIG(18, 0x0, FAR_CDECL, 4, 0xe, 0x1d, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(create_design_in_slot, 0xe, 0x1d, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(ax | ax));
   if ((uint16_t)(ax) != 0) goto L1876;
-  { uint32_t r_ = CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0x4); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(random_below, 0x4); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   bx = (uint16_t)(ax);
   bx = (uint16_t)((uint16_t)(bx + ax));
   ax = (uint16_t)(cs_w((uint16_t)(bx + 0x371)));
   ax = (uint16_t)((uint16_t)(ax + 0x224));
-  { uint32_t r_ = CALL_ORIG(18, 0x0, FAR_CDECL, 4, 0xe, 0x6, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(create_design_in_slot, 0xe, 0x6, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(ax | ax));
   if ((uint16_t)(ax) != 0) goto L187c;
 L1876:
@@ -606,17 +606,17 @@ L187c:
   if ((int8_t)(drd8((uint16_t)(bx + 0x5a7f))) < (int8_t)(0xe)) goto L18f6;
   ax = (uint16_t)(cs_w(0x39b));
   ax = (uint16_t)((uint16_t)(ax + 0x224));
-  { uint32_t r_ = CALL_ORIG(18, 0x0, FAR_CDECL, 4, 0xf, 0x1d, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(create_design_in_slot, 0xf, 0x1d, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(ax | ax));
   if ((uint16_t)(ax) != 0) goto L18f6;
   si = (uint16_t)(0);
 L18c6:
-  { uint32_t r_ = CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0x4); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(random_below, 0x4); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   bx = (uint16_t)(ax);
   bx = (uint16_t)((uint16_t)(bx + ax));
   ax = (uint16_t)(cs_w((uint16_t)(bx + 0x379)));
   ax = (uint16_t)((uint16_t)(ax + 0x224));
-  { uint32_t r_ = CALL_ORIG(18, 0x0, FAR_CDECL, 4, 0xf, 0x6, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(create_design_in_slot, 0xf, 0x6, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(ax | ax));
   if ((uint16_t)(ax) != 0) goto L18f6;
   si = (uint16_t)((uint16_t)(si + 1));
@@ -651,13 +651,13 @@ L1943:
   L16(-0x4) = (uint16_t)(di);
   si = (uint16_t)(dx);
 L1961:
-  { uint32_t r_ = CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0x4); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(random_below, 0x4); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   bx = (uint16_t)(ax);
   bx = (uint16_t)((uint16_t)(bx + L16(-0x6)));
   bx = (uint16_t)((uint16_t)(bx + bx));
   ax = (uint16_t)(cs_w((uint16_t)(bx + 0x351)));
   ax = (uint16_t)((uint16_t)(ax + 0x224));
-  { uint32_t r_ = CALL_ORIG(18, 0x0, FAR_CDECL, 4, di, 0x1f, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(create_design_in_slot, di, 0x1f, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(ax | ax));
   if ((uint16_t)(ax) == 0) goto L1a0a;
 L198b:
@@ -701,13 +701,13 @@ L1a19:
   L16(-0x4) = (uint16_t)(di);
   si = (uint16_t)(dx);
 L1a26:
-  { uint32_t r_ = CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0x4); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(random_below, 0x4); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   bx = (uint16_t)(ax);
   bx = (uint16_t)((uint16_t)(bx + L16(-0x6)));
   bx = (uint16_t)((uint16_t)(bx + bx));
   ax = (uint16_t)(cs_w((uint16_t)(bx + 0x351)));
   ax = (uint16_t)((uint16_t)(ax + 0x224));
-  { uint32_t r_ = CALL_ORIG(18, 0x0, FAR_CDECL, 4, di, 0x9, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(create_design_in_slot, di, 0x9, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(ax | ax));
   if ((uint16_t)(ax) == 0) goto L1ab4;
 L1a50:
@@ -730,7 +730,7 @@ L1a66:
 L1a92:
   ax = (uint16_t)(cs_w(0x399));
   ax = (uint16_t)((uint16_t)(ax + 0x224));
-  { uint32_t r_ = CALL_ORIG(18, 0x0, FAR_CDECL, 4, di, 0x9, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(create_design_in_slot, di, 0x9, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(ax | ax));
   if ((uint16_t)(ax) != 0) goto L1ad8;
   if ((uint16_t)(di) != (uint16_t)(0x9)) goto L1abe;
@@ -746,7 +746,7 @@ L1ac1:
   bx = (uint16_t)((uint16_t)(bx + bx));
   ax = (uint16_t)(cs_w((uint16_t)(bx + 0x351)));
   ax = (uint16_t)((uint16_t)(ax + 0x224));
-  { uint32_t r_ = CALL_ORIG(18, 0x0, FAR_CDECL, 4, di, 0x13, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(create_design_in_slot, di, 0x13, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
 L1ad8:
   di = (uint16_t)((uint16_t)(di + 1));
   si = (uint16_t)((uint16_t)(si + 0x8d));
@@ -772,10 +772,10 @@ L1ad8:
   wr8(es, di, rd8(MEM_SEL_DGROUP, si)); di = (uint16_t)(di + 1); si = (uint16_t)(si + 1);
   L8(-0x12) = (uint8_t)((uint8_t)(L8(-0x12) | 0x2));
   ax = (uint16_t)((uint16_t)(rt_bp - 0x8e));
-  { uint32_t r_ = CALL_ORIG(18, 0x630, FAR_CDECL, 2, ax, 0x0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(commit_design_to_slot_maybe, ax, 0x0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)(cs_w(0x385));
   ax = (uint16_t)((uint16_t)(ax + 0x224));
-  { uint32_t r_ = CALL_ORIG(18, 0x0, FAR_CDECL, 4, 0x0, 0x5, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(create_design_in_slot, 0x0, 0x5, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
 L1b6c:
   FRAME_LEAVE();
   return;
@@ -805,7 +805,7 @@ void ai1_create_designs(void)
   ax = (uint16_t)((ax & 0xff00) | (uint8_t)(cs_b(0x436)));
   ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(0) << 8));
   ax = (uint16_t)((uint16_t)(ax + 0x39d));
-  { uint32_t r_ = CALL_ORIG(18, 0x0, FAR_CDECL, 4, 0x8, 0xc, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(create_design_in_slot, 0x8, 0xc, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
 L38ee:
   if ((uint8_t)((uint8_t)(drd8(0x46eb)) & (uint8_t)(0x2)) == 0) goto L3926;
   bx = (uint16_t)((uint16_t)((uint16_t)drd16(0x14c) * (uint16_t)0xc0));
@@ -815,7 +815,7 @@ L38ee:
   ax = (uint16_t)((ax & 0xff00) | (uint8_t)(cs_b(0x439)));
   ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(0) << 8));
   ax = (uint16_t)((uint16_t)(ax + 0x39d));
-  { uint32_t r_ = CALL_ORIG(18, 0x0, FAR_CDECL, 4, 0x9, 0xd, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(create_design_in_slot, 0x9, 0xd, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
 L3926:
   if ((uint8_t)((uint8_t)(drd8(0x4778)) & (uint8_t)(0x2)) == 0) goto L3985;
   bx = (uint16_t)((uint16_t)((uint16_t)drd16(0x14c) * (uint16_t)0xc0));
@@ -826,12 +826,12 @@ L3926:
   if ((int8_t)(drd8((uint16_t)(bx + 0x5a80))) < (int8_t)(0x5)) goto L3985;
   si = (uint16_t)(0);
 L3955:
-  { uint32_t r_ = CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(random_below, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   bx = (uint16_t)(ax);
   ax = (uint16_t)((ax & 0xff00) | (uint8_t)(cs_b((uint16_t)(bx + 0x42c))));
   ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(0) << 8));
   ax = (uint16_t)((uint16_t)(ax + 0x39d));
-  { uint32_t r_ = CALL_ORIG(18, 0x0, FAR_CDECL, 4, 0xa, 0x6, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(create_design_in_slot, 0xa, 0x6, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(ax | ax));
   if ((uint16_t)(ax) != 0) goto L3985;
   si = (uint16_t)((uint16_t)(si + 1));
@@ -855,12 +855,12 @@ L3996:
   wr8(es, di, rd8(MEM_SEL_DGROUP, si)); di = (uint16_t)(di + 1); si = (uint16_t)(si + 1);
   L8(-0x12) = (uint8_t)((uint8_t)(L8(-0x12) | 0x2));
   ax = (uint16_t)((uint16_t)(rt_bp - 0x8e));
-  { uint32_t r_ = CALL_ORIG(18, 0x630, FAR_CDECL, 2, ax, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(commit_design_to_slot_maybe, ax, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
 L39ce:
   ax = (uint16_t)((ax & 0xff00) | (uint8_t)(cs_b(0x42a)));
   ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(0) << 8));
   ax = (uint16_t)((uint16_t)(ax + 0x39d));
-  { uint32_t r_ = CALL_ORIG(18, 0x0, FAR_CDECL, 4, 0x1, 0xf, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(create_design_in_slot, 0x1, 0xf, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
 L39e7:
   ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(drd8(0x41f6)) << 8));
   ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) & 0x2)) << 8));
@@ -879,12 +879,12 @@ L39f8:
   wr8(es, di, rd8(MEM_SEL_DGROUP, si)); di = (uint16_t)(di + 1); si = (uint16_t)(si + 1);
   L8(-0x12) = (uint8_t)((uint8_t)(L8(-0x12) | 0x2));
   ax = (uint16_t)((uint16_t)(rt_bp - 0x8e));
-  { uint32_t r_ = CALL_ORIG(18, 0x630, FAR_CDECL, 2, ax, 0x0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(commit_design_to_slot_maybe, ax, 0x0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
 L3a29:
   ax = (uint16_t)((ax & 0xff00) | (uint8_t)(cs_b(0x42b)));
   ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(0) << 8));
   ax = (uint16_t)((uint16_t)(ax + 0x39d));
-  { uint32_t r_ = CALL_ORIG(18, 0x0, FAR_CDECL, 4, 0x0, 0x5, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(create_design_in_slot, 0x0, 0x5, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
 L3a42:
   ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(drd8(0x4310)) << 8));
   ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) & 0x2)) << 8));
@@ -907,12 +907,12 @@ L3a53:
   wr8(es, di, rd8(MEM_SEL_DGROUP, si)); di = (uint16_t)(di + 1); si = (uint16_t)(si + 1);
   L8(-0x12) = (uint8_t)((uint8_t)(L8(-0x12) | 0x2));
   ax = (uint16_t)((uint16_t)(rt_bp - 0x8e));
-  { uint32_t r_ = CALL_ORIG(18, 0x630, FAR_CDECL, 2, ax, 0x2); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(commit_design_to_slot_maybe, ax, 0x2); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
 L3a9c:
   ax = (uint16_t)((ax & 0xff00) | (uint8_t)(cs_b(0x43b)));
   ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(0) << 8));
   ax = (uint16_t)((uint16_t)(ax + 0x39d));
-  { uint32_t r_ = CALL_ORIG(18, 0x0, FAR_CDECL, 4, 0x2, 0x16, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(create_design_in_slot, 0x2, 0x16, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
 L3ab5:
   if ((uint8_t)((uint8_t)(drd8(0x4892)) & (uint8_t)(0x2)) != 0) goto L3ac4;
   if ((uint32_t)(drd32(0x4899)) != (uint32_t)(0x0)) goto L3af5;
@@ -924,7 +924,7 @@ L3ac4:
   ax = (uint16_t)((ax & 0xff00) | (uint8_t)(cs_b(0x438)));
   ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(0) << 8));
   ax = (uint16_t)((uint16_t)(ax + 0x39d));
-  { uint32_t r_ = CALL_ORIG(18, 0x0, FAR_CDECL, 4, 0xc, 0xb, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(create_design_in_slot, 0xc, 0xb, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
 L3af5:
   if ((uint8_t)((uint8_t)(drd8(0x491f)) & (uint8_t)(0x2)) == 0) goto L3b34;
   bx = (uint16_t)((uint16_t)((uint16_t)drd16(0x14c) * (uint16_t)0xc0));
@@ -935,7 +935,7 @@ L3af5:
   ax = (uint16_t)((ax & 0xff00) | (uint8_t)(cs_b(0x437)));
   ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(0) << 8));
   ax = (uint16_t)((uint16_t)(ax + 0x39d));
-  { uint32_t r_ = CALL_ORIG(18, 0x0, FAR_CDECL, 4, 0xd, 0x12, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(create_design_in_slot, 0xd, 0x12, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
 L3b34:
   if ((uint8_t)((uint8_t)(drd8(0x49ac)) & (uint8_t)(0x2)) == 0) goto L3b7a;
   bx = (uint16_t)((uint16_t)((uint16_t)drd16(0x14c) * (uint16_t)0xc0));
@@ -947,7 +947,7 @@ L3b34:
   ax = (uint16_t)((ax & 0xff00) | (uint8_t)(cs_b(0x437)));
   ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(0) << 8));
   ax = (uint16_t)((uint16_t)(ax + 0x39d));
-  { uint32_t r_ = CALL_ORIG(18, 0x0, FAR_CDECL, 4, 0xe, 0x12, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(create_design_in_slot, 0xe, 0x12, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
 L3b7a:
   if ((uint8_t)((uint8_t)(drd8(0x442a)) & (uint8_t)(0x2)) == 0) goto L3bd9;
   bx = (uint16_t)((uint16_t)((uint16_t)drd16(0x14c) * (uint16_t)0xc0));
@@ -958,12 +958,12 @@ L3b7a:
   if ((int8_t)(drd8((uint16_t)(bx + 0x5a80))) < (int8_t)(0x7)) goto L3bd9;
   si = (uint16_t)(0);
 L3ba9:
-  { uint32_t r_ = CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0x4); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(random_below, 0x4); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   bx = (uint16_t)(ax);
   ax = (uint16_t)((ax & 0xff00) | (uint8_t)(cs_b((uint16_t)(bx + 0x432))));
   ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(0) << 8));
   ax = (uint16_t)((uint16_t)(ax + 0x39d));
-  { uint32_t r_ = CALL_ORIG(18, 0x0, FAR_CDECL, 4, 0x4, 0x9, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(create_design_in_slot, 0x4, 0x9, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(ax | ax));
   if ((uint16_t)(ax) != 0) goto L3bd9;
   si = (uint16_t)((uint16_t)(si + 1));
@@ -981,7 +981,7 @@ L3c08:
   ax = (uint16_t)((ax & 0xff00) | (uint8_t)(cs_b(0x436)));
   ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(0) << 8));
   ax = (uint16_t)((uint16_t)(ax + 0x39d));
-  { uint32_t r_ = CALL_ORIG(18, 0x0, FAR_CDECL, 4, 0xf, 0xc, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(create_design_in_slot, 0xf, 0xc, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(ax | ax));
   if ((uint16_t)(ax) != 0) goto L3c2b;
   si = (uint16_t)((uint16_t)(si + 1));
@@ -1023,7 +1023,7 @@ uint16_t ai0_fleet_orders(uint32_t fleet)
   wr16(es, di, rd16(ds, si)); di = (uint16_t)(di + 2); si = (uint16_t)(si + 2);
   bx = (uint16_t)fleet;
   es = (uint16_t)(fleet >> 16);
-  { uint32_t r_ = CALL_ORIG(8, 0xbc50, FAR_CDECL, 4, (uint16_t)(rd32(es, (uint16_t)(bx + 0x8))), (uint16_t)((rd32(es, (uint16_t)(bx + 0x8))) >> 16), (uint16_t)(L32(-0x1e)), (uint16_t)((L32(-0x1e)) >> 16)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(distance_squared, (uint16_t)(rd32(es, (uint16_t)(bx + 0x8))), (uint16_t)((rd32(es, (uint16_t)(bx + 0x8))) >> 16), (uint16_t)(L32(-0x1e)), (uint16_t)((L32(-0x1e)) >> 16)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   dx = (uint16_t)((uint16_t)(dx | dx));
   if ((int16_t)(dx) < 0) goto L1bcc;
   if ((int16_t)(dx) > 0) goto L1bc1;
@@ -1039,7 +1039,7 @@ L1bcc:
   ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(L8(-0x17)) << 8));
   ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) & 0xf)) << 8));
   if ((uint8_t)((uint8_t)(ax >> 8)) != (uint8_t)(0x1)) goto L1c23;
-  { uint32_t r_ = CALL_ORIG(7, 0x1e4, FAR_CDECL, 1, L16(-0x1a)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(planet_by_id, L16(-0x1a)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   si = (uint16_t)(ax);
   L16(-0x2) = (uint16_t)(dx);
   dx = (uint16_t)((uint16_t)(dx | ax));
@@ -1091,14 +1091,14 @@ L1c5c:
   si = (uint16_t)(rd16(es, (uint16_t)(bx + 0x1e)));
   si = (uint16_t)((uint16_t)(si + rd16(es, (uint16_t)(bx + 0x20))));
   wr8(es, (uint16_t)(bx + 0x5), (uint8_t)(rd8(es, (uint16_t)(bx + 0x5)) | 0x80));
-  { uint32_t r_ = CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 0x2, rd16(es, bx)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(select_object, 0x2, rd16(es, bx)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   bx = (uint16_t)fleet;
   es = (uint16_t)(fleet >> 16);
   if ((uint16_t)(rd16(es, (uint16_t)(bx + 0x6))) != (uint16_t)(0xffff)) goto L1ca4;
-  { uint32_t r_ = CALL_ORIG(18, 0x457a, FAR_CDECL, 3, bx, es, 0x96); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(send_fleet_to_enemy_planet, bx, es, 0x96); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   goto L20ee;
 L1ca4:
-  { uint32_t r_ = CALL_ORIG(7, 0x1e4, FAR_CDECL, 1, rd16(es, (uint16_t)(bx + 0x6))); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(planet_by_id, rd16(es, (uint16_t)(bx + 0x6))); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   L16(-0x4) = (uint16_t)(ax);
   L16(-0x2) = (uint16_t)(dx);
   ax = (uint16_t)(drd16(0x14c));
@@ -1139,10 +1139,10 @@ L1d27:
 L1d37:
   bx = (uint16_t)fleet;
   es = (uint16_t)(fleet >> 16);
-  { uint32_t r_ = CALL_ORIG(18, 0x750, FAR_CDECL, 6, 0x1, rd16(es, (uint16_t)(bx + 0x6)), 0x2, rd16(es, bx), 0x3, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(move_cargo, 0x1, rd16(es, (uint16_t)(bx + 0x6)), 0x2, rd16(es, bx), 0x3, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   bx = (uint16_t)fleet;
   es = (uint16_t)(fleet >> 16);
-  { uint32_t r_ = CALL_ORIG(7, 0x153e, FAR_CDECL, 2, rd16(es, bx), 0x4b8c); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(fleet_record_io, rd16(es, bx), 0x4b8c); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   goto L1ff1;
 L1d64:
   bx = (uint16_t)((uint16_t)((uint16_t)drd16(0x14c) * (uint16_t)0xc0));
@@ -1155,7 +1155,7 @@ L1d64:
   if ((int16_t)(ax) < (int16_t)(di)) goto L1d8a;
   if ((int16_t)(di) < (int16_t)(0x3c)) goto L20ee;
 L1d8a:
-  { uint32_t r_ = CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0xa); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(random_below, 0xa); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   if ((int16_t)(ax) < (int16_t)(0x5)) goto L1ff1;
   ax = (uint16_t)((ax & 0xff00) | (uint8_t)(drd8(0x5340)));
   ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(0) << 8));
@@ -1163,11 +1163,11 @@ L1d8a:
   ax = (uint16_t)((uint16_t)(ax + ax));
   ax = (uint16_t)((uint16_t)(ax + cx));
   if ((int16_t)(ax) >= (int16_t)(di)) goto L1dbb;
-  { uint32_t r_ = CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0xa); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(random_below, 0xa); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   if ((int16_t)(ax) < (int16_t)(0x7)) goto L1ff1;
 L1dbb:
   if ((int16_t)(di) <= (int16_t)(0x78)) goto L20ee;
-  { uint32_t r_ = CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0xa); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(random_below, 0xa); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   if ((int16_t)(ax) >= (int16_t)(0x7)) goto L20ee;
   goto L1ff1;
 L1dd6:
@@ -1307,13 +1307,13 @@ L1f5b:
   t36 = rd16(es, bx);
   bx = (uint16_t)fleet;
   es = (uint16_t)(fleet >> 16);
-  { uint32_t r_ = CALL_ORIG(18, 0x7ee, FAR_CDECL, 3, rd16(es, bx), t36, L16(-0xc)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(land_colonists, rd16(es, bx), t36, L16(-0xc)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   bx = (uint16_t)fleet;
   es = (uint16_t)(fleet >> 16);
-  { uint32_t r_ = CALL_ORIG(7, 0x153e, FAR_CDECL, 2, rd16(es, bx), 0x4b8c); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(fleet_record_io, rd16(es, bx), 0x4b8c); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   goto L20ee;
 L1f86:
-  { uint32_t r_ = CALL_ORIG(18, 0x3bb4, FAR_CDECL, 3, (uint16_t)(fleet), (uint16_t)((fleet) >> 16), 0x0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(clear_fleet_task, (uint16_t)(fleet), (uint16_t)((fleet) >> 16), 0x0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   bx = (uint16_t)((uint16_t)((uint16_t)drd16(0x14c) * (uint16_t)0xc0));
   ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(drd8((uint16_t)(bx + 0x5a6b))) << 8));
   ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) & 0x1c)) << 8));
@@ -1322,22 +1322,22 @@ L1f86:
   ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(0) << 8));
   ax = (uint16_t)((uint16_t)(ax + ax));
   if ((int16_t)(ax) >= (int16_t)(di)) goto L1fc2;
-  { uint32_t r_ = CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0xa); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(random_below, 0xa); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   if ((int16_t)(ax) < (int16_t)(0x5)) goto L1ff1;
 L1fc2:
   ax = (uint16_t)((ax & 0xff00) | (uint8_t)(drd8(0x5340)));
   ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(0) << 8));
   ax = (uint16_t)((uint16_t)((uint16_t)ax << 2));
   if ((int16_t)(ax) >= (int16_t)(di)) goto L1fdd;
-  { uint32_t r_ = CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0xa); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(random_below, 0xa); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   if ((int16_t)(ax) < (int16_t)(0x7)) goto L1ff1;
 L1fdd:
   if ((int16_t)(di) <= (int16_t)(0x78)) goto L202c;
-  { uint32_t r_ = CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0xa); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(random_below, 0xa); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   if ((int16_t)(ax) >= (int16_t)(0x7)) goto L202c;
 L1ff1:
   if ((uint8_t)((uint8_t)(drd8(0x80)) & (uint8_t)(0x10)) == 0) goto L200c;
-  { uint32_t r_ = CALL_ORIG(18, 0x39f6, FAR_CDECL, 4, (uint16_t)(L32(-0x4)), (uint16_t)((L32(-0x4)) >> 16), 0x2252, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(best_planet_by, (uint16_t)(L32(-0x4)), (uint16_t)((L32(-0x4)) >> 16), 0x2252, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   goto L200f;
 L200c:
   ax = (uint16_t)(0);
@@ -1348,10 +1348,10 @@ L200f:
   ax = (uint16_t)(dx);
   ax = (uint16_t)((uint16_t)(ax | si));
   if ((uint16_t)(ax) != 0) goto L2043;
-  { uint32_t r_ = CALL_ORIG(18, 0x39f6, FAR_CDECL, 4, (uint16_t)(L32(-0x4)), (uint16_t)((L32(-0x4)) >> 16), 0x216c, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(best_planet_by, (uint16_t)(L32(-0x4)), (uint16_t)((L32(-0x4)) >> 16), 0x216c, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   goto L203b;
 L202c:
-  { uint32_t r_ = CALL_ORIG(18, 0x3922, FAR_CDECL, 4, (uint16_t)(L32(-0x4)), (uint16_t)((L32(-0x4)) >> 16), 0x3be2, SEG_SEL(18)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(nearest_planet_that, (uint16_t)(L32(-0x4)), (uint16_t)((L32(-0x4)) >> 16), 0x3be2, SEG_SEL(18)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
 L203b:
   si = (uint16_t)(ax);
   L16(-0x6) = (uint16_t)(dx);
@@ -1378,7 +1378,7 @@ L2043:
   dx = (uint16_t)(drd16((uint16_t)(bx + 0x31bc)));
   goto L20b8;
 L2080:
-  { uint32_t r_ = CALL_ORIG(18, 0x3854, FAR_CDECL, 4, (uint16_t)(fleet), (uint16_t)((fleet) >> 16), 0x2154, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(nearest_fleet_that, (uint16_t)(fleet), (uint16_t)((fleet) >> 16), 0x2154, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   si = (uint16_t)(ax);
   L16(-0x2) = (uint16_t)(dx);
   dx = (uint16_t)((uint16_t)(dx | ax));
@@ -1402,7 +1402,7 @@ L20b8:
   ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)ax | 0x40)));
   L16(-0x18) = (uint16_t)(ax);
   ax = (uint16_t)((uint16_t)(rt_bp - 0x1e));
-  { uint32_t r_ = CALL_ORIG(18, 0x2664, FAR_CDECL, 4, (uint16_t)(fleet), (uint16_t)((fleet) >> 16), ax, 0x0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(set_fleet_destination, (uint16_t)(fleet), (uint16_t)((fleet) >> 16), ax, 0x0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(ax | ax));
   if ((uint16_t)(ax) != 0) goto L20ee;
   ax = (uint16_t)(0xffff);
@@ -1445,12 +1445,12 @@ L0488:
 L048a:
   t1 = ax;
   ax = (uint16_t)((uint16_t)(rt_bp - 0x16));
-  { uint32_t r_ = CALL_ORIG(18, 0x28fc, FAR_CDECL, 5, 0x43d, SEG_SEL(17), 0x24, ax, t1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(choose_research, 0x43d, SEG_SEL(17), 0x24, ax, t1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   L16(-0x86) = (uint16_t)(ax);
   if ((uint16_t)(drd16(0x82)) <= (uint16_t)(0x32)) goto L04c8;
-  { uint32_t r_ = CALL_ORIG(18, 0x36aa, FAR_CDECL, 1, 0x6fc); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  { uint32_t r_ = CALL_ORIG(18, 0x36aa, FAR_CDECL, 1, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  { uint32_t r_ = CALL_ORIG(18, 0x36aa, FAR_CDECL, 1, 0xc000); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(merge_fleets_of_designs, 0x6fc); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(merge_fleets_of_designs, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(merge_fleets_of_designs, 0xc000); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
 L04c8:
   si = (uint16_t)(0x4);
   if ((uint16_t)(drd16(0x82)) <= (uint16_t)(0x82)) goto L04e5;
@@ -1512,7 +1512,7 @@ L0569:
   ax = (uint16_t)((uint16_t)(rt_bp - 0x52));
   t2 = ax;
   ax = (uint16_t)((uint16_t)(rt_bp - 0x18));
-  { uint32_t r_ = CALL_ORIG(18, 0x5d3c, FAR_CDECL, 5, 0xe, 0xf, si, ax, t2); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(design_range_summary_maybe, 0xe, 0xf, si, ax, t2); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   di = (uint16_t)(0xe);
   L16(-0x2) = (uint16_t)(0x49ab);
   L16(-0x4) = (uint16_t)(si);
@@ -1529,14 +1529,14 @@ L05a4:
   si = (uint16_t)(L16(-0x4));
   ax = (uint16_t)((uint16_t)(rt_bp - 0x52));
   cx = (uint16_t)((uint16_t)(rt_bp - 0x1a));
-  { uint32_t r_ = CALL_ORIG(18, 0x5d3c, FAR_CDECL, 5, 0xb, 0xd, si, cx, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(design_range_summary_maybe, 0xb, 0xd, si, cx, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   L16(-0x34) = (uint16_t)(ax);
   ax = (uint16_t)((uint16_t)(rt_bp - 0x52));
   cx = (uint16_t)((uint16_t)(rt_bp - 0x1c));
-  { uint32_t r_ = CALL_ORIG(18, 0x5d3c, FAR_CDECL, 5, 0x9, 0xa, si, cx, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(design_range_summary_maybe, 0x9, 0xa, si, cx, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(rt_bp - 0x52));
   cx = (uint16_t)((uint16_t)(rt_bp - 0x1e));
-  { uint32_t r_ = CALL_ORIG(18, 0x5d3c, FAR_CDECL, 5, 0x2, 0x5, si, cx, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(design_range_summary_maybe, 0x2, 0x5, si, cx, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(rt_bp - 0x52));
   t3 = ax;
   ax = (uint16_t)((uint16_t)(rt_bp - 0x20));
@@ -1545,10 +1545,10 @@ L05a4:
   ax = (uint16_t)((uint16_t)(ax + si));
   ax = (uint16_t)((uint16_t)(ax + si));
   ax = (uint16_t)((uint16_t)((uint16_t)ax >> 1));
-  { uint32_t r_ = CALL_ORIG(18, 0x5d3c, FAR_CDECL, 5, 0x6, 0x7, ax, t4, t3); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(design_range_summary_maybe, 0x6, 0x7, ax, t4, t3); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   if ((uint16_t)(drd16(0x82)) <= (uint16_t)(0x50)) goto L0696;
   ax = (uint16_t)((uint16_t)(rt_bp - 0x52));
-  { uint32_t r_ = CALL_ORIG(18, 0x5bae, FAR_CDECL, 1, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(split_fleets_by_design_maybe, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   SET32(ax, ax_h, 0);
   SET32(cx, cx_h, 0x4);
   di = (uint16_t)((uint16_t)(rt_bp - 0x10));
@@ -1556,7 +1556,7 @@ L05a4:
   while (cx != 0) { wr32(es, di, E32(ax, ax_h)); di = (uint16_t)(di + 4); cx--; }
   L8(-0x10) = (uint8_t)(0x2);
   cx = (uint16_t)((uint16_t)(rt_bp - 0x10));
-  { uint32_t r_ = CALL_ORIG(18, 0x5bae, FAR_CDECL, 1, cx); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(split_fleets_by_design_maybe, cx); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   SET32(ax, ax_h, 0);
   SET32(cx, cx_h, 0x4);
   di = (uint16_t)((uint16_t)(rt_bp - 0x10));
@@ -1564,7 +1564,7 @@ L05a4:
   while (cx != 0) { wr32(es, di, E32(ax, ax_h)); di = (uint16_t)(di + 4); cx--; }
   L8(-0xf) = (uint8_t)(0x2);
   cx = (uint16_t)((uint16_t)(rt_bp - 0x10));
-  { uint32_t r_ = CALL_ORIG(18, 0x5bae, FAR_CDECL, 1, cx); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(split_fleets_by_design_maybe, cx); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   SET32(ax, ax_h, 0);
   SET32(cx, cx_h, 0x4);
   di = (uint16_t)((uint16_t)(rt_bp - 0x10));
@@ -1575,9 +1575,9 @@ L05a4:
   L8(-0x4) = (uint8_t)((uint8_t)ax);
   L8(-0x5) = (uint8_t)((uint8_t)ax);
   ax = (uint16_t)((uint16_t)(rt_bp - 0x10));
-  { uint32_t r_ = CALL_ORIG(18, 0x5bae, FAR_CDECL, 1, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(split_fleets_by_design_maybe, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
 L0696:
-  { const uint16_t a_[] = {0}; uint32_t r_ = rt_call_far(MK_FP(SEG_SEL(17), 0x1730), FAR_CDECL, a_, 0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { const uint16_t a_[] = {0}; uint32_t r_ = rt_call_far((uint32_t)FN_ai0_create_designs, FAR_CDECL, a_, 0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   di = (uint16_t)(0);
   L16(-0x42) = (uint16_t)(di);
   if ((int16_t)(drd16(0x553a)) <= (int16_t)(di)) goto L06f3;
@@ -1608,7 +1608,7 @@ L06e9:
   if ((int16_t)(di) < (int16_t)(drd16(0x553a))) goto L06b1;
 L06f3:
   ax = (uint16_t)((uint16_t)(rt_bp - 0x22));
-  { uint32_t r_ = CALL_ORIG(18, 0x2ba6, FAR_CDECL, 1, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(wants_colony_ship, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   L16(-0x32) = (uint16_t)(ax);
   { uint32_t r_ = CALL_ORIG(8, 0xb90e, FAR_CDECL, 1, 0xfc62); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)((uint16_t)drd16(0x4d96) * (uint16_t)0x38));
@@ -1672,8 +1672,8 @@ L07a1:
   es = L16(-0x24);
   if ((uint8_t)((uint8_t)(rd8(es, (uint16_t)(bx + 0x5))) & (uint8_t)(0x2)) == 0) goto L0d18;
   if ((int32_t)(rd32(es, (uint16_t)(bx + 0x28))) < (int32_t)(0xc8)) goto L0d18;
-  { uint32_t r_ = CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 0x1, rd16(es, bx)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  { uint32_t r_ = rt_call_far(MK_FP(SEG_SEL(26), 0x100), FAR_CDECL, (const uint16_t[]){buf}, 1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(select_object, 0x1, rd16(es, bx)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(production_open_queue, buf); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)(0);
   L16(-0x14) = (uint16_t)(ax);
   L16(-0xc) = (uint16_t)(ax);
@@ -1736,11 +1736,11 @@ L087c:
   { uint16_t a_ = ax, d_ = dx; idiv16_(&a_, &d_, cx, 0x088b); ax = a_; dx = d_; }
   if ((int16_t)(ax) > (int16_t)(L16(-0x34))) goto L08a5;
   if ((int16_t)(L16(-0x34)) >= (int16_t)(bx)) goto L08bd;
-  { uint32_t r_ = CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0x3); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(random_below, 0x3); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(ax | ax));
   if ((uint16_t)(ax) != 0) goto L08bd;
 L08a5:
-  { uint32_t r_ = CALL_ORIG(18, 0x2732, FAR_CDECL, 4, L16(-0x1a), 0x1, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(queue_production, L16(-0x1a), 0x1, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   L16(-0x14) = (uint16_t)(0x1);
 L08bd:
   if ((uint16_t)(L16(-0x32)) != (uint16_t)(0x0)) goto L08e5;
@@ -1749,15 +1749,15 @@ L08bd:
   es = drd16(0x1606);
   ax = (uint16_t)(rd16(es, (uint16_t)(bx + 0x2)));
   ax = (uint16_t)((uint16_t)((uint16_t)ax << 3));
-  { uint32_t r_ = CALL_ORIG(8, 0x8730, FAR_CDECL, 1, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(random_below, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(ax | ax));
   if ((uint16_t)(ax) != 0) goto L09a8;
 L08e5:
   if ((uint16_t)(drd16(0x82)) < (uint16_t)(0x5)) goto L09a8;
   if ((uint16_t)(drd16(0x82)) > (uint16_t)(0x14)) goto L0909;
-  { uint32_t r_ = CALL_ORIG(18, 0x2732, FAR_CDECL, 4, 0x1, 0x1, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(queue_production, 0x1, 0x1, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
 L0909:
-  { uint32_t r_ = CALL_ORIG(18, 0x2732, FAR_CDECL, 4, 0x1, 0x1, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(queue_production, 0x1, 0x1, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   L16(-0x14) = (uint16_t)(0x1);
   bx = L16(-0x26);
   es = L16(-0x24);
@@ -1768,19 +1768,19 @@ L0909:
   SET32(cx, cx_h, t13);
   { uint32_t a_ = E32(ax, ax_h), d_; imul32_(&a_, &d_, E32(cx, cx_h)); SET32(ax, ax_h, a_); SET32(dx, dx_h, d_); }
   L32(-0x4) = (uint32_t)(E32(ax, ax_h));
-  { uint32_t r_ = CALL_ORIG(9, 0x4de8, FAR_CDECL, 3, (uint16_t)(L32(-0x26)), (uint16_t)((L32(-0x26)) >> 16), drd16(0x14c)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(planet_resources_per_year, (uint16_t)(L32(-0x26)), (uint16_t)((L32(-0x26)) >> 16), drd16(0x14c)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   di = (uint16_t)(ax);
   if ((int32_t)(L32(-0x4)) <= (int32_t)(0x8fc)) goto L09a8;
   if ((int16_t)(di) <= (int16_t)(0x23)) goto L09a8;
   if ((int16_t)(L16(-0x2a)) <= (int16_t)(0x0)) goto L09a8;
-  { uint32_t r_ = CALL_ORIG(18, 0x2732, FAR_CDECL, 4, 0x1, 0x1, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(queue_production, 0x1, 0x1, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   if ((int32_t)(L32(-0x4)) <= (int32_t)(0xe10)) goto L09a8;
   if ((int16_t)(di) <= (int16_t)(0x32)) goto L09a8;
   if ((int16_t)(L16(-0x2a)) <= (int16_t)(0x1)) goto L09a8;
-  { uint32_t r_ = CALL_ORIG(18, 0x2732, FAR_CDECL, 4, 0x1, 0x1, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(queue_production, 0x1, 0x1, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
 L09a8:
   if ((uint16_t)(drd16(0x417a)) != (uint16_t)(0x5)) goto L0a66;
-  { uint32_t r_ = CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0x4); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(random_below, 0x4); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(ax | ax));
   if ((uint16_t)(ax) != 0) goto L0a66;
   bx = L16(-0x26);
@@ -1819,17 +1819,17 @@ L0a1c:
 L0a23:
   if ((int16_t)(L16(-0x8)) < (int16_t)(0xa)) goto L0a3d;
   if ((int16_t)(L16(-0x8)) >= (int16_t)(0x11)) goto L0a66;
-  { uint32_t r_ = CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0xa); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(random_below, 0xa); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(ax | ax));
   if ((uint16_t)(ax) != 0) goto L0a66;
 L0a3d:
   ax = (uint16_t)(L16(-0x8));
   ax = (uint16_t)((uint16_t)(ax + ax));
   ax = (uint16_t)((uint16_t)(ax + 1));
-  { uint32_t r_ = CALL_ORIG(8, 0x8730, FAR_CDECL, 1, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(random_below, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(ax | ax));
   if ((uint16_t)(ax) != 0) goto L0a66;
-  { uint32_t r_ = CALL_ORIG(18, 0x2732, FAR_CDECL, 4, ax, 0x4, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(queue_production, ax, 0x4, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   L16(-0x14) = (uint16_t)(0x1);
 L0a66:
   cx = (uint16_t)(0);
@@ -1895,12 +1895,12 @@ L0afe:
   if ((uint16_t)(drd16((uint16_t)(bx + 0x41ff))) > (uint16_t)(dx)) goto L0b27;
   if ((uint16_t)(drd16((uint16_t)(bx + 0x41fd))) < (uint16_t)(ax)) goto L0b37;
 L0b27:
-  { uint32_t r_ = CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0x2); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(random_below, 0x2); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(ax | ax));
   if ((uint16_t)(ax) == 0) goto L0c49;
 L0b37:
   if ((uint16_t)(L16(-0x20)) == (uint16_t)(0xffff)) goto L0b90;
-  { uint32_t r_ = CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0x2); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(random_below, 0x2); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(ax | ax));
   if ((uint16_t)(ax) != 0) goto L0b90;
   di = (uint16_t)(L16(-0x20));
@@ -1918,16 +1918,16 @@ L0b50:
   ax = (uint16_t)((uint16_t)(t17 - t18 - t16));
   ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)ax & 0xfe)));
   ax = (uint16_t)((uint16_t)(ax + 0x6));
-  { uint32_t r_ = CALL_ORIG(18, 0x2732, FAR_CDECL, 4, L16(-0x1c), ax, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(queue_production, L16(-0x1c), ax, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   L16(-0x14) = (uint16_t)(0x1);
   goto L0d0d;
 L0b90:
   di = (uint16_t)(L16(-0x1e));
 L0b93:
   ax = (uint16_t)((uint16_t)(rt_bp - 0x62));
-  { uint32_t r_ = CALL_ORIG(18, 0x3558, FAR_CDECL, 3, (uint16_t)(L32(-0x26)), (uint16_t)((L32(-0x26)) >> 16), ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(planet_budget, (uint16_t)(L32(-0x26)), (uint16_t)((L32(-0x26)) >> 16), ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(rt_bp - 0x72));
-  { uint32_t r_ = CALL_ORIG(18, 0x3600, FAR_CDECL, 3, (uint16_t)(L32(-0x26)), (uint16_t)((L32(-0x26)) >> 16), ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(queue_cost, (uint16_t)(L32(-0x26)), (uint16_t)((L32(-0x26)) >> 16), ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   L16(-0x2) = (uint16_t)(0x0);
   bx = (uint16_t)(L16(-0x2));
   cx = (uint16_t)(L16(-0xc));
@@ -1942,7 +1942,7 @@ L0bc1:
   ax = (uint16_t)((uint16_t)(rt_bp - 0x40));
   cx = (uint16_t)((uint16_t)((uint16_t)di * (uint16_t)0x8d));
   cx = (uint16_t)((uint16_t)(cx + 0x417a));
-  { uint32_t r_ = CALL_ORIG(7, 0x3b60, FAR_CDECL, 4, drd16(0x14c), cx, MEM_SEL_DGROUP, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(design_cost_words_maybe, drd16(0x14c), cx, MEM_SEL_DGROUP, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   si = (uint16_t)((uint16_t)(rt_bp - 0x40));
   ax = (uint16_t)((uint16_t)(rt_bp - 0x62));
   L16(-0x2) = (uint16_t)(ax);
@@ -1971,7 +1971,7 @@ L0c00:
   ax = (uint16_t)((uint16_t)(t25 - t26 - t24));
   ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)ax & 0xfc)));
   ax = (uint16_t)((uint16_t)(ax + cx));
-  { uint32_t r_ = CALL_ORIG(18, 0x2732, FAR_CDECL, 4, L16(-0x4), ax, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(queue_production, L16(-0x4), ax, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   L16(-0x14) = (uint16_t)(0x1);
 L0c49:
   if ((uint16_t)(L16(-0x18)) == (uint16_t)(0xffff)) goto L0d0d;
@@ -1987,9 +1987,9 @@ L0c49:
   if ((uint16_t)(drd16((uint16_t)(bx + 0x41fd))) >= (uint16_t)(ax)) goto L0d0d;
 L0c76:
   ax = (uint16_t)((uint16_t)(rt_bp - 0x62));
-  { uint32_t r_ = CALL_ORIG(18, 0x3558, FAR_CDECL, 3, (uint16_t)(L32(-0x26)), (uint16_t)((L32(-0x26)) >> 16), ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(planet_budget, (uint16_t)(L32(-0x26)), (uint16_t)((L32(-0x26)) >> 16), ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(rt_bp - 0x72));
-  { uint32_t r_ = CALL_ORIG(18, 0x3600, FAR_CDECL, 3, (uint16_t)(L32(-0x26)), (uint16_t)((L32(-0x26)) >> 16), ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(queue_cost, (uint16_t)(L32(-0x26)), (uint16_t)((L32(-0x26)) >> 16), ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   si = (uint16_t)(0);
 L0c98:
   SET32(ax, ax_h, rd32(rt_ss, (uint16_t)(rt_bp + si - 0x72)));
@@ -2002,7 +2002,7 @@ L0cb3:
   ax = (uint16_t)((uint16_t)(rt_bp - 0x40));
   cx = (uint16_t)((uint16_t)((uint16_t)L16(-0x18) * (uint16_t)0x8d));
   cx = (uint16_t)((uint16_t)(cx + 0x417a));
-  { uint32_t r_ = CALL_ORIG(7, 0x3b60, FAR_CDECL, 4, drd16(0x14c), cx, MEM_SEL_DGROUP, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(design_cost_words_maybe, drd16(0x14c), cx, MEM_SEL_DGROUP, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   di = (uint16_t)((uint16_t)(rt_bp - 0x40));
   si = (uint16_t)((uint16_t)(rt_bp - 0x62));
 L0cd4:
@@ -2020,13 +2020,13 @@ L0cd4:
   if ((uint16_t)(si) < (uint16_t)(ax)) goto L0cd4;
   ax = (uint16_t)(0x1);
   L16(-0x14) = (uint16_t)(ax);
-  { uint32_t r_ = CALL_ORIG(18, 0x2732, FAR_CDECL, 4, L16(-0x18), ax, 0x2, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(queue_production, L16(-0x18), ax, 0x2, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   L16(-0xc) = (uint16_t)((uint16_t)(L16(-0xc) + 1));
   if ((int16_t)(L16(-0xc)) < (int16_t)(0x5)) goto L0cb3;
 L0d0d:
   st0 = L16(-0x14);
 L0d10:
-  { uint32_t r_ = rt_call_far(MK_FP(SEG_SEL(26), 0x810), FAR_CDECL, (const uint16_t[]){st0}, 1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(production_close_queue, st0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
 L0d18:
   L16(-0x28) = (uint16_t)((uint16_t)(L16(-0x28) + 0x4));
   ax = (uint16_t)(drd16(0x4b62));
@@ -2088,12 +2088,12 @@ L0d4d:
   SET32(ax, ax_h, (uint32_t)(E32(ax, ax_h) + L32(-0x90)));
   if ((int32_t)(E32(ax, ax_h)) <= (int32_t)(0x9c40)) goto L0e0e;
   es = L16(-0x10);
-  { uint32_t r_ = CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 0x2, rd16(es, di)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(select_object, 0x2, rd16(es, di)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   dwr16(0x4bee, 0x1);
   bx = drd16(0x4bf0);
   es = drd16(0x4bf2);
   wr8(es, (uint16_t)(bx + 0x3), 0x1);
-  { uint32_t r_ = CALL_ORIG(7, 0x153e, FAR_CDECL, 2, 0xffff, 0x4b8c); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(fleet_record_io, 0xffff, 0x4b8c); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
 L0e0e:
   ax = (uint16_t)(drd16(0x14c));
   es = L16(-0x10);
@@ -2108,16 +2108,16 @@ L0e2c:
   if ((uint16_t)(drd16(0x82)) <= (uint16_t)(0x28)) goto L0f32;
   if ((uint16_t)(rd16(es, (uint16_t)(di + 0x62))) != (uint16_t)(0x1)) goto L0f32;
   if ((int16_t)(rd16(es, (uint16_t)(di + 0xc))) < (int16_t)(0x7)) goto L0eda;
-  { uint32_t r_ = CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0x5); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(random_below, 0x5); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(ax | ax));
   if ((uint16_t)(ax) != 0) goto L0eda;
   es = L16(-0x10);
-  { uint32_t r_ = CALL_ORIG(18, 0x3ad8, FAR_CDECL, 4, (uint16_t)(rd32(es, (uint16_t)(di + 0x8))), (uint16_t)((rd32(es, (uint16_t)(di + 0x8))) >> 16), 0x69, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(random_planet_within, (uint16_t)(rd32(es, (uint16_t)(di + 0x8))), (uint16_t)((rd32(es, (uint16_t)(di + 0x8))) >> 16), 0x69, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   si = (uint16_t)(ax);
   if ((uint16_t)(si) == (uint16_t)(0xffff)) goto L0eda;
   es = L16(-0x10);
   if ((uint16_t)(rd16(es, (uint16_t)(di + 0x6))) == (uint16_t)(ax)) goto L0eda;
-  { uint32_t r_ = CALL_ORIG(18, 0x3bb4, FAR_CDECL, 3, di, es, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(clear_fleet_task, di, es, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   L16(-0x80) = (uint16_t)(si);
   ax = (uint16_t)(L16(-0x7e));
   ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) & 0xf1)) << 8));
@@ -2134,7 +2134,7 @@ L0e2c:
   ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)ax | 0x40)));
   L16(-0x7e) = (uint16_t)(ax);
   ax = (uint16_t)((uint16_t)(rt_bp - 0x84));
-  { uint32_t r_ = CALL_ORIG(18, 0x2664, FAR_CDECL, 4, di, L16(-0x10), ax, 0x0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(set_fleet_destination, di, L16(-0x10), ax, 0x0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   L16(-0x12) = (uint16_t)(di);
   goto L10cf;
 L0eda:
@@ -2144,7 +2144,7 @@ L0eda:
   es = rd16(es, (uint16_t)(di + 0x66));
   if ((uint8_t)((uint8_t)(rd8(es, (uint16_t)(bx + 0xa))) & (uint8_t)(0xf)) != 0) goto L10cf;
   es = L16(-0x10);
-  { uint32_t r_ = CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 0x2, rd16(es, di)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(select_object, 0x2, rd16(es, di)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   bx = drd16(0x4bf0);
   es = drd16(0x4bf2);
   ax = (uint16_t)(rd16(es, (uint16_t)(bx + 0xa)));
@@ -2158,10 +2158,10 @@ L0eda:
   es = drd16(0x4bf2);
   wr16(es, (uint16_t)(bx + 0xe), 0x5);
 L0f21:
-  { uint32_t r_ = CALL_ORIG(7, 0x153e, FAR_CDECL, 2, 0xffff, 0x4b8c); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(fleet_record_io, 0xffff, 0x4b8c); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   goto L132a;
 L0f32:
-  { uint32_t r_ = CALL_ORIG(18, 0x2db2, FAR_CDECL, 2, di, es); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(fleet_has_warship, di, es); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(ax | ax));
   if ((uint16_t)(ax) == 0) goto L100c;
   SET32(ax, ax_h, L32(-0x34));
@@ -2174,7 +2174,7 @@ L0f32:
   ax = (uint16_t)((ax & 0xff00) | (uint8_t)(rd8(es, (uint16_t)(bx + 0xa))));
   ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)ax & 0xf)));
   if ((uint8_t)((uint8_t)ax) != (uint8_t)(0x6)) goto L0f70;
-  { uint32_t r_ = CALL_ORIG(18, 0x3bb4, FAR_CDECL, 3, di, L16(-0x10), 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(clear_fleet_task, di, L16(-0x10), 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
 L0f70:
   cx = (uint16_t)(0x2);
   ax = (uint16_t)((uint16_t)(di + 0x10));
@@ -2227,7 +2227,7 @@ L0feb:
   goto L10cf;
 L100c:
   L16(-0x12) = (uint16_t)(di);
-  { uint32_t r_ = CALL_ORIG(18, 0x2e90, FAR_CDECL, 2, di, L16(-0x10)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(fleet_has_freighter, di, L16(-0x10)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(ax | ax));
   if ((uint16_t)(ax) == 0) goto L10cf;
   L16(-0x2) = (uint16_t)(0xffff);
@@ -2261,7 +2261,7 @@ L1063:
   L16(-0x2) = (uint16_t)(ax);
 L1066:
   if ((uint16_t)(L16(-0x2)) == (uint16_t)(0xffff)) goto L10cf;
-  { uint32_t r_ = CALL_ORIG(7, 0x1e4, FAR_CDECL, 1, L16(-0x2)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(planet_by_id, L16(-0x2)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   L16(-0x26) = (uint16_t)(ax);
   L16(-0x24) = (uint16_t)(dx);
   dx = (uint16_t)((uint16_t)(dx | ax));
@@ -2274,20 +2274,20 @@ L108d:
   bx = L16(-0x12);
   es = L16(-0x10);
   if ((uint32_t)(rd32(es, (uint16_t)(bx + 0x58))) != (uint32_t)(0x0)) goto L10cf;
-  { uint32_t r_ = CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 0x2, rd16(es, bx)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(select_object, 0x2, rd16(es, bx)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   dwr16(0x4bee, 0x1);
   bx = drd16(0x4bf0);
   es = drd16(0x4bf2);
   wr8(es, (uint16_t)(bx + 0x3), 0x1);
-  { uint32_t r_ = CALL_ORIG(7, 0x153e, FAR_CDECL, 2, 0xffff, 0x4b8c); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  { uint32_t r_ = CALL_ORIG(18, 0x3bb4, FAR_CDECL, 3, (uint16_t)(L32(-0x12)), (uint16_t)((L32(-0x12)) >> 16), 0x0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(fleet_record_io, 0xffff, 0x4b8c); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(clear_fleet_task, (uint16_t)(L32(-0x12)), (uint16_t)((L32(-0x12)) >> 16), 0x0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
 L10cf:
   if ((uint16_t)(drd16(0x82)) > (uint16_t)(0x14)) goto L1100;
   bx = L16(-0x12);
   es = L16(-0x10);
   if ((int16_t)(rd16(es, (uint16_t)(bx + 0xc))) <= (int16_t)(0x0)) goto L1100;
 L10e0:
-  { uint32_t r_ = CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 0x2, rd16(es, bx)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(select_object, 0x2, rd16(es, bx)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   bx = drd16(0x4bf0);
   es = drd16(0x4bf2);
   ax = (uint16_t)(rd16(es, (uint16_t)(bx + 0xa)));
@@ -2305,7 +2305,7 @@ L1100:
 L1128:
   if ((int16_t)(L16(-0x2a)) <= (int16_t)(0x1)) goto L1294;
   if ((uint16_t)(rd16(es, (uint16_t)(bx + 0x6))) == (uint16_t)(0xffff)) goto L1294;
-  { uint32_t r_ = CALL_ORIG(7, 0x1e4, FAR_CDECL, 1, rd16(es, (uint16_t)(bx + 0x6))); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(planet_by_id, rd16(es, (uint16_t)(bx + 0x6))); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   L16(-0x4) = (uint16_t)(ax);
   L16(-0x2) = (uint16_t)(dx);
   dx = (uint16_t)((uint16_t)(dx | ax));
@@ -2322,7 +2322,7 @@ L1128:
   es = L16(-0x2);
   ax = (uint16_t)((uint16_t)((uint16_t)rd16(es, (uint16_t)(bx + 0x2)) * (uint16_t)0xc0));
   ax = (uint16_t)((uint16_t)(ax + 0x5a64));
-  { uint32_t r_ = CALL_ORIG(28, 0x21ee, FAR_CDECL, 2, ax, 0xe); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(race_attribute, ax, 0xe); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   if ((uint16_t)(ax) == (uint16_t)(0x8)) goto L1294;
   SET32(ax, ax_h, 0);
   SET32(cx, cx_h, 0x4);
@@ -2353,7 +2353,7 @@ L1128:
   L16(-0x76) = (uint16_t)(ax);
   bx = L16(-0x12);
   es = L16(-0x10);
-  { uint32_t r_ = CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 0x2, rd16(es, bx)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(select_object, 0x2, rd16(es, bx)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   bx = drd16(0x4bf0);
   es = drd16(0x4bf2);
   di = (uint16_t)((uint16_t)(bx + 0x4));
@@ -2361,8 +2361,8 @@ L1128:
   SET32(cx, cx_h, 0x4);
   while (cx != 0) { wr32(es, di, rd32(MEM_SEL_DGROUP, si)); di = (uint16_t)(di + 4); si = (uint16_t)(si + 4); cx--; }
   wr16(es, di, rd16(MEM_SEL_DGROUP, si)); di = (uint16_t)(di + 2); si = (uint16_t)(si + 2);
-  { uint32_t r_ = CALL_ORIG(7, 0x153e, FAR_CDECL, 2, 0xffff, 0x4b8c); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  { uint32_t r_ = CALL_ORIG(18, 0x3922, FAR_CDECL, 4, (uint16_t)(L32(-0x4)), (uint16_t)((L32(-0x4)) >> 16), 0x3be2, SEG_SEL(18)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(fleet_record_io, 0xffff, 0x4b8c); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(nearest_planet_that, (uint16_t)(L32(-0x4)), (uint16_t)((L32(-0x4)) >> 16), 0x3be2, SEG_SEL(18)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   L16(-0x4) = (uint16_t)(ax);
   L16(-0x2) = (uint16_t)(dx);
   dx = (uint16_t)((uint16_t)(dx | ax));
@@ -2393,11 +2393,11 @@ L1128:
   L16(-0x7e) = (uint16_t)(cx);
   t66 = ax;
   ax = (uint16_t)((uint16_t)(rt_bp - 0x84));
-  { uint32_t r_ = CALL_ORIG(18, 0x2664, FAR_CDECL, 4, (uint16_t)(L32(-0x12)), (uint16_t)((L32(-0x12)) >> 16), ax, t66); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(set_fleet_destination, (uint16_t)(L32(-0x12)), (uint16_t)((L32(-0x12)) >> 16), ax, t66); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   goto L1327;
 L1294:
   ax = (uint16_t)((uint16_t)(rt_bp - 0x2e));
-  { uint32_t r_ = CALL_ORIG(18, 0x98a, FAR_CDECL, 3, (uint16_t)(L32(-0x12)), (uint16_t)((L32(-0x12)) >> 16), ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(nearest_planet_to_colonize, (uint16_t)(L32(-0x12)), (uint16_t)((L32(-0x12)) >> 16), ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   L16(-0x2) = (uint16_t)(ax);
   t67 = ax;
   ax = (uint16_t)((uint16_t)(t67 + 1));
@@ -2410,20 +2410,20 @@ L1294:
 L12be:
   bx = L16(-0x12);
   es = L16(-0x10);
-  { uint32_t r_ = CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 0x2, rd16(es, bx)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(select_object, 0x2, rd16(es, bx)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   bx = L16(-0x12);
   es = L16(-0x10);
   if ((uint16_t)(rd16(es, (uint16_t)(bx + 0x6))) == (uint16_t)(0xffff)) goto L1302;
-  { uint32_t r_ = CALL_ORIG(18, 0x750, FAR_CDECL, 6, 0x1, rd16(es, (uint16_t)(bx + 0x6)), 0x2, rd16(es, bx), 0x3, 0xa); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(move_cargo, 0x1, rd16(es, (uint16_t)(bx + 0x6)), 0x2, rd16(es, bx), 0x3, 0xa); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   bx = L16(-0x12);
   es = L16(-0x10);
-  { uint32_t r_ = CALL_ORIG(7, 0x153e, FAR_CDECL, 2, rd16(es, bx), 0x4b8c); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(fleet_record_io, rd16(es, bx), 0x4b8c); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
 L1302:
   if ((uint16_t)(L16(-0x2)) == (uint16_t)(0xffff)) goto L131a;
-  { uint32_t r_ = CALL_ORIG(18, 0x864, FAR_CDECL, 3, (uint16_t)(L32(-0x12)), (uint16_t)((L32(-0x12)) >> 16), L16(-0x2)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(send_colonizer, (uint16_t)(L32(-0x12)), (uint16_t)((L32(-0x12)) >> 16), L16(-0x2)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   goto L132a;
 L131a:
-  { uint32_t r_ = CALL_ORIG(18, 0x8fe, FAR_CDECL, 4, (uint16_t)(L32(-0x12)), (uint16_t)((L32(-0x12)) >> 16), (uint16_t)(L32(-0x2e)), (uint16_t)((L32(-0x2e)) >> 16)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(send_fleet_to_map_object, (uint16_t)(L32(-0x12)), (uint16_t)((L32(-0x12)) >> 16), (uint16_t)(L32(-0x2e)), (uint16_t)((L32(-0x2e)) >> 16)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
 L1327:
 L132a:
   L16(-0x6) = (uint16_t)((uint16_t)(L16(-0x6) + 0x4));
@@ -2484,14 +2484,14 @@ L139c:
   es = L16(-0x10);
   if ((uint16_t)(rd16(es, (uint16_t)(di + 0x2))) != (uint16_t)(ax)) goto L14cc;
   if ((int16_t)(rd16(es, (uint16_t)(di + 0x62))) > (int16_t)(0x1)) goto L14cc;
-  { uint32_t r_ = CALL_ORIG(18, 0x2e90, FAR_CDECL, 2, di, es); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(fleet_has_freighter, di, es); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(ax | ax));
   if ((uint16_t)(ax) == 0) goto L14cc;
   es = L16(-0x10);
   if ((uint8_t)(rd8(es, (uint16_t)(di + 0x60))) == (uint8_t)(0x4)) goto L1405;
-  { uint32_t r_ = CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 0x2, rd16(es, di)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(select_object, 0x2, rd16(es, di)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   dwr8(0x4bec, 0x4);
-  { uint32_t r_ = CALL_ORIG(7, 0x153e, FAR_CDECL, 2, 0xffff, 0x4b8c); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(fleet_record_io, 0xffff, 0x4b8c); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
 L1405:
   L16(-0x12) = (uint16_t)(di);
   SET32(ax, ax_h, 0);
@@ -2540,7 +2540,7 @@ L1472:
   es = drd16(0x1606);
   if ((int16_t)(rd16(es, (uint16_t)(bx + 0x2))) <= (int16_t)(ax)) goto L1496;
   di = (uint16_t)((uint16_t)((uint16_t)ax * (uint16_t)0x14));
-  { uint32_t r_ = CALL_ORIG(7, 0x1e4, FAR_CDECL, 1, rd16(es, (uint16_t)(bx + di + 0x4))); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(planet_by_id, rd16(es, (uint16_t)(bx + di + 0x4))); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   si = (uint16_t)(ax);
   L16(-0x24) = (uint16_t)(dx);
 L1496:
@@ -2560,7 +2560,7 @@ L14b4:
   SET32(ax, ax_h, L32(-0x2a));
   L32(-0x4) = (uint32_t)(E32(ax, ax_h));
 L14bc:
-  { uint32_t r_ = CALL_ORIG(18, 0x19c4, FAR_CDECL, 4, (uint16_t)(L32(-0x12)), (uint16_t)((L32(-0x12)) >> 16), (uint16_t)(L32(-0x4)), (uint16_t)((L32(-0x4)) >> 16)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(order_freighter, (uint16_t)(L32(-0x12)), (uint16_t)((L32(-0x12)) >> 16), (uint16_t)(L32(-0x4)), (uint16_t)((L32(-0x4)) >> 16)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
 L14cc:
   L16(-0x14) = (uint16_t)((uint16_t)(L16(-0x14) + 0x4));
   ax = (uint16_t)(drd16(0x553a));
@@ -2606,7 +2606,7 @@ L1552:
   if ((uint16_t)(bx) != (uint16_t)(0x10)) goto L1603;
   es = L16(-0x10);
   if ((uint16_t)(rd16(es, (uint16_t)(di + 0x6))) == (uint16_t)(0xffff)) goto L15cc;
-  { uint32_t r_ = CALL_ORIG(7, 0x1e4, FAR_CDECL, 1, rd16(es, (uint16_t)(di + 0x6))); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(planet_by_id, rd16(es, (uint16_t)(di + 0x6))); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   si = (uint16_t)(ax);
   L16(-0x24) = (uint16_t)(dx);
   dx = (uint16_t)((uint16_t)(dx | ax));
@@ -2615,19 +2615,19 @@ L1552:
   ax = (uint16_t)(drd16(0x14c));
   if ((uint16_t)(rd16(es, (uint16_t)(si + 0x2))) != (uint16_t)(ax)) goto L15cc;
   if ((uint8_t)((uint8_t)(rd8(es, (uint16_t)(si + 0x5))) & (uint8_t)(0x2)) != 0) goto L159c;
-  { uint32_t r_ = CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0x5); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(random_below, 0x5); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(ax | ax));
   if ((uint16_t)(ax) != 0) goto L15cc;
 L159c:
   es = L16(-0x10);
-  { uint32_t r_ = CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 0x2, rd16(es, di)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(select_object, 0x2, rd16(es, di)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   bx = drd16(0x4bf0);
   es = drd16(0x4bf2);
   ax = (uint16_t)(rd16(es, (uint16_t)(bx + 0xa)));
   ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)ax & 0xf5)));
   ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)ax | 0x5)));
   wr16(es, (uint16_t)(bx + 0xa), ax);
-  { uint32_t r_ = CALL_ORIG(7, 0x153e, FAR_CDECL, 2, 0xffff, 0x4b8c); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(fleet_record_io, 0xffff, 0x4b8c); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   goto L16fb;
 L15cc:
   es = L16(-0x10);
@@ -2639,7 +2639,7 @@ L15cc:
   ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) & 0xf)) << 8));
   if ((uint8_t)((uint8_t)(ax >> 8)) == (uint8_t)(0x1)) goto L16fb;
 L15ef:
-  { uint32_t r_ = CALL_ORIG(18, 0x4510, FAR_CDECL, 3, di, L16(-0x10), 0x0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(send_fleet_to_refuel, di, L16(-0x10), 0x0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(ax | ax));
   if ((uint16_t)(ax) != 0) goto L16fb;
 L1603:
@@ -2659,10 +2659,10 @@ L1610:
 L1626:
   L16(-0xc) = (uint16_t)(cx);
   /* ds = ss */
-  { const uint16_t a_[] = {(uint16_t)(L32(-0x12)), (uint16_t)((L32(-0x12)) >> 16)}; uint32_t r_ = rt_call_far(MK_FP(SEG_SEL(17), 0x1b70), FAR_CDECL, a_, 2); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { const uint16_t a_[] = {(uint16_t)(L32(-0x12)), (uint16_t)((L32(-0x12)) >> 16)}; uint32_t r_ = rt_call_far((uint32_t)FN_ai0_fleet_orders, FAR_CDECL, a_, 2); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
 L1636:
   if ((int16_t)(L16(-0xc)) <= (int16_t)(0xa)) goto L16fb;
-  { uint32_t r_ = CALL_ORIG(18, 0x2db2, FAR_CDECL, 2, (uint16_t)(L32(-0x12)), (uint16_t)((L32(-0x12)) >> 16)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(fleet_has_warship, (uint16_t)(L32(-0x12)), (uint16_t)((L32(-0x12)) >> 16)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(ax | ax));
   if ((uint16_t)(ax) == 0) goto L16fb;
   bx = L16(-0x12);
@@ -2689,7 +2689,7 @@ L168c:
   ax = (uint16_t)(0x3c);
 L168f:
   if ((int16_t)(ax) >= (int16_t)(L16(-0x42))) goto L16dd;
-  { uint32_t r_ = CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0x3); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(random_below, 0x3); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(ax | ax));
   if ((uint16_t)(ax) != 0) goto L16dd;
 L16a2:
@@ -2699,18 +2699,18 @@ L16a2:
   si = (uint16_t)(L16(-0x18));
   si = (uint16_t)((uint16_t)(si + si));
   if ((int16_t)(rd16(es, (uint16_t)(bx + si))) < (int16_t)(0x14)) goto L16c1;
-  { uint32_t r_ = CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0x14); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(random_below, 0x14); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(ax | ax));
   if ((uint16_t)(ax) != 0) goto L16dd;
 L16c1:
-  { uint32_t r_ = CALL_ORIG(18, 0x5e82, FAR_CDECL, 8, (uint16_t)(L32(-0x12)), (uint16_t)((L32(-0x12)) >> 16), 0xe, 0xf, 0x24, 0x0, 0x48, 0x0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(follow_nearest_fleet_maybe, (uint16_t)(L32(-0x12)), (uint16_t)((L32(-0x12)) >> 16), 0xe, 0xf, 0x24, 0x0, 0x48, 0x0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(ax | ax));
   if ((uint16_t)(ax) != 0) goto L16fb;
 L16dd:
   ax = (uint16_t)((ax & 0xff00) | (uint8_t)(drd8(0x80)));
   ax = (uint16_t)((uint16_t)(ax & 0x10));
   ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)(uint8_t)ax >> 4)));
-  { uint32_t r_ = CALL_ORIG(18, 0x1434, FAR_CDECL, 7, (uint16_t)(L32(-0x12)), (uint16_t)((L32(-0x12)) >> 16), (uint16_t)(L32(-0x34)), (uint16_t)((L32(-0x34)) >> 16), (uint16_t)(L32(-0x38)), (uint16_t)((L32(-0x38)) >> 16), ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(order_attack, (uint16_t)(L32(-0x12)), (uint16_t)((L32(-0x12)) >> 16), (uint16_t)(L32(-0x34)), (uint16_t)((L32(-0x34)) >> 16), (uint16_t)(L32(-0x38)), (uint16_t)((L32(-0x38)) >> 16), ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
 L16fb:
   L16(-0x6) = (uint16_t)((uint16_t)(L16(-0x6) + 0x4));
   ax = (uint16_t)(drd16(0x553a));
@@ -2720,7 +2720,7 @@ L170c:
   ax = (uint16_t)((uint16_t)(rt_bp - 0x72));
   t84 = ax;
   ax = (uint16_t)((uint16_t)(rt_bp - 0x62));
-  { uint32_t r_ = CALL_ORIG(18, 0x59ba, FAR_CDECL, 5, L16(-0x86), buf, L16(-0x16), ax, t84); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(plan_planet_production, L16(-0x86), buf, L16(-0x16), ax, t84); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   { uint32_t r_ = far_call(21, 0x1e2a, NULL, 0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   FRAME_LEAVE();
   return;
@@ -2744,19 +2744,19 @@ void ai1_turn(uint16_t buf)
   L16(-0x34) = (uint16_t)(ax);
   L32(-0x3a) = (uint32_t)(E32(ax, ax_h));
   ax = (uint16_t)((uint16_t)(rt_bp - 0x14));
-  { uint32_t r_ = CALL_ORIG(18, 0x28fc, FAR_CDECL, 5, 0x205, SEG_SEL(17), 0x1f, ax, 0xf); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(choose_research, 0x205, SEG_SEL(17), 0x1f, ax, 0xf); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   L16(-0x86) = (uint16_t)(ax);
   if ((uint8_t)((uint8_t)(drd8(0x491f)) & (uint8_t)(0x2)) != 0) goto L238b;
-  { uint32_t r_ = CALL_ORIG(18, 0x36aa, FAR_CDECL, 1, 0xe0f0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(merge_fleets_of_designs, 0xe0f0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
 L238b:
   if ((uint8_t)((uint8_t)(drd8(0x4892)) & (uint8_t)(0x2)) != 0) goto L239d;
-  { uint32_t r_ = CALL_ORIG(18, 0x36aa, FAR_CDECL, 1, 0x1000); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(merge_fleets_of_designs, 0x1000); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
 L239d:
   if ((uint8_t)((uint8_t)(drd8(0x4778)) & (uint8_t)(0x2)) != 0) goto L23af;
-  { uint32_t r_ = CALL_ORIG(18, 0x36aa, FAR_CDECL, 1, 0xc00); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(merge_fleets_of_designs, 0xc00); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
 L23af:
   if ((uint8_t)((uint8_t)(drd8(0x4310)) & (uint8_t)(0x2)) != 0) goto L23c0;
-  { uint32_t r_ = CALL_ORIG(18, 0x36aa, FAR_CDECL, 1, 0xc); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(merge_fleets_of_designs, 0xc); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
 L23c0:
   di = (uint16_t)(0x3);
   if ((uint16_t)(drd16(0x82)) <= (uint16_t)(0x82)) goto L23dd;
@@ -2819,30 +2819,30 @@ L2463:
 L2466:
   ax = (uint16_t)((uint16_t)(rt_bp - 0x52));
   cx = (uint16_t)((uint16_t)(rt_bp - 0x16));
-  { uint32_t r_ = CALL_ORIG(18, 0x5d3c, FAR_CDECL, 5, 0x6, 0x7, L16(-0x2), cx, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(design_range_summary_maybe, 0x6, 0x7, L16(-0x2), cx, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(rt_bp - 0x52));
   cx = (uint16_t)((uint16_t)(rt_bp - 0x18));
-  { uint32_t r_ = CALL_ORIG(18, 0x5d3c, FAR_CDECL, 5, 0x8, 0x9, L16(-0x2), cx, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(design_range_summary_maybe, 0x8, 0x9, L16(-0x2), cx, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   L16(-0x36) = (uint16_t)(ax);
   ax = (uint16_t)((uint16_t)(rt_bp - 0x52));
   cx = (uint16_t)((uint16_t)(rt_bp - 0x1a));
-  { uint32_t r_ = CALL_ORIG(18, 0x5d3c, FAR_CDECL, 5, 0xd, 0xe, L16(-0x2), cx, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(design_range_summary_maybe, 0xd, 0xe, L16(-0x2), cx, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(rt_bp - 0x52));
   cx = (uint16_t)((uint16_t)(rt_bp - 0x1c));
-  { uint32_t r_ = CALL_ORIG(18, 0x5d3c, FAR_CDECL, 5, 0x4, 0x5, L16(-0x2), cx, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(design_range_summary_maybe, 0x4, 0x5, L16(-0x2), cx, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(rt_bp - 0x52));
   cx = (uint16_t)((uint16_t)(rt_bp - 0x1e));
-  { uint32_t r_ = CALL_ORIG(18, 0x5d3c, FAR_CDECL, 5, 0xc, 0xc, L16(-0x2), cx, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(design_range_summary_maybe, 0xc, 0xc, L16(-0x2), cx, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(rt_bp - 0x52));
   t1 = ax;
   ax = (uint16_t)((uint16_t)(rt_bp - 0x20));
-  { uint32_t r_ = CALL_ORIG(18, 0x5d3c, FAR_CDECL, 5, 0xf, 0xf, L16(-0x2), ax, t1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(design_range_summary_maybe, 0xf, 0xf, L16(-0x2), ax, t1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   bx = (uint16_t)((uint16_t)((uint16_t)drd16(0x14c) * (uint16_t)0xc0));
   if ((int8_t)(drd8((uint16_t)(bx + 0x5a81))) < (int8_t)(0x7)) goto L2528;
   ax = (uint16_t)((uint16_t)(rt_bp - 0x52));
   t2 = ax;
   ax = (uint16_t)((uint16_t)(rt_bp - 0x22));
-  { uint32_t r_ = CALL_ORIG(18, 0x5d3c, FAR_CDECL, 5, 0x2, 0x3, L16(-0x2), ax, t2); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(design_range_summary_maybe, 0x2, 0x3, L16(-0x2), ax, t2); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   goto L252d;
 L2528:
   L16(-0x22) = (uint16_t)(0xffff);
@@ -2850,12 +2850,12 @@ L252d:
   ax = (uint16_t)((uint16_t)(rt_bp - 0x52));
   t3 = ax;
   ax = (uint16_t)((uint16_t)(rt_bp - 0x24));
-  { uint32_t r_ = CALL_ORIG(18, 0x5d3c, FAR_CDECL, 5, 0xa, 0xb, L16(-0x2), ax, t3); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(design_range_summary_maybe, 0xa, 0xb, L16(-0x2), ax, t3); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   if ((uint16_t)(drd16(0x82)) <= (uint16_t)(0x3c)) goto L2559;
   ax = (uint16_t)((uint16_t)(rt_bp - 0x52));
-  { uint32_t r_ = CALL_ORIG(18, 0x5bae, FAR_CDECL, 1, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(split_fleets_by_design_maybe, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
 L2559:
-  { const uint16_t a_[] = {L16(-0x86)}; uint32_t r_ = rt_call_far(MK_FP(SEG_SEL(17), 0x38b0), FAR_CDECL, a_, 1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { const uint16_t a_[] = {L16(-0x86)}; uint32_t r_ = rt_call_far((uint32_t)FN_ai1_create_designs, FAR_CDECL, a_, 1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)((uint16_t)drd16(0x4d96) * (uint16_t)0x38));
   ax = (uint16_t)((uint16_t)(ax + drd16(0xb6)));
   dx = (uint16_t)(drd16(0xb8));
@@ -2870,7 +2870,7 @@ L2587:
   es = L16(-0x2a);
   if ((uint16_t)(rd16(es, (uint16_t)(si + 0x2))) != (uint16_t)(0xffff)) goto L25ab;
   if ((uint8_t)(rd8(es, (uint16_t)(si + 0x4))) < (uint8_t)(0x3)) goto L25ab;
-  { uint32_t r_ = CALL_ORIG(9, 0x462a, FAR_CDECL, 3, si, es, drd16(0x14c)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(planet_value_for_player, si, es, drd16(0x14c)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(ax | ax));
   if ((int16_t)(ax) <= 0) goto L25ab;
   di = (uint16_t)((uint16_t)(di + 1));
@@ -2948,7 +2948,7 @@ L2658:
   ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)ax & 0x1)));
   ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)ax + 1)));
   wr8(es, (uint16_t)(bx + di + 0xa), (uint8_t)ax);
-  { uint32_t r_ = CALL_ORIG(9, 0x462a, FAR_CDECL, 3, si, L16(-0x2a), drd16(0x14c)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(planet_value_for_player, si, L16(-0x2a), drd16(0x14c)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   di = (uint16_t)(ax);
   di = (uint16_t)((uint16_t)(di | ax));
   if ((int16_t)(di) <= 0) goto L2e1f;
@@ -2976,8 +2976,8 @@ L26e4:
   es = L16(-0x2a);
   if ((uint8_t)((uint8_t)(rd8(es, (uint16_t)(si + 0x5))) & (uint8_t)(0x2)) == 0) goto L2dce;
   if ((int32_t)(rd32(es, (uint16_t)(si + 0x28))) < (int32_t)(0xc8)) goto L2dce;
-  { uint32_t r_ = CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 0x1, rd16(es, si)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  { uint32_t r_ = rt_call_far(MK_FP(SEG_SEL(26), 0x100), FAR_CDECL, (const uint16_t[]){buf}, 1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(select_object, 0x1, rd16(es, si)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(production_open_queue, buf); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)(0);
   L16(-0xa) = (uint16_t)(ax);
   L16(-0x10) = (uint16_t)(ax);
@@ -3025,7 +3025,7 @@ L2786:
   if ((int16_t)(si) <= 0) goto L2829;
   L16(-0xa) = (uint16_t)(0x1);
 L279c:
-  { uint32_t r_ = CALL_ORIG(18, 0x2732, FAR_CDECL, 4, 0x0, 0x1, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(queue_production, 0x0, 0x1, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   if ((int16_t)(si) <= (int16_t)(0xbe)) goto L27bc;
   ax = (uint16_t)(0x64);
   goto L27bf;
@@ -3057,7 +3057,7 @@ L27fa:
   SET32(dx, dx_h, 0);
   { uint32_t a_ = E32(ax, ax_h), d_ = E32(dx, dx_h); div32_(&a_, &d_, E32(cx, cx_h), 0x2806); SET32(ax, ax_h, a_); SET32(dx, dx_h, d_); }
   if ((uint32_t)(E32(ax, ax_h)) >= (uint32_t)(drd32(0x41fd))) goto L2829;
-  { uint32_t r_ = CALL_ORIG(18, 0x2732, FAR_CDECL, 4, 0x0, 0x1, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(queue_production, 0x0, 0x1, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   L16(-0xa) = (uint16_t)(0x1);
 L2829:
   bx = (uint16_t)((uint16_t)((uint16_t)drd16(0x14c) * (uint16_t)0xc0));
@@ -3085,27 +3085,27 @@ L284b:
   dx = ((int16_t)ax < 0) ? 0xffff : 0;
   { uint16_t a_ = ax, d_ = dx; idiv16_(&a_, &d_, cx, 0x286c); ax = a_; dx = d_; }
   if ((int16_t)(ax) <= (int16_t)(L16(-0x36))) goto L2899;
-  { uint32_t r_ = CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0x4); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(random_below, 0x4); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(ax | ax));
   if ((uint16_t)(ax) != 0) goto L2899;
 L2881:
-  { uint32_t r_ = CALL_ORIG(18, 0x2732, FAR_CDECL, 4, L16(-0x18), 0x1, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(queue_production, L16(-0x18), 0x1, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   L16(-0xa) = (uint16_t)(0x1);
 L2899:
   if ((uint16_t)(L16(-0x2e)) != (uint16_t)(0x0)) goto L28a5;
   if ((uint16_t)(L16(-0x34)) == (uint16_t)(0x0)) goto L2902;
 L28a5:
   if ((uint32_t)(drd32(0x428a)) >= (uint32_t)(0x2)) goto L2902;
-  { uint32_t r_ = CALL_ORIG(18, 0x2732, FAR_CDECL, 4, 0x1, 0x1, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  { uint32_t r_ = CALL_ORIG(18, 0x2732, FAR_CDECL, 4, 0x1, 0x1, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  { uint32_t r_ = CALL_ORIG(18, 0x2732, FAR_CDECL, 4, 0x1, 0x1, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  { uint32_t r_ = CALL_ORIG(18, 0x2732, FAR_CDECL, 4, 0x1, 0x1, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(queue_production, 0x1, 0x1, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(queue_production, 0x1, 0x1, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(queue_production, 0x1, 0x1, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(queue_production, 0x1, 0x1, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   L16(-0xa) = (uint16_t)(0x1);
 L2902:
   { uint32_t r_ = CALL_ORIG(28, 0x41d4, FAR_CDECL, 1, drd16(0x14c)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  { uint32_t r_ = CALL_ORIG(9, 0x4de8, FAR_CDECL, 3, (uint16_t)(L32(-0x2c)), (uint16_t)((L32(-0x2c)) >> 16), drd16(0x14c)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(planet_resources_per_year, (uint16_t)(L32(-0x2c)), (uint16_t)((L32(-0x2c)) >> 16), drd16(0x14c)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   if ((uint8_t)((uint8_t)(drd8(0x4892)) & (uint8_t)(0x2)) != 0) goto L29dd;
-  { uint32_t r_ = CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0x3); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(random_below, 0x3); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(ax | ax));
   if ((uint16_t)(ax) != 0) goto L29dd;
   bx = L16(-0x2c);
@@ -3143,17 +3143,17 @@ L2990:
 L2997:
   if ((int16_t)(L16(-0x8)) < (int16_t)(0xa)) goto L29b1;
   if ((int16_t)(L16(-0x8)) >= (int16_t)(0x11)) goto L29dd;
-  { uint32_t r_ = CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0x8); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(random_below, 0x8); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(ax | ax));
   if ((uint16_t)(ax) != 0) goto L29dd;
 L29b1:
   ax = (uint16_t)(L16(-0x8));
   ax = (uint16_t)((uint16_t)(ax + ax));
   ax = (uint16_t)((uint16_t)(ax + 1));
-  { uint32_t r_ = CALL_ORIG(8, 0x8730, FAR_CDECL, 1, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(random_below, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(ax | ax));
   if ((uint16_t)(ax) != 0) goto L29dd;
-  { uint32_t r_ = CALL_ORIG(18, 0x2732, FAR_CDECL, 4, 0xc, 0x3, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(queue_production, 0xc, 0x3, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   L16(-0xa) = (uint16_t)(0x1);
 L29dd:
   if ((uint16_t)(L16(-0x1a)) == (uint16_t)(0xffff)) goto L2a42;
@@ -3200,9 +3200,9 @@ L2a42:
   if ((uint16_t)(drd16((uint16_t)(bx + 0x41fd))) >= (uint16_t)(ax)) goto L2b0a;
 L2a6f:
   ax = (uint16_t)((uint16_t)(rt_bp - 0x62));
-  { uint32_t r_ = CALL_ORIG(18, 0x3558, FAR_CDECL, 3, (uint16_t)(L32(-0x2c)), (uint16_t)((L32(-0x2c)) >> 16), ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(planet_budget, (uint16_t)(L32(-0x2c)), (uint16_t)((L32(-0x2c)) >> 16), ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(rt_bp - 0x72));
-  { uint32_t r_ = CALL_ORIG(18, 0x3600, FAR_CDECL, 3, (uint16_t)(L32(-0x2c)), (uint16_t)((L32(-0x2c)) >> 16), ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(queue_cost, (uint16_t)(L32(-0x2c)), (uint16_t)((L32(-0x2c)) >> 16), ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   si = (uint16_t)(0);
 L2a91:
   SET32(ax, ax_h, rd32(rt_ss, (uint16_t)(rt_bp + si - 0x72)));
@@ -3215,7 +3215,7 @@ L2aae:
   ax = (uint16_t)((uint16_t)(rt_bp - 0x42));
   cx = (uint16_t)((uint16_t)((uint16_t)L16(-0x1c) * (uint16_t)0x8d));
   cx = (uint16_t)((uint16_t)(cx + 0x417a));
-  { uint32_t r_ = CALL_ORIG(7, 0x3b60, FAR_CDECL, 4, drd16(0x14c), cx, MEM_SEL_DGROUP, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(design_cost_words_maybe, drd16(0x14c), cx, MEM_SEL_DGROUP, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   di = (uint16_t)((uint16_t)(rt_bp - 0x42));
   si = (uint16_t)((uint16_t)(rt_bp - 0x62));
 L2acf:
@@ -3233,7 +3233,7 @@ L2acf:
   if ((uint16_t)(si) < (uint16_t)(ax)) goto L2acf;
   ax = (uint16_t)(0x1);
   L16(-0xa) = (uint16_t)(ax);
-  { uint32_t r_ = CALL_ORIG(18, 0x2732, FAR_CDECL, 4, L16(-0x1c), ax, 0x2, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(queue_production, L16(-0x1c), ax, 0x2, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   L16(-0x10) = (uint16_t)((uint16_t)(L16(-0x10) + 1));
   if ((int16_t)(L16(-0x10)) < (int16_t)(0x5)) goto L2aae;
 L2b0a:
@@ -3251,9 +3251,9 @@ L2b0a:
   if ((uint16_t)(drd16((uint16_t)(bx + 0x41fd))) >= (uint16_t)(ax)) goto L2bdd;
 L2b3a:
   ax = (uint16_t)((uint16_t)(rt_bp - 0x62));
-  { uint32_t r_ = CALL_ORIG(18, 0x3558, FAR_CDECL, 3, si, L16(-0x2a), ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(planet_budget, si, L16(-0x2a), ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(rt_bp - 0x72));
-  { uint32_t r_ = CALL_ORIG(18, 0x3600, FAR_CDECL, 3, si, L16(-0x2a), ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(queue_cost, si, L16(-0x2a), ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   di = (uint16_t)(0);
   L16(-0x2) = (uint16_t)(di);
   si = (uint16_t)(di);
@@ -3268,7 +3268,7 @@ L2b7e:
   ax = (uint16_t)((uint16_t)(rt_bp - 0x42));
   cx = (uint16_t)((uint16_t)((uint16_t)L16(-0x16) * (uint16_t)0x8d));
   cx = (uint16_t)((uint16_t)(cx + 0x417a));
-  { uint32_t r_ = CALL_ORIG(7, 0x3b60, FAR_CDECL, 4, drd16(0x14c), cx, MEM_SEL_DGROUP, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(design_cost_words_maybe, drd16(0x14c), cx, MEM_SEL_DGROUP, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   di = (uint16_t)((uint16_t)(rt_bp - 0x42));
   si = (uint16_t)((uint16_t)(rt_bp - 0x62));
 L2b9f:
@@ -3286,7 +3286,7 @@ L2b9f:
   if ((uint16_t)(si) < (uint16_t)(ax)) goto L2b9f;
   ax = (uint16_t)(0x1);
   L16(-0xa) = (uint16_t)(ax);
-  { uint32_t r_ = CALL_ORIG(18, 0x2732, FAR_CDECL, 4, L16(-0x16), ax, 0x2, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(queue_production, L16(-0x16), ax, 0x2, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   L16(-0x10) = (uint16_t)((uint16_t)(L16(-0x10) + 1));
   if ((int16_t)(L16(-0x10)) < (int16_t)(0x5)) goto L2b7e;
   si = (uint16_t)(L16(-0x2c));
@@ -3305,9 +3305,9 @@ L2bdd:
   if ((uint16_t)(drd16((uint16_t)(bx + 0x41fd))) >= (uint16_t)(ax)) goto L2cb0;
 L2c0d:
   ax = (uint16_t)((uint16_t)(rt_bp - 0x62));
-  { uint32_t r_ = CALL_ORIG(18, 0x3558, FAR_CDECL, 3, si, L16(-0x2a), ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(planet_budget, si, L16(-0x2a), ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(rt_bp - 0x72));
-  { uint32_t r_ = CALL_ORIG(18, 0x3600, FAR_CDECL, 3, si, L16(-0x2a), ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(queue_cost, si, L16(-0x2a), ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   di = (uint16_t)(0);
   L16(-0x2) = (uint16_t)(di);
   si = (uint16_t)(di);
@@ -3322,7 +3322,7 @@ L2c51:
   ax = (uint16_t)((uint16_t)(rt_bp - 0x42));
   cx = (uint16_t)((uint16_t)((uint16_t)L16(-0x24) * (uint16_t)0x8d));
   cx = (uint16_t)((uint16_t)(cx + 0x417a));
-  { uint32_t r_ = CALL_ORIG(7, 0x3b60, FAR_CDECL, 4, drd16(0x14c), cx, MEM_SEL_DGROUP, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(design_cost_words_maybe, drd16(0x14c), cx, MEM_SEL_DGROUP, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   di = (uint16_t)((uint16_t)(rt_bp - 0x42));
   si = (uint16_t)((uint16_t)(rt_bp - 0x62));
 L2c72:
@@ -3340,7 +3340,7 @@ L2c72:
   if ((uint16_t)(si) < (uint16_t)(ax)) goto L2c72;
   ax = (uint16_t)(0x1);
   L16(-0xa) = (uint16_t)(ax);
-  { uint32_t r_ = CALL_ORIG(18, 0x2732, FAR_CDECL, 4, L16(-0x24), ax, 0x2, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(queue_production, L16(-0x24), ax, 0x2, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   L16(-0x10) = (uint16_t)((uint16_t)(L16(-0x10) + 1));
   if ((int16_t)(L16(-0x10)) < (int16_t)(0x5)) goto L2c51;
   si = (uint16_t)(L16(-0x2c));
@@ -3359,9 +3359,9 @@ L2cb0:
   if ((uint16_t)(drd16((uint16_t)(bx + 0x41fd))) >= (uint16_t)(ax)) goto L2d82;
 L2ce6:
   ax = (uint16_t)((uint16_t)(rt_bp - 0x62));
-  { uint32_t r_ = CALL_ORIG(18, 0x3558, FAR_CDECL, 3, si, L16(-0x2a), ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(planet_budget, si, L16(-0x2a), ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(rt_bp - 0x72));
-  { uint32_t r_ = CALL_ORIG(18, 0x3600, FAR_CDECL, 3, si, L16(-0x2a), ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(queue_cost, si, L16(-0x2a), ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   di = (uint16_t)(0);
   L16(-0x2) = (uint16_t)(di);
   si = (uint16_t)(di);
@@ -3376,7 +3376,7 @@ L2d28:
   ax = (uint16_t)((uint16_t)(rt_bp - 0x42));
   cx = (uint16_t)((uint16_t)((uint16_t)L16(-0x20) * (uint16_t)0x8d));
   cx = (uint16_t)((uint16_t)(cx + 0x417a));
-  { uint32_t r_ = CALL_ORIG(7, 0x3b60, FAR_CDECL, 4, drd16(0x14c), cx, MEM_SEL_DGROUP, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(design_cost_words_maybe, drd16(0x14c), cx, MEM_SEL_DGROUP, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   di = (uint16_t)((uint16_t)(rt_bp - 0x42));
   si = (uint16_t)((uint16_t)(rt_bp - 0x62));
 L2d49:
@@ -3394,13 +3394,13 @@ L2d49:
   if ((uint16_t)(si) < (uint16_t)(ax)) goto L2d49;
   ax = (uint16_t)(0x1);
   L16(-0xa) = (uint16_t)(ax);
-  { uint32_t r_ = CALL_ORIG(18, 0x2732, FAR_CDECL, 4, L16(-0x20), ax, 0x2, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(queue_production, L16(-0x20), ax, 0x2, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   L16(-0x10) = (uint16_t)((uint16_t)(L16(-0x10) + 1));
   if ((int16_t)(L16(-0x10)) < (int16_t)(0x5)) goto L2d28;
 L2d82:
   st0 = L16(-0xa);
 L2d85:
-  { uint32_t r_ = rt_call_far(MK_FP(SEG_SEL(26), 0x810), FAR_CDECL, (const uint16_t[]){st0}, 1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(production_close_queue, st0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   si = (uint16_t)(L16(-0x2c));
   goto L2e1f;
 L2d94:
@@ -3411,11 +3411,11 @@ L2d94:
   cx = (uint16_t)((cx & 0xff00) | (uint8_t)(drd8(0x5342)));
   cx = (uint16_t)((cx & 0x00ff) | ((uint16_t)(uint8_t)(0) << 8));
   if ((int16_t)(ax) < (int16_t)(cx)) goto L2a42;
-  { uint32_t r_ = CALL_ORIG(18, 0x2732, FAR_CDECL, 4, L16(-0x1a), 0x4, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(queue_production, L16(-0x1a), 0x4, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   L16(-0xa) = (uint16_t)(0x1);
   goto L2d82;
 L2dce:
-  { uint32_t r_ = CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 0x1, rd16(es, si)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(select_object, 0x1, rd16(es, si)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   es = L16(-0x2a);
   if ((int32_t)(rd32(es, (uint16_t)(si + 0x28))) >= (int32_t)(0xc8)) goto L2dee;
   ax = (uint16_t)(0x1);
@@ -3433,7 +3433,7 @@ L2df0:
   ax = (uint16_t)(rd16(es, (uint16_t)(si + 0x1a)));
   ax = (uint16_t)((uint16_t)(ax ^ drd16(0x4c22)));
   if ((uint16_t)((uint16_t)(ax) & (uint16_t)(0x80)) == 0) goto L2e1f;
-  { uint32_t r_ = CALL_ORIG(7, 0x358, FAR_CDECL, 2, 0xffff, 0x4c08); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(planet_record_io, 0xffff, 0x4c08); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
 L2e1f:
   si = (uint16_t)((uint16_t)(si + 0x38));
   ax = (uint16_t)(si);
@@ -3492,7 +3492,7 @@ L2e8d:
   L16(-0x34) = (uint16_t)(es);
   goto L31cc;
 L2ec4:
-  { uint32_t r_ = CALL_ORIG(18, 0x2e4e, FAR_CDECL, 2, si, es); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(fleet_has_scout_or_warship, si, es); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(ax | ax));
   if ((uint16_t)(ax) == 0) goto L2ee4;
   SET32(ax, ax_h, L32(-0x3a));
@@ -3515,7 +3515,7 @@ L2efd:
   es = L16(-0xc);
   if ((uint16_t)(rd16(es, (uint16_t)(si + 0x6))) == (uint16_t)(0xffff)) goto L2f40;
   L16(-0xe) = (uint16_t)(si);
-  { uint32_t r_ = CALL_ORIG(7, 0x1e4, FAR_CDECL, 1, rd16(es, (uint16_t)(si + 0x6))); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(planet_by_id, rd16(es, (uint16_t)(si + 0x6))); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   es = dx;
   bx = (uint16_t)(ax);
   if ((uint16_t)(rd16(es, (uint16_t)(bx + 0x2))) != (uint16_t)(0xffff)) goto L3192;
@@ -3574,7 +3574,7 @@ L2fc7:
   bx = drd16(0x1600);
   es = drd16(0x1602);
   if ((uint8_t)(rd8(es, (uint16_t)(bx + si + 0x3))) != (uint8_t)(0x0)) goto L3041;
-  { uint32_t r_ = CALL_ORIG(7, 0x1e4, FAR_CDECL, 1, L16(-0x2)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(planet_by_id, L16(-0x2)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   si = (uint16_t)(ax);
   L16(-0x2a) = (uint16_t)(dx);
   dx = (uint16_t)((uint16_t)(dx | ax));
@@ -3606,7 +3606,7 @@ L303e:
   L16(-0x2) = (uint16_t)(ax);
 L3041:
   if ((uint16_t)(L16(-0x2)) == (uint16_t)(0xffff)) goto L3178;
-  { uint32_t r_ = CALL_ORIG(7, 0x1e4, FAR_CDECL, 1, L16(-0x2)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(planet_by_id, L16(-0x2)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   si = (uint16_t)(ax);
   L16(-0x2a) = (uint16_t)(dx);
   dx = (uint16_t)((uint16_t)(dx | ax));
@@ -3627,7 +3627,7 @@ L3074:
   es = L16(-0x2a);
   ax = (uint16_t)((uint16_t)((uint16_t)rd16(es, (uint16_t)(si + 0x2)) * (uint16_t)0xc0));
   ax = (uint16_t)((uint16_t)(ax + 0x5a64));
-  { uint32_t r_ = CALL_ORIG(28, 0x21ee, FAR_CDECL, 2, ax, 0xe); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(race_attribute, ax, 0xe); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   if ((uint16_t)(ax) == (uint16_t)(0x8)) goto L3192;
   es = L16(-0x2a);
   if ((uint8_t)((uint8_t)(rd8(es, (uint16_t)(si + 0x5))) & (uint8_t)(0x2)) != 0) goto L3192;
@@ -3658,7 +3658,7 @@ L3074:
   L16(-0x76) = (uint16_t)(cx);
   bx = L16(-0xe);
   es = L16(-0xc);
-  { uint32_t r_ = CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 0x2, rd16(es, bx)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(select_object, 0x2, rd16(es, bx)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)(L16(-0x2));
   bx = drd16(0x4bf0);
   es = drd16(0x4bf2);
@@ -3675,13 +3675,13 @@ L3141:
   SET32(cx, cx_h, 0x4);
   while (cx != 0) { wr32(es, di, rd32(MEM_SEL_DGROUP, si)); di = (uint16_t)(di + 4); si = (uint16_t)(si + 4); cx--; }
   wr16(es, di, rd16(MEM_SEL_DGROUP, si)); di = (uint16_t)(di + 2); si = (uint16_t)(si + 2);
-  { uint32_t r_ = CALL_ORIG(7, 0x153e, FAR_CDECL, 2, 0xffff, 0x4b8c); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(fleet_record_io, 0xffff, 0x4b8c); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   si = (uint16_t)(L16(-0x2));
   si = (uint16_t)((uint16_t)((uint16_t)si << 4));
   bx = drd16(0x1600);
   es = drd16(0x1602);
   wr8(es, (uint16_t)(bx + si + 0x3), (uint8_t)(rd8(es, (uint16_t)(bx + si + 0x3)) | 0x80));
-  { uint32_t r_ = CALL_ORIG(18, 0x4510, FAR_CDECL, 3, (uint16_t)(L32(-0xe)), (uint16_t)((L32(-0xe)) >> 16), 0x0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(send_fleet_to_refuel, (uint16_t)(L32(-0xe)), (uint16_t)((L32(-0xe)) >> 16), 0x0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   goto L31c9;
 L3178:
   bx = L16(-0xe);
@@ -3696,13 +3696,13 @@ L3178:
 L3192:
   bx = L16(-0xe);
   es = L16(-0xc);
-  { uint32_t r_ = CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 0x2, rd16(es, bx)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(select_object, 0x2, rd16(es, bx)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   dwr16(0x4bee, 0x1);
   bx = drd16(0x4bf0);
   es = drd16(0x4bf2);
   wr8(es, (uint16_t)(bx + 0x3), 0x1);
-  { uint32_t r_ = CALL_ORIG(7, 0x153e, FAR_CDECL, 2, 0xffff, 0x4b8c); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  { uint32_t r_ = CALL_ORIG(18, 0x3bb4, FAR_CDECL, 3, (uint16_t)(L32(-0xe)), (uint16_t)((L32(-0xe)) >> 16), 0x0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(fleet_record_io, 0xffff, 0x4b8c); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(clear_fleet_task, (uint16_t)(L32(-0xe)), (uint16_t)((L32(-0xe)) >> 16), 0x0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
 L31c9:
 L31cc:
   L16(-0x4) = (uint16_t)((uint16_t)(L16(-0x4) + 0x4));
@@ -3745,7 +3745,7 @@ L31f0:
   es = rd16(es, (uint16_t)(di + 0x66));
   if ((uint8_t)((uint8_t)(rd8(es, (uint16_t)(bx + 0xa))) & (uint8_t)(0xf)) != 0) goto L387b;
   es = L16(-0xc);
-  { uint32_t r_ = CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 0x2, rd16(es, di)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(select_object, 0x2, rd16(es, di)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   bx = drd16(0x4bf0);
   es = drd16(0x4bf2);
   ax = (uint16_t)(rd16(es, (uint16_t)(bx + 0xa)));
@@ -3766,19 +3766,19 @@ L32ca:
   L16(-0xe) = (uint16_t)(di);
   if ((uint16_t)(drd16(0x417a)) == (uint16_t)(0x4)) goto L384e;
 L32e8:
-  { uint32_t r_ = CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 0x2, rd16(es, di)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(select_object, 0x2, rd16(es, di)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(rt_bp - 0x32));
   t62 = ax;
   ax = (uint16_t)((ax & 0xff00) | (uint8_t)(drd8(0x80)));
   ax = (uint16_t)((uint16_t)(ax & 0x10));
   ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)(uint8_t)ax >> 4)));
-  { uint32_t r_ = CALL_ORIG(18, 0x3c64, FAR_CDECL, 8, di, L16(-0xc), (uint16_t)(L32(-0x3a)), (uint16_t)((L32(-0x3a)) >> 16), (uint16_t)(L32(-0x36)), (uint16_t)((L32(-0x36)) >> 16), ax, t62); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(order_scout, di, L16(-0xc), (uint16_t)(L32(-0x3a)), (uint16_t)((L32(-0x3a)) >> 16), (uint16_t)(L32(-0x36)), (uint16_t)((L32(-0x36)) >> 16), ax, t62); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   goto L387b;
 L331a:
-  { uint32_t r_ = CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 0x2, rd16(es, di)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(select_object, 0x2, rd16(es, di)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   es = L16(-0xc);
   if ((uint16_t)(rd16(es, (uint16_t)(di + 0x6))) == (uint16_t)(0xffff)) goto L33f8;
-  { uint32_t r_ = CALL_ORIG(7, 0x1e4, FAR_CDECL, 1, rd16(es, (uint16_t)(di + 0x6))); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(planet_by_id, rd16(es, (uint16_t)(di + 0x6))); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   si = (uint16_t)(ax);
   L16(-0x2a) = (uint16_t)(dx);
   ax = (uint16_t)(drd16(0x14c));
@@ -3797,7 +3797,7 @@ L331a:
   if ((int16_t)(ax) < (int16_t)(cx)) goto L387b;
 L337f:
   es = L16(-0xc);
-  { uint32_t r_ = CALL_ORIG(7, 0x153e, FAR_CDECL, 2, rd16(es, di), 0x4b8c); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(fleet_record_io, rd16(es, di), 0x4b8c); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   L16(-0xe) = (uint16_t)(di);
   L16(-0x2c) = (uint16_t)(si);
   goto L3403;
@@ -3832,7 +3832,7 @@ L33d6:
   if ((uint16_t)(rd16(es, (uint16_t)(si + 0xa))) != (uint16_t)(ax)) goto L33c6;
   L16(-0x2) = (uint16_t)(es);
   /* ds = ss */
-  { uint32_t r_ = CALL_ORIG(18, 0x2db2, FAR_CDECL, 2, si, es); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(fleet_has_warship, si, es); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(ax | ax));
   if ((uint16_t)(ax) != 0) goto L3403;
   es = L16(-0x2);
@@ -3843,7 +3843,7 @@ L33f8:
   L32(-0x2c) = (uint32_t)(E32(ax, ax_h));
 L3403:
   if ((uint8_t)((uint8_t)(drd8(0x80)) & (uint8_t)(0x10)) == 0) goto L341e;
-  { uint32_t r_ = CALL_ORIG(18, 0x39f6, FAR_CDECL, 4, (uint16_t)(L32(-0x2c)), (uint16_t)((L32(-0x2c)) >> 16), 0x2252, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(best_planet_by, (uint16_t)(L32(-0x2c)), (uint16_t)((L32(-0x2c)) >> 16), 0x2252, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   goto L3421;
 L341e:
   ax = (uint16_t)(0);
@@ -3853,7 +3853,7 @@ L3421:
   L16(-0x2) = (uint16_t)(dx);
   dx = (uint16_t)((uint16_t)(dx | ax));
   if ((uint16_t)(dx) != 0) goto L3441;
-  { uint32_t r_ = CALL_ORIG(18, 0x39f6, FAR_CDECL, 4, (uint16_t)(L32(-0x2c)), (uint16_t)((L32(-0x2c)) >> 16), 0x216c, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(best_planet_by, (uint16_t)(L32(-0x2c)), (uint16_t)((L32(-0x2c)) >> 16), 0x216c, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   si = (uint16_t)(ax);
   L16(-0x2) = (uint16_t)(dx);
 L3441:
@@ -3889,7 +3889,7 @@ L3441:
   L16(-0x7e) = (uint16_t)(ax);
 L3499:
   ax = (uint16_t)((uint16_t)(rt_bp - 0x84));
-  { uint32_t r_ = CALL_ORIG(18, 0x2664, FAR_CDECL, 4, (uint16_t)(L32(-0xe)), (uint16_t)((L32(-0xe)) >> 16), ax, 0x0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(set_fleet_destination, (uint16_t)(L32(-0xe)), (uint16_t)((L32(-0xe)) >> 16), ax, 0x0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
 L34a9:
   goto L387b;
 L34b0:
@@ -3897,7 +3897,7 @@ L34b0:
   if ((uint16_t)(drd16(0x82)) != (uint16_t)(0x0)) goto L34ce;
   bx = L16(-0xe);
   es = L16(-0xc);
-  { uint32_t r_ = CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 0x2, rd16(es, bx)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(select_object, 0x2, rd16(es, bx)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   goto L384e;
 L34ce:
   if ((uint32_t)(L32(-0x28)) == (uint32_t)(0x0)) goto L388c;
@@ -3946,7 +3946,7 @@ L353e:
   es = drd16(0x1606);
   if ((int16_t)(rd16(es, (uint16_t)(bx + 0x2))) <= (int16_t)(ax)) goto L3562;
   di = (uint16_t)((uint16_t)((uint16_t)ax * (uint16_t)0x14));
-  { uint32_t r_ = CALL_ORIG(7, 0x1e4, FAR_CDECL, 1, rd16(es, (uint16_t)(bx + di + 0x4))); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(planet_by_id, rd16(es, (uint16_t)(bx + di + 0x4))); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   si = (uint16_t)(ax);
   L16(-0x2a) = (uint16_t)(dx);
 L3562:
@@ -3967,12 +3967,12 @@ L3580:
   dx = (uint16_t)(L16(-0x26));
   L16(-0x2) = (uint16_t)(dx);
 L3589:
-  { uint32_t r_ = CALL_ORIG(18, 0x19c4, FAR_CDECL, 4, (uint16_t)(L32(-0xe)), (uint16_t)((L32(-0xe)) >> 16), cx, L16(-0x2)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(order_freighter, (uint16_t)(L32(-0xe)), (uint16_t)((L32(-0xe)) >> 16), cx, L16(-0x2)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   goto L34a9;
 L359a:
   L16(-0xe) = (uint16_t)(di);
   bx = (uint16_t)(di);
-  { uint32_t r_ = CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 0x2, rd16(es, bx)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(select_object, 0x2, rd16(es, bx)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   bx = L16(-0xe);
   es = L16(-0xc);
   if ((uint16_t)(rd16(es, (uint16_t)(bx + 0x6))) == (uint16_t)(0xffff)) goto L35c7;
@@ -3987,30 +3987,30 @@ L35c7:
   if ((uint8_t)((uint8_t)(drd8(0x4c0d)) & (uint8_t)(0x2)) != 0) goto L387b;
 L35e8:
   if ((uint8_t)(drd8(0x4243)) <= (uint8_t)(0x2)) goto L384e;
-  { uint32_t r_ = CALL_ORIG(18, 0x4510, FAR_CDECL, 3, bx, es, 0x0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(send_fleet_to_refuel, bx, es, 0x0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(ax | ax));
   if ((uint16_t)(ax) != 0) goto L387b;
   goto L384e;
 L3606:
   SET32(ax, ax_h, 0);
   L32(-0x32) = (uint32_t)(E32(ax, ax_h));
-  { uint32_t r_ = CALL_ORIG(18, 0x98a, FAR_CDECL, 3, bx, es, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(nearest_planet_to_colonize, bx, es, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   si = (uint16_t)(ax);
   bx = L16(-0xe);
   es = L16(-0xc);
   if ((uint16_t)(rd16(es, (uint16_t)(bx + 0x6))) == (uint16_t)(0xffff)) goto L3678;
   ax = (uint16_t)(drd16(0x14c));
   if ((uint16_t)(drd16(0x4c0a)) != (uint16_t)(ax)) goto L3678;
-  { uint32_t r_ = CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 0x2, rd16(es, bx)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(select_object, 0x2, rd16(es, bx)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   bx = L16(-0xe);
   es = L16(-0xc);
-  { uint32_t r_ = CALL_ORIG(18, 0x750, FAR_CDECL, 6, 0x1, rd16(es, (uint16_t)(bx + 0x6)), 0x2, rd16(es, bx), 0x3, 0x19); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(move_cargo, 0x1, rd16(es, (uint16_t)(bx + 0x6)), 0x2, rd16(es, bx), 0x3, 0x19); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   bx = L16(-0xe);
   es = L16(-0xc);
-  { uint32_t r_ = CALL_ORIG(7, 0x153e, FAR_CDECL, 2, rd16(es, bx), 0x4b8c); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(fleet_record_io, rd16(es, bx), 0x4b8c); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   bx = L16(-0xe);
   es = L16(-0xc);
-  { uint32_t r_ = CALL_ORIG(7, 0x1e4, FAR_CDECL, 1, rd16(es, (uint16_t)(bx + 0x6))); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(planet_by_id, rd16(es, (uint16_t)(bx + 0x6))); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   goto L367e;
 L3678:
   ax = (uint16_t)(L16(-0x28));
@@ -4019,7 +4019,7 @@ L367e:
   di = (uint16_t)(ax);
   L16(-0x2a) = (uint16_t)(dx);
   if ((uint16_t)(si) == (uint16_t)(0xffff)) goto L36a6;
-  { uint32_t r_ = CALL_ORIG(18, 0x864, FAR_CDECL, 3, (uint16_t)(L32(-0xe)), (uint16_t)((L32(-0xe)) >> 16), si); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(send_colonizer, (uint16_t)(L32(-0xe)), (uint16_t)((L32(-0xe)) >> 16), si); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   di = (uint16_t)(si);
   di = (uint16_t)((uint16_t)((uint16_t)di << 4));
   bx = drd16(0x1600);
@@ -4031,7 +4031,7 @@ L36a6:
   ax = (uint16_t)(dx);
   ax = (uint16_t)((uint16_t)(ax | di));
   if ((uint16_t)(ax) == 0) goto L3740;
-  { uint32_t r_ = CALL_ORIG(18, 0x3922, FAR_CDECL, 4, di, dx, 0x3c82, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(nearest_planet_that, di, dx, 0x3c82, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   si = (uint16_t)(ax);
   L16(-0x2) = (uint16_t)(dx);
   dx = (uint16_t)((uint16_t)(dx | ax));
@@ -4075,9 +4075,9 @@ L36a6:
   goto L3499;
 L3740:
   if ((uint32_t)(L32(-0x32)) == (uint32_t)(0x0)) goto L387b;
-  { uint32_t r_ = CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0x64); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(random_below, 0x64); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   if ((int16_t)(ax) >= (int16_t)(0xa)) goto L387b;
-  { uint32_t r_ = CALL_ORIG(18, 0x8fe, FAR_CDECL, 4, (uint16_t)(L32(-0xe)), (uint16_t)((L32(-0xe)) >> 16), (uint16_t)(L32(-0x32)), (uint16_t)((L32(-0x32)) >> 16)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(send_fleet_to_map_object, (uint16_t)(L32(-0xe)), (uint16_t)((L32(-0xe)) >> 16), (uint16_t)(L32(-0x32)), (uint16_t)((L32(-0x32)) >> 16)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   goto L34a9;
 L376a:
   L16(-0xe) = (uint16_t)(di);
@@ -4085,7 +4085,7 @@ L376a:
   bx = L16(-0xe);
   es = L16(-0xc);
   if ((uint16_t)(rd16(es, (uint16_t)(bx + 0x6))) == (uint16_t)(0xffff)) goto L387b;
-  { uint32_t r_ = CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 0x2, rd16(es, bx)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(select_object, 0x2, rd16(es, bx)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   bx = L16(-0xe);
   es = L16(-0xc);
   si = (uint16_t)(rd16(es, (uint16_t)(bx + 0x6)));
@@ -4093,7 +4093,7 @@ L376a:
   bx = drd16(0x1600);
   es = drd16(0x1602);
   if ((uint8_t)(rd8(es, (uint16_t)(bx + si + 0x1))) >= (uint8_t)(0x4)) goto L387b;
-  { uint32_t r_ = CALL_ORIG(18, 0x39f6, FAR_CDECL, 4, 0x4c08, MEM_SEL_DGROUP, 0x3c30, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(best_planet_by, 0x4c08, MEM_SEL_DGROUP, 0x3c30, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   si = (uint16_t)(ax);
   L16(-0x2a) = (uint16_t)(dx);
   dx = (uint16_t)((uint16_t)(dx | ax));
@@ -4125,7 +4125,7 @@ L376a:
   ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)ax | 0x60)));
   L16(-0x7e) = (uint16_t)(ax);
   ax = (uint16_t)((uint16_t)(rt_bp - 0x84));
-  { uint32_t r_ = CALL_ORIG(18, 0x2664, FAR_CDECL, 4, (uint16_t)(L32(-0xe)), (uint16_t)((L32(-0xe)) >> 16), ax, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(set_fleet_destination, (uint16_t)(L32(-0xe)), (uint16_t)((L32(-0xe)) >> 16), ax, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   es = L16(-0x2a);
   di = (uint16_t)(rd16(es, si));
   di = (uint16_t)((uint16_t)((uint16_t)di << 4));
@@ -4143,7 +4143,7 @@ L376a:
 L384e:
   bx = L16(-0xe);
   es = L16(-0xc);
-  { uint32_t r_ = CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 0x2, rd16(es, bx)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(select_object, 0x2, rd16(es, bx)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   bx = drd16(0x4bf0);
   es = drd16(0x4bf2);
   ax = (uint16_t)(rd16(es, (uint16_t)(bx + 0xa)));
@@ -4151,7 +4151,7 @@ L384e:
   ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)ax | 0x5)));
   wr16(es, (uint16_t)(bx + 0xa), ax);
 L386e:
-  { uint32_t r_ = CALL_ORIG(7, 0x153e, FAR_CDECL, 2, 0xffff, 0x4b8c); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(fleet_record_io, 0xffff, 0x4b8c); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
 L387b:
   L16(-0x2e) = (uint16_t)((uint16_t)(L16(-0x2e) + 0x4));
   ax = (uint16_t)(drd16(0x553a));
@@ -4161,7 +4161,7 @@ L388c:
   ax = (uint16_t)((uint16_t)(rt_bp - 0x72));
   t87 = ax;
   ax = (uint16_t)((uint16_t)(rt_bp - 0x62));
-  { uint32_t r_ = CALL_ORIG(18, 0x59ba, FAR_CDECL, 5, L16(-0x86), buf, L16(-0x14), ax, t87); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(plan_planet_production, L16(-0x86), buf, L16(-0x14), ax, t87); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   { uint32_t r_ = far_call(21, 0x1e2a, NULL, 0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   FRAME_LEAVE();
   return;

@@ -273,6 +273,7 @@ static void test_seg3_wrappers(void) {
   BN_CASE("USER", 68, "ReleaseDC", HR_RET16, false, ReleaseDC(0, dc), 0, dc);
   BN_CASE("USER", 69, "SetCursor", HR_RET16, false, SetCursor(0), 0);
   BN_CASE("USER", 77, "OffsetRect", HR_RET16, true, OffsetRect(rect, 3, -4), R_HI, R_LO, 3, 0xFFFC);
+  BN_CASE("USER", 78, "InflateRect", HR_RET16, true, InflateRect(rect, 3, -4), R_HI, R_LO, 3, 0xFFFC);
   BN_CASE("USER", 81, "FillRect", HR_RET16, false, FillRect(dc, rect, 0), dc, R_HI, R_LO, 0);
   BN_CASE("USER", 87, "DialogBox", HR_RET16, true, DialogBox(0, 0x00000061, 0, 0), 0, 0, 0x61, 0, 0, 0);
   BN_CASE("USER", 88, "EndDialog", HR_RET16, true, EndDialog(0, 1), 0, 1);

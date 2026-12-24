@@ -61,8 +61,8 @@ static inline uint32_t dsfp(uint16_t off) { return MK_FP(MEM_SEL_DGROUP, off); }
 
 /* Stack locals of the current frame, at the original BP offsets. */
 #define L8(o) BP_LOCAL(uint8_t, (o))
-#define L16(o) BP_LOCAL(uint16_t, (o))
-#define L32(o) BP_LOCAL(uint32_t, (o))
+#define L16(o) BP_LOCAL(uint16_ua, (o))
+#define L32(o) BP_LOCAL(uint32_ua, (o))
 /* A far pointer to the stack local at BP + o (SS = DGROUP at every call), and its near offset. */
 static inline uint32_t bpfp(int16_t o) { return MK_FP(rt_ss, (uint16_t)(rt_bp + o)); }
 static inline uint16_t bpoff(int16_t o) { return (uint16_t)(rt_bp + o); }
@@ -103,8 +103,8 @@ static void free_typed_array(uint32_t p) {
  * the list of items that can still be added ("available items": one ProdItem each, the quantity field
  * being how many may be added, 0x3ff for no limit). */
 /* The window of the production dialog while it is open (DS:0xcd6, 0 otherwise) and the flag that the dialog is running (DS:0xcd8). */
-#define production_dialog_hwnd NEAR_AT(uint16_t, 0x0cd6)
-#define production_dialog_running NEAR_AT(uint16_t, 0x0cd8)
+#define production_dialog_hwnd NEAR_AT(uint16_ua, 0x0cd6)
+#define production_dialog_running NEAR_AT(uint16_ua, 0x0cd8)
 #define CURSOR_PLANET 0x4c08
 #define CURSOR_PLANET_QUEUE 0x4c3c
 /* Bits of a ProdItem (struct ProdItem in stars.h): quantity bits 0-9, item index bits 10-16, class bits
@@ -162,8 +162,8 @@ void production_close_queue(int16_t accepted)
     g_list_data_ptr_maybe = g_production_list;
     g_production_list = 0;
     const uint16_t a1[2] = {0xffff, CURSOR_PLANET};
-    (void)CALL_ORIG(7, 0x0358, FAR_CDECL, 2, a1[0], a1[1]);
-    (void)CALL_ORIG(7, 0x0358, FAR_CDECL, 2, drd16(CURSOR_PLANET), CURSOR_PLANET);
+    (void)CALL(planet_record_io, a1[0], a1[1]);
+    (void)CALL(planet_record_io, drd16(CURSOR_PLANET), CURSOR_PLANET);
     if (g_busy_flag_maybe == 0) {
       (void)CALL_ORIG(9, 0x431c, FAR_CDECL, 5, 0, 0, 0, 0, 0);
       (void)CALL_ORIG(9, 0x07e0, FAR_CDECL, 2, 0, 0x0040);
@@ -274,7 +274,7 @@ void production_open_queue(uint16_t items)
     if ((uint16_t)far_call(2, 0x50f8, a, 1) == 1) pq_append(items, 1, 0x0d, PQ_CLASS_ITEM);
   }
   /* (d) four items per mass driver level */
-  if ((int16_t)CALL_ORIG(9, 0x4f76, FAR_CDECL, 3, CURSOR_PLANET, MEM_SEL_DGROUP, 0) > 0) {
+  if (CALLS(planet_mass_driver_warp, CURSOR_PLANET, MEM_SEL_DGROUP, 0) > 0) {
     for (uint16_t n = 0; (int16_t)n < 4; n++) pq_append(items, PQ_QTY_ANY, (uint16_t)(n + 0x0e), PQ_CLASS_ITEM);
   }
   /* (e) items 7, 8 and 9: what the planet may still add */
@@ -295,7 +295,7 @@ void production_open_queue(uint16_t items)
   /* (g) item 0x1b */
   if ((drd32(0x4c20) & 0x1f000) == 0x1f000) {
     uint16_t row = (uint16_t)(g_current_player * 0xc0 + 0x5a64);
-    if ((uint16_t)CALL_ORIG(28, 0x21ee, FAR_CDECL, 2, row, 0x0e) != 8) pq_append(items, 1, 0x1b, PQ_CLASS_ITEM);
+    if (CALL16(race_attribute, row, 0x0e) != 8) pq_append(items, 1, 0x1b, PQ_CLASS_ITEM);
   }
   /* (h) item 0xc */
   {
@@ -305,9 +305,9 @@ void production_open_queue(uint16_t items)
   /* (i) items 0 to 6, some withheld by the race value */
   for (uint16_t n = 0; (int16_t)n < 7; n++) {
     uint16_t row = (uint16_t)(g_current_player * 0xc0 + 0x5a64);
-    uint16_t race = (uint16_t)CALL_ORIG(28, 0x21ee, FAR_CDECL, 2, row, 0x0e);
+    uint16_t race = CALL16(race_attribute, row, 0x0e);
     if (race == 8 && (n == 0 || n == 1 || n == 2)) continue;
-    race = (uint16_t)CALL_ORIG(28, 0x21ee, FAR_CDECL, 2, row, 0x0e);
+    race = CALL16(race_attribute, row, 0x0e);
     if (race == 3 && (n == 4 || n == 5)) continue;
     pq_append(items, PQ_QTY_ANY, n, PQ_CLASS_ITEM);
   }
@@ -384,7 +384,7 @@ uint16_t production_dialog(int16_t skip_dialog)
     const uint16_t a[1] = {bpoff(-0x11a)};
     (void)call26(0x0100, a, 1);
     production_dialog_running = 1;
-    uint32_t proc = MakeProcInstance(MK_FP(SEG_SEL(26), 0x08e2), g_app_instance);
+    uint32_t proc = MakeProcInstance((uint32_t)FN_production_dialog_proc, g_app_instance);
     L16(-4) = (uint16_t)proc;
     L16(-2) = (uint16_t)(proc >> 16);
     L16(-6) = (uint16_t)API_SP(12, DialogBox(g_app_instance, 0x0000005d, g_main_window, proc));
@@ -471,7 +471,7 @@ uint16_t production_item_name(uint32_t item_ptr)
     uint32_t r = far_call(2, 0x50ca, a, 1);
     copy_string(MEM_SEL_DGROUP, NAME_BUF, FP_SEG(r), (uint16_t)(FP_OFF(r) + 8));
   } else {
-    (void)CALL_ORIG(8, 0x8dc0, FAR_CDECL, 2, (item == 0x1b) ? 0x050c : (uint16_t)(item + 0x7e), NAME_BUF);
+    (void)CALL(load_string_near, (item == 0x1b) ? 0x050c : (uint16_t)(item + 0x7e), NAME_BUF);
   }
   FRAME_LEAVE();
   return NAME_BUF;
@@ -550,13 +550,13 @@ DECOMP(26, 0x1a40, production_init_lists, FAR_CDECL)
 void production_init_lists(uint16_t hdlg)
 {
   FRAME_ENTER_REGS(0x5e, 2);
-  uint16_t name = (uint16_t)CALL_ORIG(7, 0x1cce, FAR_CDECL, 1, drd16(CURSOR_PLANET));
+  uint16_t name = CALL16(table_string_text, drd16(CURSOR_PLANET));
   {
     /* _wsprintf(BP-0x5c, string 0x32d, far pointer to the name): the name pointer was pushed before the call of 8:0x8df4 */
     const uint16_t sp0 = rt_sp;
     pushw(MEM_SEL_DGROUP);
     pushw(name);
-    uint16_t fmt = (uint16_t)CALL_ORIG(8, 0x8df4, FAR_CDECL, 1, 0x032d);
+    uint16_t fmt = CALL16(string_by_number, 0x032d);
     (void)_wsprintf(bpfp(-0x5c), dsfp(fmt), MK_FP(rt_ss, (uint16_t)(sp0 - 4)));
     rt_sp = sp0;
   }
@@ -611,10 +611,10 @@ void zip_prod_fill_preset_list(uint16_t hdlg, uint16_t preset)
   (void)SendMessage(hlist, 0x0405, 0, 0);
   const struct ZipPreset *z = FAR_REC(struct ZipPreset, MEM_SEL_DGROUP, preset);
   if (z->in_use != 0 && z->count != 0) {
-    (void)CALL_ORIG(8, 0x8dc0, FAR_CDECL, 2, 0x04b4, bpoff(-0x1e));
+    (void)CALL(load_string_near, 0x04b4, bpoff(-0x1e));
     uint16_t at = (uint16_t)(preset + 0x10);
     for (uint16_t i = 0; (int16_t)(FAR_REC(struct ZipPreset, MEM_SEL_DGROUP, preset)->count) > (int16_t)i; i++, at = (uint16_t)(at + 2)) {
-      (void)CALL_ORIG(8, 0x8dc0, FAR_CDECL, 2, (uint16_t)((drd8(at) & 0x3f) + 0x7e), bpoff(-0x46));
+      (void)CALL(load_string_near, (uint16_t)((drd8(at) & 0x3f) + 0x7e), bpoff(-0x46));
       uint16_t item = drd16(at);
       if ((item & 0xffc0) == 0x40 || (item & 0x3f) == 3) {
         copy_string(MEM_SEL_DGROUP, NAME_BUF, rt_ss, bpoff(-0x46));
@@ -633,7 +633,7 @@ void zip_prod_fill_preset_list(uint16_t hdlg, uint16_t preset)
     pushw(hlist);
     pushw(0x0401);
     pushw(0);
-    uint16_t str = (uint16_t)CALL_ORIG(8, 0x8df4, FAR_CDECL, 1, 0x04b3);
+    uint16_t str = CALL16(string_by_number, 0x04b3);
     rt_sp = sp0;
     (void)SendMessage(hlist, 0x0401, 0, dsfp(str));
   }
@@ -670,17 +670,17 @@ void production_simulate_queue(uint32_t planet, uint32_t queue, int16_t target, 
 {
   FRAME_ENTER_REGS(0x6c, 2);
   const uint16_t pseg = FP_SEG(planet), poff = FP_OFF(planet);
-  if (BP_LOCAL(uint32_t, 0xa) == 0) {
-    BP_LOCAL(uint32_t, 0xa) = rd32(pseg, (uint16_t)(poff + 0x34));
+  if (BP_LOCAL(uint32_ua, 0xa) == 0) {
+    BP_LOCAL(uint32_ua, 0xa) = rd32(pseg, (uint16_t)(poff + 0x34));
   }
-  queue = BP_LOCAL(uint32_t, 0xa);
+  queue = BP_LOCAL(uint32_ua, 0xa);
   for (uint16_t k = 0; k < 14; k++) L32((int16_t)(-0x6c + 4 * k)) = rd32(pseg, (uint16_t)(poff + 4 * k));
   {
-    const uint16_t a[3] = {4, rd8(FP_SEG(BP_LOCAL(uint32_t, 0xa)), (uint16_t)(FP_OFF(BP_LOCAL(uint32_t, 0xa)) + 2)), 0};
+    const uint16_t a[3] = {4, rd8(FP_SEG(BP_LOCAL(uint32_ua, 0xa)), (uint16_t)(FP_OFF(BP_LOCAL(uint32_ua, 0xa)) + 2)), 0};
     L32(-0x38) = (uint32_t)far_call(12, 0x0568, a, 3);
   }
   {
-    uint16_t qseg = FP_SEG(BP_LOCAL(uint32_t, 0xa)), qoff = FP_OFF(BP_LOCAL(uint32_t, 0xa));
+    uint16_t qseg = FP_SEG(BP_LOCAL(uint32_ua, 0xa)), qoff = FP_OFF(BP_LOCAL(uint32_ua, 0xa));
     uint16_t bytes = (uint16_t)(rd8(qseg, (uint16_t)(qoff + 3)) << 2);
     uint16_t lseg = FP_SEG(L32(-0x38)), loff = FP_OFF(L32(-0x38));
     for (uint16_t k = 0; k < bytes; k++) wr8(lseg, (uint16_t)(loff + 4 + k), rd8(qseg, (uint16_t)(qoff + 4 + k)));
@@ -697,7 +697,7 @@ void production_simulate_queue(uint32_t planet, uint32_t queue, int16_t target, 
       (void)far_call(5, 0x3a72, a, 6);
     }
     for (uint16_t k = 0; k < 3; k++) L32((int16_t)(-0x34 + 4 * k)) = L32((int16_t)(-0x50 + 4 * k));
-    int32_t resources = (int16_t)(uint16_t)CALL_ORIG(9, 0x4de8, FAR_CDECL, 3, bpoff(-0x6c), rt_ss, rd16(pseg, (uint16_t)(poff + 2)));
+    int32_t resources = (int16_t)CALL16(planet_resources_per_year, bpoff(-0x6c), rt_ss, rd16(pseg, (uint16_t)(poff + 2)));
     L32(-0x28) = (uint32_t)resources;
     if ((L16(-0x52) & 0x80) == 0) {
       int32_t pct = (int8_t)drd8((uint16_t)(rd16(pseg, (uint16_t)(poff + 2)) * 0xc0 + 0x5a9c));
@@ -779,7 +779,7 @@ void production_simulate_queue(uint32_t planet, uint32_t queue, int16_t target, 
     for (uint16_t k = 0; k < 3; k++) L32((int16_t)(-0x50 + 4 * k)) = L32((int16_t)(-0x34 + 4 * k));
     {
       const uint16_t a[3] = {bpoff(-0x6c), rt_ss, 1};
-      (void)CALL_ORIG(7, 0x46fc, FAR_CDECL, 3, a[0], a[1], a[2]);
+      (void)CALL(planet_population_change, a[0], a[1], a[2]);
     }
     L16(-0xa) = (uint16_t)(L16(-0xa) + 1);
     if ((int16_t)L16(-0xa) >= 100) {
@@ -797,8 +797,8 @@ done:
 /* One of the four cost words {iron, boron, germanium, resources} of an item, dword k of the result at DS:out. */
 static inline void cost_out(uint16_t out, uint16_t k, uint32_t v) { dwr32((uint16_t)(out + 4 * k), v); }
 /* 28:0x21ee(player record, attribute n) and 28:0x2230(player record, trait n): the player's attribute and trait flags. */
-static inline uint16_t player_attr(uint16_t row, uint16_t n) { return (uint16_t)CALL_ORIG(28, 0x21ee, FAR_CDECL, 2, row, n); }
-static inline uint16_t player_trait(uint16_t row, uint16_t n) { return (uint16_t)CALL_ORIG(28, 0x2230, FAR_CDECL, 2, row, n); }
+static inline uint16_t player_attr(uint16_t row, uint16_t n) { return CALL16(race_attribute, row, n); }
+static inline uint16_t player_trait(uint16_t row, uint16_t n) { return CALL16(race_has_trait, row, n); }
 #define PLAYER_ROW(p) ((uint16_t)((uint16_t)(p) * 0xc0 + DS_PLAYERS))
 
 /* The saving a replaced part gives back (26:0x21e4): out -= min(value, out), both 16-bit unsigned. */
@@ -848,12 +848,12 @@ void production_item_cost(uint32_t planet, uint32_t item, uint16_t out, int16_t 
       FRAME_LEAVE();
       return;
     }
-    (void)CALL_ORIG(7, 0x3b60, FAR_CDECL, 4, player, rec, tseg, bpoff(-0x32));
+    (void)CALL(design_cost_words_maybe, player, rec, tseg, bpoff(-0x32));
     if (starbase_design && (rd8(pseg, (uint16_t)(poff + 5)) & 2) != 0) {
       uint32_t own = drd32((uint16_t)(player * 4 + 0x10c));
       const uint16_t cseg = FP_SEG(own);
       const uint16_t cur = (uint16_t)((rd8(pseg, (uint16_t)(poff + 0x2c)) & 0xf) * 0x8d + FP_OFF(own));
-      (void)CALL_ORIG(7, 0x3b60, FAR_CDECL, 4, player, cur, cseg, bpoff(-0x42));
+      (void)CALL(design_cost_words_maybe, player, cur, cseg, bpoff(-0x42));
       if (rd16(tseg, rec) != rd16(cseg, cur)) {
         /* a different hull: the larger of half the cost and the cost less half of the old design's */
         for (uint16_t k = 0; k < 4; k++) {
@@ -1014,7 +1014,7 @@ scale:
 static uint16_t string_with_pending(uint16_t id, uint16_t pending) {
   const uint16_t sp0 = rt_sp;
   rt_sp = (uint16_t)(sp0 - 2 * pending);
-  uint16_t s = (uint16_t)CALL_ORIG(8, 0x8df4, FAR_CDECL, 1, id);
+  uint16_t s = CALL16(string_by_number, id);
   rt_sp = sp0;
   return s;
 }
@@ -1052,7 +1052,7 @@ void production_paint_cost_panel(uint16_t hdlg, uint16_t hdc)
   uint16_t width = (uint16_t)GetTextExtent(hdc, dsfp(unit_text), 2);
   (void)SelectObject(hdc, drd16(0x2930));
   (void)SetBkColor(hdc, drd32(0x253a));
-  BP_LOCAL(uint16_t, 8) = hdc;
+  BP_LOCAL(uint16_ua, 8) = hdc;
   for (uint16_t pass = 0; (int16_t)pass < 2; pass++) {
     const uint16_t list_id = (pass == 0) ? 0x416 : 0x417;
     GetWindowRect(GetDlgItem(hdlg, list_id), bpfp(-0x1c));
@@ -1126,10 +1126,10 @@ void production_paint_cost_panel(uint16_t hdlg, uint16_t hdc)
       const uint16_t v = (uint16_t)((L16(-0x12) >> 4) & 0x7f);
       const uint16_t sp0 = rt_sp;
       pushw(v);
-      uint16_t fmt = (uint16_t)CALL_ORIG(8, 0x8df4, FAR_CDECL, 1, 0x032f);
+      uint16_t fmt = CALL16(string_by_number, 0x032f);
       L16(-6) = (uint16_t)_wsprintf(bpfp(-0x90), dsfp(fmt), MK_FP(rt_ss, (uint16_t)(sp0 - 2)));
       rt_sp = sp0;
-      (void)CALL_ORIG(9, 0x2112, FAR_CDECL, 7, CURSOR_PLANET, MEM_SEL_DGROUP, (uint16_t)g_production_list,
+      (void)CALL(production_item_finish_turns, CURSOR_PLANET, MEM_SEL_DGROUP, (uint16_t)g_production_list,
                       (uint16_t)(g_production_list >> 16), L16(-0xa), 0, 0);
       copy_string(rt_ss, (uint16_t)(bpoff(-0x90) + L16(-6)), MEM_SEL_DGROUP, NAME_BUF);
       (void)TextOut(hdc, (int16_t)(uint16_t)(L16(-0x1c) - 0x14), (int16_t)L16(-0x16), bpfp(-0x90),
@@ -1154,7 +1154,7 @@ void production_paint_cost_panel(uint16_t hdlg, uint16_t hdc)
   dwr32(0x4c78, L32(-0x1c));
   dwr32(0x4c7c, L32(-0x18));
   (void)SelectObject(hdc, drd16(0x2930));
-  uint16_t n = (uint16_t)CALL_ORIG(8, 0x8dc0, FAR_CDECL, 2, 0x00ce, NAME_BUF);
+  uint16_t n = CALL16(load_string_near, 0x00ce, NAME_BUF);
   (void)TextOut(hdc, (int16_t)(uint16_t)(L16(-0x18) + 4), (int16_t)L16(-0x1a), dsfp(NAME_BUF), (int16_t)n);
   if (release != 0) (void)ReleaseDC(hdlg, hdc);
   FRAME_LEAVE();
@@ -1309,8 +1309,8 @@ uint16_t production_dialog_proc(uint16_t hwnd, uint16_t msg, uint16_t wParam, ui
     if (msg == 0x0201) {
       dwr32(0x0bc0, 0x00b4000a);
       dwr16(0x0bc4, 0x4c86);
-      (void)CALL_ORIG(8, 0x8dc0, FAR_CDECL, 2, 0x00cf, 0x4c86);
-      (void)rt_call_far(MK_FP(SEG_SEL(24), 0x091e), FAR_CDECL, (const uint16_t[]){hwnd, L16(-0xc), L16(-0xa)}, 3);
+      (void)CALL(load_string_near, 0x00cf, 0x4c86);
+      (void)CALL(show_info_popup, hwnd, L16(-0xc), L16(-0xa));
       break;
     }
     L16(-8) = 0x00ff;
@@ -1324,15 +1324,14 @@ uint16_t production_dialog_proc(uint16_t hwnd, uint16_t msg, uint16_t wParam, ui
     }
     uint16_t n = count;
     wr16(rt_ss, (uint16_t)(bpoff(-0x20) + 2 * n), bpoff(-8));
-    uint16_t more = (uint16_t)CALL_ORIG(8, 0x8df4, FAR_CDECL, 1, 0x04af);
+    uint16_t more = CALL16(string_by_number, 0x04af);
     n++;
     wr16(rt_ss, (uint16_t)(bpoff(-0x20) + 2 * n), more);
     n++;
-    int16_t sel = (int16_t)(uint16_t)rt_call_far(MK_FP(SEG_SEL(24), 0x0e24), FAR_CDECL,
-        (const uint16_t[]){hwnd, L16(-0xc), L16(-0xa), n, 0, bpoff(-0x20), 0xffff, 1}, 8);
+    int16_t sel = (int16_t)CALL16(popup_menu_choose, hwnd, L16(-0xc), L16(-0xa), n, 0, bpoff(-0x20), 0xffff, 1);
     if ((uint16_t)(n - (uint16_t)sel - 1) == 0) {
       for (uint16_t k = 0; k < 40; k++) wr32(rt_ss, (uint16_t)(bpoff(-0xf0) + 4 * k), drd32((uint16_t)(0x2576 + 4 * k)));
-      uint32_t proc = MakeProcInstance(MK_FP(SEG_SEL(26), 0x2d26), g_app_instance);
+      uint32_t proc = MakeProcInstance((uint32_t)FN_ZIPPRODDLG, g_app_instance);
       L16(-4) = (uint16_t)proc;
       L16(-2) = (uint16_t)(proc >> 16);
       L16(-6) = (uint16_t)API_SP(12, DialogBox(g_app_instance, 0x00000059, hwnd, proc));
@@ -1528,7 +1527,7 @@ void production_dialog_command(uint16_t hdlg, uint16_t id, uint16_t ctl, uint16_
       }
       if ((int16_t)n != (int16_t)di) {
         uint16_t base = (uint16_t)(list_off() + (uint16_t)(di << 2));
-        (void)CALL_ORIG(34, 0x0c98, FAR_CDECL, 5, (uint16_t)(base + 8), list_seg(), (uint16_t)(base + 4), list_seg(),
+        (void)CALL(far_memmove, (uint16_t)(base + 8), list_seg(), (uint16_t)(base + 4), list_seg(),
                         (uint16_t)((uint16_t)(n - di) << 2));
       }
       wr32(list_seg(), (uint16_t)(list_off() + (uint16_t)(di << 2) + 4), entry);
@@ -1585,7 +1584,7 @@ void production_dialog_command(uint16_t hdlg, uint16_t id, uint16_t ctl, uint16_
         sel--;
       } else {
         uint16_t base = (uint16_t)(slot + list_off());
-        (void)CALL_ORIG(34, 0x0c98, FAR_CDECL, 5, (uint16_t)(base + 4), list_seg(), (uint16_t)(base + 8), list_seg(),
+        (void)CALL(far_memmove, (uint16_t)(base + 4), list_seg(), (uint16_t)(base + 8), list_seg(),
                         (uint16_t)((uint16_t)(cnt - (uint16_t)sel - 1) << 2));
       }
       wr8(list_seg(), (uint16_t)(list_off() + 3), (uint8_t)(list_count() - 1));
@@ -1750,7 +1749,7 @@ static void copy_doubling_ampersands(uint16_t dst, uint16_t src) {
 static void format_name_with_number(uint16_t id, uint16_t value) {
   const uint16_t sp0 = rt_sp;
   pushw(value);
-  uint16_t fmt = (uint16_t)CALL_ORIG(8, 0x8df4, FAR_CDECL, 1, id);
+  uint16_t fmt = CALL16(string_by_number, id);
   (void)_wsprintf(dsfp(NAME_BUF), dsfp(fmt), MK_FP(rt_ss, (uint16_t)(sp0 - 2)));
   rt_sp = sp0;
 }
@@ -1794,13 +1793,12 @@ uint16_t ZIPPRODDLG(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lPara
     (void)CALL_ORIG(8, 0x9958, FAR_CDECL, 3, L16(-0xa), bpoff(-0x3a), 0xffff);
     (void)SelectObject(L16(-0xa), drd16(0x2930));
     (void)SetBkColor(L16(-0xa), drd32(0x253a));
-    L16(-0x40) = (uint16_t)CALL_ORIG(8, 0x8dc0, FAR_CDECL, 2, 0x04b0, NAME_BUF);
+    L16(-0x40) = CALL16(load_string_near, 0x04b0, NAME_BUF);
     (void)TextOut(L16(-0xa), (int16_t)(L16(-0x3a) + 8), (int16_t)(L16(-0x38) - (uint16_t)((int16_t)drd16(0x267a) >> 1)),
                   dsfp(NAME_BUF), (int16_t)L16(-0x40));
     L16(-0x38) = (uint16_t)(L16(-0x34) + 8);
     if (ZIP_PRESET(drd16(ZIP_SELECTED))->in_use != 0) {
-      L16(-0x40) = (uint16_t)CALL_ORIG(8, 0x8dc0, FAR_CDECL, 2,
-                                       (uint16_t)(ZIP_PRESET(drd16(ZIP_SELECTED))->kind + 0x4b5), NAME_BUF);
+      L16(-0x40) = CALL16(load_string_near, (uint16_t)(ZIP_PRESET(drd16(ZIP_SELECTED))->kind + 0x4b5), NAME_BUF);
       (void)TextOut(L16(-0xa), (int16_t)L16(-0x3a), (int16_t)drd16(0x0d08), dsfp(NAME_BUF), (int16_t)L16(-0x40));
     }
     EndPaint(hwnd, bpfp(-0x2a));
@@ -1829,7 +1827,7 @@ uint16_t ZIPPRODDLG(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lPara
     {
       const uint16_t sp0 = rt_sp;
       rt_sp = (uint16_t)(sp0 - 2);
-      uint16_t title = (uint16_t)CALL_ORIG(8, 0x8df4, FAR_CDECL, 1, 0x022c);
+      uint16_t title = CALL16(string_by_number, 0x022c);
       rt_sp = sp0;
       SetWindowText(hwnd, dsfp(title));
     }
@@ -1894,7 +1892,7 @@ uint16_t ZIPPRODDLG(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lPara
       } else {
         format_name_with_number(0x04ae, drd16(ZIP_SELECTED));
       }
-      uint32_t proc = MakeProcInstance(MK_FP(SEG_SEL(16), 0x063e), g_app_instance);
+      uint32_t proc = MakeProcInstance((uint32_t)FN_RENAMEZIPDLG, g_app_instance);
       L16(-0x3a) = (uint16_t)proc;
       L16(-0x38) = (uint16_t)(proc >> 16);
       if (drd16(ZIP_SELECTED) != 0) {

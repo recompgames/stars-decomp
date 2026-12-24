@@ -54,7 +54,7 @@ uint32_t kind4000_400_record(int16_t index)
   uint32_t r;
   if (index >= 0x20) {
     uint16_t a[1] = {(uint16_t)(index - 0x20)};
-    r = rt_call_far(MK_FP(SEG_SEL(2), 0x0000), FAR_CDECL, a, 1);
+    r = rt_call_far((uint32_t)FN_kind400_record, FAR_CDECL, a, 1);
   } else {
     r = MK_FP(SEG_SEL(2), (uint16_t)((uint16_t)index * 0x8f + 0x14ac));
   }
@@ -113,7 +113,7 @@ uint32_t kind8000_record(int16_t index)
 static uint16_t row_off(void) { return (uint16_t)(0x5a64 + (uint16_t)(drd16(0x014c) * 0xc0)); }
 static uint16_t trait(uint16_t n)
 {
-  return (uint16_t)CALL_ORIG(28, 0x2230, FAR_CDECL, 2, row_off(), n);
+  return CALL16(race_has_trait, row_off(), n);
 }
 
 /* check_item_usable: 2:0x50f8 (Ghidra FUN_1008_50f8, alias fn_02_50f8).
@@ -131,8 +131,8 @@ static uint16_t trait(uint16_t n)
  * BP-2 holds the word [p+2] (only the low byte is used again and again), BP-6 the index. When
  * DS:0x14c is 0xffff (no current player) most kinds skip every rule and ask 2:0x587a at once.
  * Ghidra stores 0x10d8 as the segment of the table pointer; the instruction is MOV [SI+6],CS. */
-#define W2 BP_LOCAL(uint16_t, -2)
-#define W6 BP_LOCAL(uint16_t, -6)
+#define W2 BP_LOCAL(uint16_ua, -2)
+#define W6 BP_LOCAL(uint16_ua, -6)
 #define B2 ((uint8_t)W2)
 #define NOPLAYER (drd16(0x014c) == 0xffff)
 #define SET_PTR(off)                    \
@@ -150,7 +150,7 @@ uint16_t check_item_usable(uint16_t p)
 {
   FRAME_ENTER_REGS(6, 2);
   uint16_t di, kind;
-  di = (uint16_t)CALL_ORIG(28, 0x21ee, FAR_CDECL, 2, row_off(), 0x0e);
+  di = CALL16(race_attribute, row_off(), 0x0e);
   kind = drd16(p);
   W2 = drd16((uint16_t)(p + 2));
   if (kind == 0x80) goto L53d4;
@@ -317,7 +317,7 @@ L55a4: /* kind 0x800: 0x36-byte records from cs:0x3fe2, 17 */
   if (W6 >= 0x11) goto L51a5;
   SET_PTR((uint16_t)(W6 * 0x36 + 0x3fe2));
   if (NOPLAYER) goto L582e;
-  if ((uint16_t)rt_call_far(MK_FP(SEG_SEL(27), 0x4af6), FAR_CDECL, &p, 1) != 0) goto L51cb;
+  if ((uint16_t)rt_call_far((uint32_t)FN_special_item_missing_maybe, FAR_CDECL, &p, 1) != 0) goto L51cb;
   /* the original jumps through a word table at cs:0x55ec indexed by the index byte */
   switch (B2) {
     case 0:
@@ -343,7 +343,7 @@ L5626: /* kind 0x1000: 0x36-byte records from cs:0x3d90, 11 */
   if (W6 >= 0x0b) goto L51a5;
   SET_PTR((uint16_t)(W6 * 0x36 + 0x3d90));
   if (NOPLAYER) goto L582e;
-  if ((uint16_t)rt_call_far(MK_FP(SEG_SEL(27), 0x4af6), FAR_CDECL, &p, 1) != 0) goto L51cb;
+  if ((uint16_t)rt_call_far((uint32_t)FN_special_item_missing_maybe, FAR_CDECL, &p, 1) != 0) goto L51cb;
   W6 = B2;
   if (W6 == 0 && di == 8) goto L51cb;
   if (W6 != 1) goto L582e;
@@ -396,7 +396,7 @@ L57a8: /* kind 0x8000: 0x36-byte records from cs:0x369a, 15 (the table of 2:0x50
   goto L5244;
 
 L5244: /* 27:0x4af6(p) == 0 allows the item */
-  Z((uint16_t)rt_call_far(MK_FP(SEG_SEL(27), 0x4af6), FAR_CDECL, &p, 1) == 0);
+  Z((uint16_t)rt_call_far((uint32_t)FN_special_item_missing_maybe, FAR_CDECL, &p, 1) == 0);
 
 L51cb:
   FRAME_LEAVE();
@@ -409,7 +409,7 @@ L51a5:
 L582e: /* ask the tech levels: 2:0x587a(far pointer p->table + 2) */
   {
     uint16_t a[2] = {(uint16_t)(drd16((uint16_t)(p + 4)) + 2), drd16((uint16_t)(p + 6))};
-    uint16_t r = (uint16_t)rt_call_far(MK_FP(SEG_SEL(2), 0x587a), FAR_CDECL, a, 2);
+    uint16_t r = (uint16_t)rt_call_far((uint32_t)FN_check_tech_requirements, FAR_CDECL, a, 2);
     FRAME_LEAVE();
     return r;
   }
@@ -429,7 +429,7 @@ uint16_t set_item_and_check(uint16_t p, uint16_t kind, uint8_t index)
   dwr16((uint16_t)(p + 2), (uint16_t)((drd8((uint16_t)(p + 3)) << 8) | index));
   wr8(MEM_SEL_DGROUP, (uint16_t)(p + 3), 0);
   uint16_t a[1] = {p};
-  uint16_t r = (uint16_t)rt_call_far(MK_FP(SEG_SEL(2), 0x50f8), FAR_CDECL, a, 1);
+  uint16_t r = (uint16_t)rt_call_far((uint32_t)FN_check_item_usable, FAR_CDECL, a, 1);
   FRAME_LEAVE();
   return r;
 }
@@ -449,7 +449,7 @@ uint16_t find_highest_usable_kind8000(uint16_t p)
   dwr16(p, 0x8000);
   for (;;) {
     uint16_t a[1] = {p};
-    r = (uint16_t)((uint16_t)rt_call_far(MK_FP(SEG_SEL(2), 0x50f8), FAR_CDECL, a, 1) - 1);
+    r = (uint16_t)((uint16_t)rt_call_far((uint32_t)FN_check_item_usable, FAR_CDECL, a, 1) - 1);
     if (r == 0) break;
     if (drd8((uint16_t)(p + 2)) == 0) break;
     /* MOV AL,[SI+2]; DEC AL; MOV AH,[SI+3]; MOV [SI+2],AX */

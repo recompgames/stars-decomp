@@ -135,7 +135,7 @@ void ai2_create_designs(void)
   uint16_t bx, si;
   /* the design call: 18:0x0000(slot | hull word << 16, 19:off of the part list) */
 #define MSG(lo, hi, tabbyte) \
-  (uint16_t)CALL_ORIG(18, 0x0000, FAR_CDECL, 4, (lo), (hi), (uint16_t)((tabbyte) + 0x2d7), SEG_SEL(19))
+  CALL16(create_design_in_slot, (lo), (hi), (uint16_t)((tabbyte) + 0x2d7), SEG_SEL(19))
   if ((drd8(0x442a) & 2) != 0) {
     bx = (uint16_t)((uint16_t)drd16(0x14c) * 0xc0);
     if (pl_attr(bx, 0x5a80) >= 5) (void)MSG(4, 1, cs_byte(0x39b));
@@ -150,7 +150,7 @@ void ai2_create_designs(void)
         pl_attr(bx, 0x5a80) >= 5) {
       si = 0;
       do {
-        uint16_t n = (uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 1);
+        uint16_t n = CALL16(random_below, 1);
         if (MSG(0x000e, 6, cs_byte((uint16_t)(n + 0x391))) != 0) break;
         si++;
       } while ((int16_t)si < 4);
@@ -160,7 +160,7 @@ void ai2_create_designs(void)
     if ((drd8(0x4283) & 2) == 0) {
       memcpy(LIN(MK_FP(rt_ss, (uint16_t)(rt_bp - 0x8e))), LINN(0x4207), 0x8d);
       BP_LOCAL(uint8_t, -0x12) = (uint8_t)(BP_LOCAL(uint8_t, -0x12) | 2);
-      (void)CALL_ORIG(18, 0x0630, FAR_CDECL, 2, (uint16_t)(rt_bp - 0x8e), 1);
+      (void)CALL(commit_design_to_slot_maybe, (uint16_t)(rt_bp - 0x8e), 1);
     }
     (void)MSG(1, 1, cs_byte(0x38d));
   }
@@ -168,7 +168,7 @@ void ai2_create_designs(void)
     if ((drd8(0x41f6) & 2) == 0) {
       memcpy(LIN(MK_FP(rt_ss, (uint16_t)(rt_bp - 0x8e))), LINN(0x417a), 0x8d);
       BP_LOCAL(uint8_t, -0x12) = (uint8_t)(BP_LOCAL(uint8_t, -0x12) | 2);
-      (void)CALL_ORIG(18, 0x0630, FAR_CDECL, 2, (uint16_t)(rt_bp - 0x8e), 0);
+      (void)CALL(commit_design_to_slot_maybe, (uint16_t)(rt_bp - 0x8e), 0);
     }
     (void)MSG(0, 4, cs_byte(0x38e));
   }
@@ -195,7 +195,7 @@ void ai2_create_designs(void)
         pl_attr(bx, 0x5a80) >= 7) {
       si = 0;
       do {
-        uint16_t n = (uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 4);
+        uint16_t n = CALL16(random_below, 4);
         if (MSG(9, 9, cs_byte((uint16_t)(n + 0x397))) != 0) {
           FRAME_LEAVE();
           return;
@@ -210,8 +210,8 @@ void ai2_create_designs(void)
 
 /* Stack locals of the current frame, at the original BP offsets. */
 #define L8(o) BP_LOCAL(uint8_t, (o))
-#define L16(o) BP_LOCAL(uint16_t, (o))
-#define L32(o) BP_LOCAL(uint32_t, (o))
+#define L16(o) BP_LOCAL(uint16_ua, (o))
+#define L32(o) BP_LOCAL(uint32_ua, (o))
 /* ai7_turn: 19:0x0000 (Ghidra FUN_1090_0000, alias fn_19_0000), 709 bytes. ENTER 0x40,0; PUSH DI; PUSH SI.
  * FAR CDECL (param_1 at [BP+6], passed on to 18:0x59ba). No result.
  * Walks the fleet pointer table (far pointer DS:0xba, count DS:0x553a) and, for each fleet of the
@@ -233,7 +233,7 @@ void ai7_turn(uint16_t param_1)
   FRAME_ENTER_REGS(0x40, 2);
   uint16_t di, si = 0, bx, es;
   uint16_t flag = (drd16(0x0082) < 0x14) ? 0 : 0x0f;
-  L16(-8) = (uint16_t)CALL_ORIG(18, 0x28fc, FAR_CDECL, 5, 0, 0, 0, (uint16_t)(rt_bp - 0xa), flag);
+  L16(-8) = CALL16(choose_research, 0, 0, 0, (uint16_t)(rt_bp - 0xa), flag);
   dwr16(0x255c, 0);
   L16(-6) = 0;
   if ((int16_t)drd16(0x553a) <= 0) goto L2a3;
@@ -248,7 +248,7 @@ L03b:
   if (rd16(es, (uint16_t)(bx + 2)) != drd16(0x014c)) goto L293;
   if ((int16_t)rd16(es, (uint16_t)(bx + 0x62)) > 1) goto L293;
   wr8(es, (uint16_t)(bx + 5), (uint8_t)(rd8(es, (uint16_t)(bx + 5)) & 0x7f));
-  (void)CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 2, rd16(es, bx));
+  (void)CALL(select_object, 2, rd16(es, bx));
   if (fleet_has_scout_frigate_destroyer(MK_FP(L16(-2), L16(-4))) == 0) goto L172;
   es = L16(-2);
   bx = L16(-4);
@@ -256,19 +256,19 @@ L03b:
   if (rd16(es, (uint16_t)(bx + 6)) == 0xffff) goto L1d3;
   if (drd16(0x4c0a) != drd16(0x014c)) goto L1d3;
 L0ab:
-  si = (uint16_t)CALL_ORIG(18, 0x0dee, FAR_CDECL, 3, L16(-4), L16(-2), (uint16_t)(rt_bp - 0xe));
+  si = CALL16(nearest_unexplored_planet, L16(-4), L16(-2), (uint16_t)(rt_bp - 0xe));
   if (si == 0xffff) goto L156;
   es = L16(-2);
   bx = L16(-4);
-  (void)CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 2, rd16(es, bx));
+  (void)CALL(select_object, 2, rd16(es, bx));
   es = L16(-2);
   bx = L16(-4);
   if (rd16(es, (uint16_t)(bx + 6)) == 0xffff) goto L111;
   if (drd16(0x4c0a) != drd16(0x014c)) goto L111;
-  (void)CALL_ORIG(18, 0x0750, FAR_CDECL, 6, 1, rd16(es, (uint16_t)(bx + 6)), 2, rd16(es, bx), 4, 0x32);
+  (void)CALL(move_cargo, 1, rd16(es, (uint16_t)(bx + 6)), 2, rd16(es, bx), 4, 0x32);
   es = L16(-2);
   bx = L16(-4);
-  (void)CALL_ORIG(7, 0x153e, FAR_CDECL, 2, rd16(es, bx), 0x4b8c);
+  (void)CALL(fleet_record_io, rd16(es, bx), 0x4b8c);
 L111:
   L16(-0x3c) = si;
   L16(-0x3a) = (uint16_t)((L16(-0x3a) & 0xf1ff) | 0x0100);
@@ -277,11 +277,11 @@ L111:
   L8(-0x3a) = (uint8_t)(L8(-0x3a) & 0xf0);
   L8(-0x39) = (uint8_t)(L8(-0x39) | 0x10);
   L16(-0x3a) = (uint16_t)((L16(-0x3a) & 0xff4f) | 0x0040);
-  (void)CALL_ORIG(18, 0x2664, FAR_CDECL, 4, L16(-4), L16(-2), (uint16_t)(rt_bp - 0x40), 0);
+  (void)CALL(set_fleet_destination, L16(-4), L16(-2), (uint16_t)(rt_bp - 0x40), 0);
   goto L281;
 L156:
   if (L32(-0xe) == 0) goto L293;
-  (void)CALL_ORIG(18, 0x08fe, FAR_CDECL, 4, L16(-4), L16(-2), L16(-0xe), L16(-0xc));
+  (void)CALL(send_fleet_to_map_object, L16(-4), L16(-2), L16(-0xe), L16(-0xc));
   goto L293;
 L172:
   if (fleet_has_colony_hull(MK_FP(L16(-2), L16(-4))) == 0) goto L293;
@@ -296,30 +296,30 @@ L1a2:
   if (drd16(0x4c0a) != drd16(0x014c)) goto L1c1;
   if ((drd8(0x4c0d) & 2) != 0) goto L1d3;
 L1c1:
-  if ((uint16_t)CALL_ORIG(18, 0x4510, FAR_CDECL, 3, bx, es, 0) != 0) goto L293;
+  if (CALL16(send_fleet_to_refuel, bx, es, 0) != 0) goto L293;
 L1d3:
   bx = drd16(0x4bf0);
   es = drd16(0x4bf2);
   wr16(es, (uint16_t)(bx + 0xa), (uint16_t)((rd16(es, (uint16_t)(bx + 0xa)) & 0xfff5) | 5));
-  (void)CALL_ORIG(7, 0x153e, FAR_CDECL, 2, 0xffff, 0x4b8c);
+  (void)CALL(fleet_record_io, 0xffff, 0x4b8c);
   goto L293;
 L1f4:
-  si = (uint16_t)CALL_ORIG(18, 0x098a, FAR_CDECL, 3, bx, L16(-2), 0);
+  si = CALL16(nearest_planet_to_colonize, bx, L16(-2), 0);
   if (si == 0xffff) goto L293;
   es = L16(-2);
   bx = L16(-4);
-  (void)CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 2, rd16(es, bx));
+  (void)CALL(select_object, 2, rd16(es, bx));
   es = L16(-2);
   bx = L16(-4);
   if (rd16(es, (uint16_t)(bx + 6)) == 0xffff) goto L274;
   if (drd16(0x4c0a) != drd16(0x014c)) goto L274;
-  (void)CALL_ORIG(18, 0x0750, FAR_CDECL, 6, 1, rd16(es, (uint16_t)(bx + 6)), 2, rd16(es, bx), 4, 0x64);
-  (void)CALL_ORIG(18, 0x0750, FAR_CDECL, 6, 1, rd16(es, (uint16_t)(bx + 6)), 2, rd16(es, bx), 3, 0x19);
+  (void)CALL(move_cargo, 1, rd16(es, (uint16_t)(bx + 6)), 2, rd16(es, bx), 4, 0x64);
+  (void)CALL(move_cargo, 1, rd16(es, (uint16_t)(bx + 6)), 2, rd16(es, bx), 3, 0x19);
   es = L16(-2);
   bx = L16(-4);
-  (void)CALL_ORIG(7, 0x153e, FAR_CDECL, 2, rd16(es, bx), 0x4b8c);
+  (void)CALL(fleet_record_io, rd16(es, bx), 0x4b8c);
 L274:
-  (void)CALL_ORIG(18, 0x0864, FAR_CDECL, 3, L16(-4), L16(-2), si);
+  (void)CALL(send_colonizer, L16(-4), L16(-2), si);
 L281:
   bx = (uint16_t)((uint16_t)(si << 4) + drd16(0x1600));
   es = drd16(0x1602);
@@ -329,9 +329,8 @@ L293:
   L16(-6) = (uint16_t)(L16(-6) + 1);
   if ((int16_t)L16(-6) < (int16_t)drd16(0x553a)) goto L03b;
 L2a3:
-  (void)CALL_ORIG(18, 0x59ba, FAR_CDECL, 5, L16(-8), param_1, L16(-0xa), (uint16_t)(rt_bp - 0x2e),
-                  (uint16_t)(rt_bp - 0x1e));
-  (void)rt_call_far(MK_FP(SEG_SEL(21), 0x1e2a), FAR_CDECL, NULL, 0);
+  (void)CALL(plan_planet_production, L16(-8), param_1, L16(-0xa), (uint16_t)(rt_bp - 0x2e), (uint16_t)(rt_bp - 0x1e));
+  (void)CALL(fn_21_1e2a);
   FRAME_LEAVE();
 }
 
@@ -383,7 +382,7 @@ void ai3_turn(uint16_t param_1)
   uint16_t flag = (drd16(0x0082) < 0x14) ? 0 : 0x0f;
   L32(-0x1a) = 0;
   L16(-0x16) = 0;
-  L16(-0x2a) = (uint16_t)CALL_ORIG(18, 0x28fc, FAR_CDECL, 5, 0, 0, 0, (uint16_t)(rt_bp - 0x14), flag);
+  L16(-0x2a) = CALL16(choose_research, 0, 0, 0, (uint16_t)(rt_bp - 0x14), flag);
   ai3_turn_nop(L16(-0x2a));
   ax = (uint16_t)((uint16_t)((uint16_t)drd16(0x4d96) * 0x38) + drd16(0x00b6));
   L16(-6) = drd16(0x00b8);
@@ -397,7 +396,7 @@ L15f2:
   es = L16(-0x10);
   if (RW(es, si, 2) != 0xffff) goto L1616;
   if (RB(es, si, 4) < 3) goto L1616;
-  if ((int16_t)CALL_ORIG(9, 0x462a, FAR_CDECL, 3, si, es, drd16(0x014c)) > 0) di++;
+  if (CALLS(planet_value_for_player, si, es, drd16(0x014c)) > 0) di++;
 L1616:
   si = (uint16_t)(si + 0x38);
   if (si < L16(-8)) goto L15f2;
@@ -439,7 +438,7 @@ L16be:
   ax = RW(es, di, 4);
   si = (uint16_t)(RW(es, di, 0) << 4);
   wr8(INFO_SEG, INFO(si, 0xa), (uint8_t)(((ax >> 9) & 1) + 1));
-  if ((int16_t)CALL_ORIG(9, 0x462a, FAR_CDECL, 3, di, L16(-0x10), drd16(0x014c)) <= 0) goto L1867;
+  if (CALLS(planet_value_for_player, di, L16(-0x10), drd16(0x014c)) <= 0) goto L1867;
   es = L16(-0x10);
   si = (uint16_t)(RW(es, di, 0) << 4);
   wr8(INFO_SEG, INFO(si, 3), 1);
@@ -455,8 +454,8 @@ L1740:
   es = L16(-0x10);
   if ((RB(es, di, 5) & 2) == 0) goto L1867;
   if ((int32_t)RD(es, di, 0x28) < 0x3e8) goto L1867;
-  (void)CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 1, RW(es, di, 0));
-  (void)rt_call_far(MK_FP(SEG_SEL(26), 0x0100), FAR_CDECL, (const uint16_t[]){param_1}, 1);
+  (void)CALL(select_object, 1, RW(es, di, 0));
+  (void)CALL(production_open_queue, param_1);
   L16(-0xc) = 0;
   L16(-0xa) = 0;
   dx = drd16(0x0cd4);
@@ -479,12 +478,12 @@ L1740:
   di = L16(-0x12);
 L17c9:
   if (!((int16_t)L8(-0x70) <= (int16_t)cx)) {
-    (void)rt_call_far(MK_FP(SEG_SEL(26), 0x0810), FAR_CDECL, (const uint16_t[]){0}, 1);
+    (void)CALL(production_close_queue, 0);
     goto L1867;
   }
   if (drd16(0x0082) != 0) goto L181a;
-  (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, 0, 1, 2, 1);
-  (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, 0, 1, 2, 1);
+  (void)CALL(queue_production, 0, 1, 2, 1);
+  (void)CALL(queue_production, 0, 1, 2, 1);
   goto L185c;
 L181a:
   if (L16(-0x16) != 0) goto L185c;
@@ -495,10 +494,10 @@ L181a:
     if ((uint16_t)t >= L16(-0xe)) goto L185c;
   }
   L16(-0x16) = 1;
-  (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, 1, 1, 2, 1);
+  (void)CALL(queue_production, 1, 1, 2, 1);
   L16(-0xc) = 1;
 L185c:
-  (void)rt_call_far(MK_FP(SEG_SEL(26), 0x0810), FAR_CDECL, (const uint16_t[]){L16(-0xc)}, 1);
+  (void)CALL(production_close_queue, L16(-0xc));
 L1867:
   di = (uint16_t)(di + 0x38);
   if (di < L16(-8)) goto L1642;
@@ -525,7 +524,7 @@ L188c:
   L16(-0x22) = es;
   goto L1b6a;
 L18c4:
-  if ((uint16_t)CALL_ORIG(18, 0x2e4e, FAR_CDECL, 2, si, es) == 0) goto L18e4;
+  if (CALL16(fleet_has_scout_or_warship, si, es) == 0) goto L18e4;
   es = L16(-0xc);
   WD(es, si, 0x68, L32(-0x28));
   L16(-0x28) = si;
@@ -541,7 +540,7 @@ L18fd:
   if ((int16_t)RW(es, si, 0x62) < 1) goto L1956;
   if (RW(es, si, 6) == 0xffff) goto L1934;
   L16(-0xe) = si;
-  r = CALL_ORIG(7, 0x01e4, FAR_CDECL, 1, RW(es, si, 6));
+  r = CALL(planet_by_id, RW(es, si, 6));
   es = (uint16_t)(r >> 16);
   bx = (uint16_t)r;
   if (RW(es, bx, 2) != 0xffff) goto L1b30;
@@ -556,7 +555,7 @@ L1945:
   wr8(INFO_SEG, INFO(si, 1), (uint8_t)(rd8(INFO_SEG, INFO(si, 1)) | 0x80));
   goto L1b6a;
 L1956:
-  if ((uint16_t)CALL_ORIG(18, 0x2e90, FAR_CDECL, 2, si, es) == 0) goto L199a;
+  if (CALL16(fleet_has_freighter, si, es) == 0) goto L199a;
   L16(-2) = 0xffff;
   es = L16(-0xc);
   if ((int16_t)RW(es, si, 0x62) <= 1) goto L1994;
@@ -594,7 +593,7 @@ L19d7:
   if (rd8(INFO_SEG, INFO(di, 3)) == 0) goto L1b06;
 L19f2:
   if (L16(-2) == 0xffff) goto L1b6a;
-  r = CALL_ORIG(7, 0x01e4, FAR_CDECL, 1, L16(-2));
+  r = CALL(planet_by_id, L16(-2));
   L16(-0x12) = (uint16_t)r;
   L16(-0x10) = (uint16_t)(r >> 16);
   if (r == 0) goto L1a26;
@@ -612,7 +611,7 @@ L1a26:
   bx = L16(-0x12);
   es = L16(-0x10);
   ax = (uint16_t)((uint16_t)(RW(es, bx, 2) * 0xc0) + 0x5a64);
-  ax = (uint16_t)CALL_ORIG(28, 0x21ee, FAR_CDECL, 2, ax, 0xe);
+  ax = CALL16(race_attribute, ax, 0xe);
   if (ax == 8) goto L1b30;
   memset(LIN(MK_FP(rt_ss, (uint16_t)(rt_bp - 0x5c))), 0, 18);
   bx = (uint16_t)(L16(-2) << 2);
@@ -623,19 +622,19 @@ L1a26:
   L8(-0x55) = (uint8_t)(L8(-0x55) | 0x10);
   L16(-0x4e) = (uint16_t)((L16(-0x4e) & 0x0fff) | 0x2000);
   es = L16(-0xc);
-  (void)CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 2, RW(es, si, 0));
+  (void)CALL(select_object, 2, RW(es, si, 0));
   ax = L16(-2);
   bx = drd16(0x4bf0);
   es = drd16(0x4bf2);
   di = (RW(es, bx, 8) == ax) ? (uint16_t)(bx + 4) : (uint16_t)(bx + 0x16);
   for (uint16_t k = 0; k < 18; k++) wr8(es, (uint16_t)(di + k), L8(-0x5c + (int16_t)k));
-  (void)CALL_ORIG(7, 0x153e, FAR_CDECL, 2, 0xffff, 0x4b8c);
+  (void)CALL(fleet_record_io, 0xffff, 0x4b8c);
   si = (uint16_t)(L16(-2) << 4);
   wr8(INFO_SEG, INFO(si, 3), (uint8_t)(rd8(INFO_SEG, INFO(si, 3)) | 0x80));
   goto L1b6a;
 L1b06:
   L16(-0xe) = si;
-  r = CALL_ORIG(7, 0x01e4, FAR_CDECL, 1, L16(-2));
+  r = CALL(planet_by_id, L16(-2));
   si = (uint16_t)r;
   L16(-0x10) = (uint16_t)(r >> 16);
   if (r == 0) goto L1b6a;
@@ -646,13 +645,13 @@ L1b06:
 L1b30:
   bx = L16(-0xe);
   es = L16(-0xc);
-  (void)CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 2, RW(es, bx, 0));
+  (void)CALL(select_object, 2, RW(es, bx, 0));
   dwr16(0x4bee, 1);
   bx = drd16(0x4bf0);
   es = drd16(0x4bf2);
   WB(es, bx, 3, 1);
-  (void)CALL_ORIG(7, 0x153e, FAR_CDECL, 2, 0xffff, 0x4b8c);
-  (void)CALL_ORIG(18, 0x3bb4, FAR_CDECL, 3, L16(-0xe), L16(-0xc), 0);
+  (void)CALL(fleet_record_io, 0xffff, 0x4b8c);
+  (void)CALL(clear_fleet_task, L16(-0xe), L16(-0xc), 0);
 L1b6a:
   L16(-4) = (uint16_t)(L16(-4) + 4);
   ax = drd16(0x553a);
@@ -679,26 +678,26 @@ L1b8e:
   if (RW(es, di, 0x1c) != 0) goto L203c;
   if ((int16_t)RW(es, di, 0x62) > 1) goto L20fb;
   if (RW(es, di, 0xe) != 0) goto L1efc;
-  ax = (uint16_t)CALL_ORIG(18, 0x2e90, FAR_CDECL, 2, di, es);
+  ax = CALL16(fleet_has_freighter, di, es);
   if (ax != 0) goto L1dd2;
   es = L16(-0xc);
   if (RW(es, di, 0x26) != ax) goto L1c4e;
   if (RW(es, di, 0x28) != ax) goto L1c4e;
   if (RW(es, di, 0xc) == ax) goto L20fb;
-  (void)CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 2, RW(es, di, 0));
+  (void)CALL(select_object, 2, RW(es, di, 0));
   es = L16(-0xc);
   if (RW(es, di, 0xc) == 0) goto L1c28;
   if (drd8(0x41b6) != 1) goto L1c28;
   if ((int32_t)RD(es, di, 0x5c) < 2) goto L1f5e;
 L1c28:
-  (void)CALL_ORIG(18, 0x3c64, FAR_CDECL, 8, di, L16(-0xc), L16(-0x28), L16(-0x26), L16(-0x24), L16(-0x22),
+  (void)CALL(order_scout, di, L16(-0xc), L16(-0x28), L16(-0x26), L16(-0x24), L16(-0x22),
                   (uint16_t)((drd8(0x80) & 0x10) >> 4), (uint16_t)(rt_bp - 0x1e));
   goto L20fb;
 L1c4e:
-  (void)CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 2, RW(es, di, 0));
+  (void)CALL(select_object, 2, RW(es, di, 0));
   es = L16(-0xc);
   if (RW(es, di, 6) == 0xffff) goto L1d1c;
-  r = CALL_ORIG(7, 0x01e4, FAR_CDECL, 1, RW(es, di, 6));
+  r = CALL(planet_by_id, RW(es, di, 6));
   si = (uint16_t)r;
   L16(-0x10) = (uint16_t)(r >> 16);
   ax = drd16(0x014c);
@@ -710,7 +709,7 @@ L1c4e:
   if ((int16_t)RW(es, di, 0x28) < 2) goto L20fb;
 L1c9d:
   es = L16(-0xc);
-  (void)CALL_ORIG(7, 0x153e, FAR_CDECL, 2, RW(es, di, 0), 0x4b8c);
+  (void)CALL(fleet_record_io, RW(es, di, 0), 0x4b8c);
   L16(-0xe) = di;
   L16(-0x12) = si;
   goto L1d27;
@@ -733,7 +732,7 @@ L1cd7:
   ax = RW(es, di, 0xa);
   es = L16(-2);
   if (RW(es, si, 0xa) != ax) goto L1d05;
-  if ((uint16_t)CALL_ORIG(18, 0x2db2, FAR_CDECL, 2, si, es) != 0) goto L1d27;
+  if (CALL16(fleet_has_warship, si, es) != 0) goto L1d27;
 L1d05:
   es = L16(-2);
   ax = RW(es, si, 0x68);
@@ -750,14 +749,14 @@ L1d27:
     ax = 0;
     dx = 0;
   } else {
-    r = CALL_ORIG(18, 0x39f6, FAR_CDECL, 4, L16(-0x12), L16(-0x10), 0x2252, SEG_SEL(17));
+    r = CALL(best_planet_by, L16(-0x12), L16(-0x10), 0x2252, SEG_SEL(17));
     ax = (uint16_t)r;
     dx = (uint16_t)(r >> 16);
   }
   si = ax;
   L16(-2) = dx;
   if ((uint16_t)(dx | ax) == 0) {
-    r = CALL_ORIG(18, 0x39f6, FAR_CDECL, 4, L16(-0x12), L16(-0x10), 0x216c, SEG_SEL(17));
+    r = CALL(best_planet_by, L16(-0x12), L16(-0x10), 0x216c, SEG_SEL(17));
     si = (uint16_t)r;
     L16(-2) = (uint16_t)(r >> 16);
   }
@@ -778,7 +777,7 @@ L1d27:
   L8(-0x68) = (uint8_t)(L8(-0x68) & 0xf0);
   L8(-0x67) = (uint8_t)(L8(-0x67) | 0x10);
   L16(-0x68) = (uint16_t)((L16(-0x68) & 0xff4f) | 0x0040);
-  (void)CALL_ORIG(18, 0x2664, FAR_CDECL, 4, L16(-0xe), L16(-0xc), (uint16_t)(rt_bp - 0x6e), 0);
+  (void)CALL(set_fleet_destination, L16(-0xe), L16(-0xc), (uint16_t)(rt_bp - 0x6e), 0);
   goto L20fb;
 L1dd2:
   L16(-0xe) = di;
@@ -854,7 +853,7 @@ L1ea1:
   es = drd16(0x1606);
   if ((int16_t)RW(es, bx, 2) <= (int16_t)ax) goto L1ec5;
   di = (uint16_t)((int16_t)ax * 0x14);
-  r = CALL_ORIG(7, 0x01e4, FAR_CDECL, 1, RW(es, (uint16_t)(bx + di), 4));
+  r = CALL(planet_by_id, RW(es, (uint16_t)(bx + di), 4));
   si = (uint16_t)r;
   L16(-0x10) = (uint16_t)(r >> 16);
 L1ec5:
@@ -868,10 +867,10 @@ L1ec5:
     cx = si;
     L16(-2) = ax;
   }
-  (void)CALL_ORIG(18, 0x19c4, FAR_CDECL, 4, L16(-0xe), L16(-0xc), cx, L16(-2));
+  (void)CALL(order_freighter, L16(-0xe), L16(-0xc), cx, L16(-2));
   goto L20fb;
 L1efc:
-  (void)CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 2, RW(es, di, 0));
+  (void)CALL(select_object, 2, RW(es, di, 0));
   es = L16(-0xc);
   if (RW(es, di, 6) == 0xffff) goto L1f24;
   ax = drd16(0x014c);
@@ -885,48 +884,48 @@ L1f24:
   if ((drd8(0x4c0d) & 2) != 0) goto L20fb;
 L1f45:
   if (drd8(0x4243) < 2) goto L1f5e;
-  ax = (uint16_t)CALL_ORIG(18, 0x4510, FAR_CDECL, 3, di, es, 0);
+  ax = CALL16(send_fleet_to_refuel, di, es, 0);
   if (ax != 0) goto L20fb;
 L1f5e:
   es = L16(-0xc);
-  (void)CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 2, RW(es, di, 0));
+  (void)CALL(select_object, 2, RW(es, di, 0));
   bx = drd16(0x4bf0);
   es = drd16(0x4bf2);
   WW(es, bx, 0xa, (RW(es, bx, 0xa) & 0xfff5) | 5);
-  (void)CALL_ORIG(7, 0x153e, FAR_CDECL, 2, 0xffff, 0x4b8c);
+  (void)CALL(fleet_record_io, 0xffff, 0x4b8c);
   goto L20fb;
 L1f8e:
   L32(-0x1e) = 0;
   ax = 0;
   if (drd8(0x4243) > 1) ax = (uint16_t)(rt_bp - 0x1e);
-  si = (uint16_t)CALL_ORIG(18, 0x098a, FAR_CDECL, 3, di, L16(-0xc), ax);
+  si = CALL16(nearest_planet_to_colonize, di, L16(-0xc), ax);
   es = L16(-0xc);
   if (RW(es, di, 6) == 0xffff) goto L1ffb;
   ax = drd16(0x014c);
   if (drd16(0x4c0a) != ax) goto L1ffb;
-  (void)CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 2, RW(es, di, 0));
+  (void)CALL(select_object, 2, RW(es, di, 0));
   es = L16(-0xc);
-  (void)CALL_ORIG(18, 0x0750, FAR_CDECL, 6, 1, RW(es, di, 6), 2, RW(es, di, 0), 3, 0x19);
+  (void)CALL(move_cargo, 1, RW(es, di, 6), 2, RW(es, di, 0), 3, 0x19);
   es = L16(-0xc);
-  (void)CALL_ORIG(7, 0x153e, FAR_CDECL, 2, RW(es, di, 0), 0x4b8c);
+  (void)CALL(fleet_record_io, RW(es, di, 0), 0x4b8c);
 L1ffb:
   if (si == 0xffff) goto L2022;
-  (void)CALL_ORIG(18, 0x0864, FAR_CDECL, 3, di, L16(-0xc), si);
+  (void)CALL(send_colonizer, di, L16(-0xc), si);
   bx = (uint16_t)((uint16_t)(si << 4) + drd16(0x1600));
   es = drd16(0x1602);
   WB(es, bx, 0xf, 4);
   goto L20fb;
 L2022:
   if (L32(-0x1e) == 0) goto L20fb;
-  (void)CALL_ORIG(18, 0x08fe, FAR_CDECL, 4, di, L16(-0xc), L16(-0x1e), L16(-0x1c));
+  (void)CALL(send_fleet_to_map_object, di, L16(-0xc), L16(-0x1e), L16(-0x1c));
   goto L20fb;
 L203c:
   if (RW(es, di, 6) == 0xffff) goto L20fb;
-  (void)CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 2, RW(es, di, 0));
+  (void)CALL(select_object, 2, RW(es, di, 0));
   es = L16(-0xc);
   si = (uint16_t)(RW(es, di, 6) << 4);
   if (rd8(INFO_SEG, INFO(si, 1)) >= 4) goto L20fb;
-  r = CALL_ORIG(18, 0x39f6, FAR_CDECL, 4, 0x4c08, MEM_SEL_DGROUP, 0x3c30, SEG_SEL(17));
+  r = CALL(best_planet_by, 0x4c08, MEM_SEL_DGROUP, 0x3c30, SEG_SEL(17));
   si = (uint16_t)r;
   L16(-0x10) = (uint16_t)(r >> 16);
   if (r == 0) goto L20fb;
@@ -938,7 +937,7 @@ L203c:
   L16(-0x68) = (uint16_t)((L16(-0x68) & 0xfff3) | 3);
   L8(-0x67) = (uint8_t)(L8(-0x67) | 0x10);
   L16(-0x68) = (uint16_t)((L16(-0x68) & 0xff6f) | 0x0060);
-  (void)CALL_ORIG(18, 0x2664, FAR_CDECL, 4, di, L16(-0xc), (uint16_t)(rt_bp - 0x6e), 1);
+  (void)CALL(set_fleet_destination, di, L16(-0xc), (uint16_t)(rt_bp - 0x6e), 1);
   es = L16(-0x10);
   bx = (uint16_t)(rd16(es, si) << 4);
   wr8(INFO_SEG, INFO(bx, 1), (uint8_t)(rd8(INFO_SEG, INFO(bx, 1)) | 0x80));
@@ -951,9 +950,8 @@ L20fb:
   L16(-0x1a) = (uint16_t)(L16(-0x1a) + 1);
   if ((int16_t)L16(-0x1a) < (int16_t)ax) goto L1b8e;
 L210c:
-  (void)CALL_ORIG(18, 0x59ba, FAR_CDECL, 5, L16(-0x2a), param_1, L16(-0x14), (uint16_t)(rt_bp - 0x4a),
-                  (uint16_t)(rt_bp - 0x3a));
-  (void)rt_call_far(MK_FP(SEG_SEL(21), 0x1e2a), FAR_CDECL, NULL, 0);
+  (void)CALL(plan_planet_production, L16(-0x2a), param_1, L16(-0x14), (uint16_t)(rt_bp - 0x4a), (uint16_t)(rt_bp - 0x3a));
+  (void)CALL(fn_21_1e2a);
   FRAME_LEAVE();
 }
 
@@ -994,15 +992,15 @@ void ai2_turn(uint16_t param_1)
   L32(-0x30) = 0;
   L16(-0x2a) = 0;
   ax = (drd16(0x0082) < 0x0a) ? 0 : 0x14;
-  L16(-0x90) = (uint16_t)CALL_ORIG(18, 0x28fc, FAR_CDECL, 5, CS_TAB_BASE, SEG_SEL(19), 0x12, (uint16_t)(rt_bp - 0x12), ax);
+  L16(-0x90) = CALL16(choose_research, CS_TAB_BASE, SEG_SEL(19), 0x12, (uint16_t)(rt_bp - 0x12), ax);
   if (drd16(0x0082) > 0x32) {
-    (void)CALL_ORIG(18, 0x36aa, FAR_CDECL, 1, 0x1e0c);
-    (void)CALL_ORIG(18, 0x36aa, FAR_CDECL, 1, 0x40);
+    (void)CALL(merge_fleets_of_designs, 0x1e0c);
+    (void)CALL(merge_fleets_of_designs, 0x40);
     goto L0457;
   }
   if (drd16(0x0082) <= 0x1e) goto L0462;
 L0457:
-  (void)CALL_ORIG(18, 0x36aa, FAR_CDECL, 1, 0x4000);
+  (void)CALL(merge_fleets_of_designs, 0x4000);
 L0462:
   si = 3;
   if (drd16(0x0082) > 0x82) si = (uint16_t)((uint16_t)(drd16(0x0082) - 0x78) / 0x14 + 3);
@@ -1023,15 +1021,14 @@ L0462:
   if (drd16(0x0082) < 0x78) si = 0x32;
   else if (drd16(0x0082) >= 0xc8) si = 0x64;
   else si = 0x46;
-  (void)CALL_ORIG(18, 0x5d3c, FAR_CDECL, 5, 0x000b, 0x000c, si, (uint16_t)(rt_bp - 0x14), (uint16_t)(rt_bp - 0x4a));
-  L16(-0x2c) = (uint16_t)CALL_ORIG(18, 0x5d3c, FAR_CDECL, 5, 0x0004, 0x0005, si, (uint16_t)(rt_bp - 0x16),
-                                   (uint16_t)(rt_bp - 0x4a));
-  (void)CALL_ORIG(18, 0x5d3c, FAR_CDECL, 5, 0x0002, 0x0003, si, (uint16_t)(rt_bp - 0x18), (uint16_t)(rt_bp - 0x4a));
-  (void)CALL_ORIG(18, 0x5d3c, FAR_CDECL, 5, 0x0009, 0x000a, si, (uint16_t)(rt_bp - 0x1a), (uint16_t)(rt_bp - 0x4a));
-  if (drd16(0x0082) > 0x3c) (void)CALL_ORIG(18, 0x5bae, FAR_CDECL, 1, (uint16_t)(rt_bp - 0x4a));
+  (void)CALL(design_range_summary_maybe, 0x000b, 0x000c, si, (uint16_t)(rt_bp - 0x14), (uint16_t)(rt_bp - 0x4a));
+  L16(-0x2c) = CALL16(design_range_summary_maybe, 0x0004, 0x0005, si, (uint16_t)(rt_bp - 0x16), (uint16_t)(rt_bp - 0x4a));
+  (void)CALL(design_range_summary_maybe, 0x0002, 0x0003, si, (uint16_t)(rt_bp - 0x18), (uint16_t)(rt_bp - 0x4a));
+  (void)CALL(design_range_summary_maybe, 0x0009, 0x000a, si, (uint16_t)(rt_bp - 0x1a), (uint16_t)(rt_bp - 0x4a));
+  if (drd16(0x0082) > 0x3c) (void)CALL(split_fleets_by_design_maybe, (uint16_t)(rt_bp - 0x4a));
   {
     const uint16_t a12f0[1] = {L16(-0x90)};
-    (void)rt_call_far(MK_FP(SEG_SEL(19), 0x12f0), FAR_CDECL, a12f0, 1);
+    (void)rt_call_far((uint32_t)FN_ai2_create_designs, FAR_CDECL, a12f0, 1);
   }
   /* 2. count the unowned planets of level >= 3 that 9:0x462a rates above 0 */
   ax = (uint16_t)((uint16_t)((uint16_t)drd16(0x4d96) * 0x38) + drd16(0x00b6));
@@ -1047,7 +1044,7 @@ L05a6:
   es = L16(-0x1c);
   if (RW(es, si, 2) != 0xffff) goto L05ca;
   if (RB(es, si, 4) < 3) goto L05ca;
-  if ((int16_t)CALL_ORIG(9, 0x462a, FAR_CDECL, 3, si, es, drd16(0x014c)) > 0) di++;
+  if (CALLS(planet_value_for_player, si, es, drd16(0x014c)) > 0) di++;
 L05ca:
   si = (uint16_t)(si + 0x38);
   if (si < L16(-0x24)) goto L05a6;
@@ -1073,7 +1070,7 @@ L05f6:
   ax = RW(es, di, 4);
   si = (uint16_t)(RW(es, di, 0) << 4);
   wr8(INFO_SEG, INFO(si, 0xa), (uint8_t)(((ax >> 9) & 1) + 1));
-  if ((int16_t)CALL_ORIG(9, 0x462a, FAR_CDECL, 3, di, L16(-0x1c), drd16(0x014c)) <= 0) goto L065a;
+  if (CALLS(planet_value_for_player, di, L16(-0x1c), drd16(0x014c)) <= 0) goto L065a;
   es = L16(-0x1c);
   si = (uint16_t)(RW(es, di, 0) << 4);
   wr8(INFO_SEG, INFO(si, 3), 1);
@@ -1092,8 +1089,8 @@ L068a:
   es = L16(-0x1c);
   if ((RB(es, di, 5) & 2) == 0) goto L0aa1;
   if ((int32_t)RD(es, di, 0x28) < 0x5dc) goto L0aa1;
-  (void)CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 1, RW(es, di, 0));
-  (void)rt_call_far(MK_FP(SEG_SEL(26), 0x0100), FAR_CDECL, (const uint16_t[]){param_1}, 1);
+  (void)CALL(select_object, 1, RW(es, di, 0));
+  (void)CALL(production_open_queue, param_1);
   L32(-0xc) = 0;
   dx = drd16(0x0cd4);
   L32(-4) = HIGHLOW(dx, (uint16_t)(drd16(0x0cd2) + 4));
@@ -1114,7 +1111,7 @@ L068a:
   }
 L06e7:
   if (!((int16_t)L8(-0x92) <= (int16_t)cx)) {
-    (void)rt_call_far(MK_FP(SEG_SEL(26), 0x0810), FAR_CDECL, (const uint16_t[]){0}, 1);
+    (void)CALL(production_close_queue, 0);
     goto L0aa1;
   }
   bx = (uint16_t)((uint16_t)drd16(0x014c) * 0xc0);
@@ -1127,21 +1124,21 @@ L06e7:
   if ((int16_t)L16(-0x2c) < (int16_t)si) goto L0786;
   ax = (uint16_t)((int16_t)(uint16_t)(si * 10) / 7);
   if ((int16_t)ax <= (int16_t)L16(-0x2c)) goto L079e;
-  if ((uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 4) != 0) goto L079e;
+  if (CALL16(random_below, 4) != 0) goto L079e;
 L0786:
-  (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, L16(-0x16), 1, 2, 1);
+  (void)CALL(queue_production, L16(-0x16), 1, 2, 1);
   L16(-0xa) = 1;
 L079e:
   if (L16(-0x2a) == 0) goto L07cc;
   if (drd32(0x428a) != 0) goto L07cc;
   if (drd16(0x0082) <= 0x0a) goto L07cc;
-  (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, 1, 1, 2, 1);
+  (void)CALL(queue_production, 1, 1, 2, 1);
   L16(-0xa) = 1;
 L07cc:
   (void)CALL_ORIG(28, 0x41d4, FAR_CDECL, 1, drd16(0x014c));
-  (void)CALL_ORIG(9, 0x4de8, FAR_CDECL, 3, L16(-0x1e), L16(-0x1c), drd16(0x014c));
+  (void)CALL(planet_resources_per_year, L16(-0x1e), L16(-0x1c), drd16(0x014c));
   if ((drd8(0x4544) & 2) != 0) goto L08a5;
-  if ((uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 3) != 0) goto L08a5;
+  if (CALL16(random_below, 3) != 0) goto L08a5;
   bx = L16(-0x1e);
   es = L16(-0x1c);
   L16(-6) = rd16(es, bx);
@@ -1166,11 +1163,11 @@ L07cc:
 L0859:
   if ((int16_t)L16(-8) < 0xa) goto L0879;
   if ((int16_t)L16(-8) >= 0x11) goto L08a5;
-  if ((uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 8) != 0) goto L08a5;
+  if (CALL16(random_below, 8) != 0) goto L08a5;
 L0879:
   ax = (uint16_t)(L16(-8) + L16(-8) + 1);
-  if ((uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, ax) != 0) goto L08a5;
-  (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, 6, 3, 2, 1);
+  if (CALL16(random_below, ax) != 0) goto L08a5;
+  (void)CALL(queue_production, 6, 3, 2, 1);
   L16(-0xa) = 1;
 L08a5:
   if (L16(-0x18) == 0xffff) goto L090a;
@@ -1203,16 +1200,15 @@ L090a:
   bx = (uint16_t)((uint16_t)L16(-0x14) * 0x8d);
   if (drd16((uint16_t)(bx + 0x41ff)) > 0) goto L09d2;
   if (drd16((uint16_t)(bx + 0x41fd)) >= ax) goto L09d2;
-  (void)CALL_ORIG(18, 0x3558, FAR_CDECL, 3, L16(-0x1e), L16(-0x1c), (uint16_t)(rt_bp - 0x5a));
-  (void)CALL_ORIG(18, 0x3600, FAR_CDECL, 3, L16(-0x1e), L16(-0x1c), (uint16_t)(rt_bp - 0x6a));
+  (void)CALL(planet_budget, L16(-0x1e), L16(-0x1c), (uint16_t)(rt_bp - 0x5a));
+  (void)CALL(queue_cost, L16(-0x1e), L16(-0x1c), (uint16_t)(rt_bp - 0x6a));
   for (si = 0; (int16_t)si < 0x10; si = (uint16_t)(si + 4)) {
     L32(-0x5a + (int16_t)si) = L32(-0x5a + (int16_t)si) - L32(-0x6a + (int16_t)si);
     if ((int16_t)L16(-0x58 + (int16_t)si) < 0) goto L0a96;
   }
   L16(-0xc) = 0;
   do {
-    (void)CALL_ORIG(7, 0x3b60, FAR_CDECL, 4, drd16(0x014c), (uint16_t)((uint16_t)((uint16_t)L16(-0x14) * 0x8d) + 0x417a),
-                    MEM_SEL_DGROUP, (uint16_t)(rt_bp - 0x3a));
+    (void)CALL(design_cost_words_maybe, drd16(0x014c), (uint16_t)((uint16_t)((uint16_t)L16(-0x14) * 0x8d) + 0x417a), MEM_SEL_DGROUP, (uint16_t)(rt_bp - 0x3a));
     di = (uint16_t)(rt_bp - 0x3a);
     for (si = (uint16_t)(rt_bp - 0x5a); si < (uint16_t)(rt_bp - 0x4a); si = (uint16_t)(si + 4)) {
       uint16_t w = rd16(rt_ss, di);
@@ -1222,7 +1218,7 @@ L090a:
       di = (uint16_t)(di + 2);
     }
     L16(-0xa) = 1;
-    (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, L16(-0x14), 1, 2, 1);
+    (void)CALL(queue_production, L16(-0x14), 1, 2, 1);
     L16(-0xc) = (uint16_t)(L16(-0xc) + 1);
   } while ((int16_t)L16(-0xc) < 5);
 L09d2:
@@ -1232,16 +1228,15 @@ L09d2:
   bx = (uint16_t)((uint16_t)L16(-0x1a) * 0x8d);
   if (drd16((uint16_t)(bx + 0x41ff)) > 0) goto L0a96;
   if (drd16((uint16_t)(bx + 0x41fd)) >= ax) goto L0a96;
-  (void)CALL_ORIG(18, 0x3558, FAR_CDECL, 3, L16(-0x1e), L16(-0x1c), (uint16_t)(rt_bp - 0x5a));
-  (void)CALL_ORIG(18, 0x3600, FAR_CDECL, 3, L16(-0x1e), L16(-0x1c), (uint16_t)(rt_bp - 0x6a));
+  (void)CALL(planet_budget, L16(-0x1e), L16(-0x1c), (uint16_t)(rt_bp - 0x5a));
+  (void)CALL(queue_cost, L16(-0x1e), L16(-0x1c), (uint16_t)(rt_bp - 0x6a));
   for (si = 0; (int16_t)si < 0x10; si = (uint16_t)(si + 4)) {
     L32(-0x5a + (int16_t)si) = L32(-0x5a + (int16_t)si) - L32(-0x6a + (int16_t)si);
     if ((int16_t)L16(-0x58 + (int16_t)si) < 0) goto L0a96;
   }
   L16(-0xc) = 0;
   do {
-    (void)CALL_ORIG(7, 0x3b60, FAR_CDECL, 4, drd16(0x014c), (uint16_t)((uint16_t)((uint16_t)L16(-0x1a) * 0x8d) + 0x417a),
-                    MEM_SEL_DGROUP, (uint16_t)(rt_bp - 0x3a));
+    (void)CALL(design_cost_words_maybe, drd16(0x014c), (uint16_t)((uint16_t)((uint16_t)L16(-0x1a) * 0x8d) + 0x417a), MEM_SEL_DGROUP, (uint16_t)(rt_bp - 0x3a));
     di = (uint16_t)(rt_bp - 0x3a);
     for (si = (uint16_t)(rt_bp - 0x5a); si < (uint16_t)(rt_bp - 0x4a); si = (uint16_t)(si + 4)) {
       uint16_t w = rd16(rt_ss, di);
@@ -1251,7 +1246,7 @@ L09d2:
       di = (uint16_t)(di + 2);
     }
     L16(-0xa) = 1;
-    (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, L16(-0x1a), 1, 2, 1);
+    (void)CALL(queue_production, L16(-0x1a), 1, 2, 1);
     L16(-0xc) = (uint16_t)(L16(-0xc) + 1);
   } while ((int16_t)L16(-0xc) < 5);
   goto L0a96;
@@ -1260,10 +1255,10 @@ L0b0c:
   es = L16(-0xe);
   ax = (uint16_t)(RW(es, si, 0x10) + RW(es, si, 0x12));
   if ((int16_t)ax < (int16_t)drd8(0x5342)) goto L090a;
-  (void)CALL_ORIG(18, 0x2732, FAR_CDECL, 4, L16(-0x18), 4, 2, 1);
+  (void)CALL(queue_production, L16(-0x18), 4, 2, 1);
   L16(-0xa) = 1;
 L0a96:
-  (void)rt_call_far(MK_FP(SEG_SEL(26), 0x0810), FAR_CDECL, (const uint16_t[]){L16(-0xa)}, 1);
+  (void)CALL(production_close_queue, L16(-0xa));
 L0aa1:
   ax = L16(-0x24);
   L16(-0x1e) = (uint16_t)(L16(-0x1e) + 0x38);
@@ -1294,7 +1289,7 @@ L0ac8:
   L16(-0x2c) = es;
   goto L0d8e;
 L0b4c:
-  if ((uint16_t)CALL_ORIG(18, 0x2db2, FAR_CDECL, 2, si, es) == 0) goto L0b6c;
+  if (CALL16(fleet_has_warship, si, es) == 0) goto L0b6c;
   es = L16(-0xe);
   WD(es, si, 0x68, L32(-0x32));
   L16(-0x32) = si;
@@ -1302,7 +1297,7 @@ L0b4c:
 L0b6c:
   es = L16(-0xe);
   WB(es, si, 5, RB(es, si, 5) & 0x7f);
-  if ((uint16_t)CALL_ORIG(18, 0x2e90, FAR_CDECL, 2, si, es) == 0) goto L0bb8;
+  if (CALL16(fleet_has_freighter, si, es) == 0) goto L0bb8;
   L16(-2) = 0xffff;
   es = L16(-0xe);
   if ((int16_t)RW(es, si, 0x62) <= 1) goto L0bb2;
@@ -1340,7 +1335,7 @@ L0bf5:
   if (rd8(INFO_SEG, INFO(di, 3)) == 0) goto L0d28;
 L0c10:
   if (L16(-2) == 0xffff) goto L0d8e;
-  r = CALL_ORIG(7, 0x01e4, FAR_CDECL, 1, L16(-2));
+  r = CALL(planet_by_id, L16(-2));
   L16(-0x1e) = (uint16_t)r;
   L16(-0x1c) = (uint16_t)(r >> 16);
   if (r == 0) goto L0c44;
@@ -1358,7 +1353,7 @@ L0c44:
   bx = L16(-0x1e);
   es = L16(-0x1c);
   ax = (uint16_t)((uint16_t)(RW(es, bx, 2) * 0xc0) + 0x5a64);
-  ax = (uint16_t)CALL_ORIG(28, 0x21ee, FAR_CDECL, 2, ax, 0xe);
+  ax = CALL16(race_attribute, ax, 0xe);
   if (ax == 8) goto L0cf4;
   memset(LIN(MK_FP(rt_ss, (uint16_t)(rt_bp - 0x7c))), 0, 18);
   bx = (uint16_t)(L16(-2) << 2);
@@ -1369,13 +1364,13 @@ L0c44:
   L8(-0x75) = (uint8_t)(L8(-0x75) | 0x10);
   L16(-0x6e) = (uint16_t)((L16(-0x6e) & 0x0fff) | 0x2000);
   es = L16(-0xe);
-  (void)CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 2, RW(es, si, 0));
+  (void)CALL(select_object, 2, RW(es, si, 0));
   ax = L16(-2);
   bx = drd16(0x4bf0);
   es = drd16(0x4bf2);
   di = (RW(es, bx, 8) == ax) ? (uint16_t)(bx + 4) : (uint16_t)(bx + 0x16);
   for (uint16_t k = 0; k < 18; k++) wr8(es, (uint16_t)(di + k), L8(-0x7c + (int16_t)k));
-  (void)CALL_ORIG(7, 0x153e, FAR_CDECL, 2, 0xffff, 0x4b8c);
+  (void)CALL(fleet_record_io, 0xffff, 0x4b8c);
   si = (uint16_t)(L16(-2) << 4);
   wr8(INFO_SEG, INFO(si, 3), (uint8_t)(rd8(INFO_SEG, INFO(si, 3)) | 0x80));
   goto L0d8e;
@@ -1385,7 +1380,7 @@ L0cf4:
 L0d28:
   L16(-0x10) = si;
   di = si;
-  r = CALL_ORIG(7, 0x01e4, FAR_CDECL, 1, L16(-2));
+  r = CALL(planet_by_id, L16(-2));
   si = (uint16_t)r;
   L16(-0x1c) = (uint16_t)(r >> 16);
   if (r == 0) goto L0d8e;
@@ -1395,13 +1390,13 @@ L0d28:
   if (RW(es, si, 2) == ax) goto L0d8e;
 L0d54:
   es = L16(-0xe);
-  (void)CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 2, RW(es, di, 0));
+  (void)CALL(select_object, 2, RW(es, di, 0));
   dwr16(0x4bee, 1);
   bx = drd16(0x4bf0);
   es = drd16(0x4bf2);
   WB(es, bx, 3, 1);
-  (void)CALL_ORIG(7, 0x153e, FAR_CDECL, 2, 0xffff, 0x4b8c);
-  (void)CALL_ORIG(18, 0x3bb4, FAR_CDECL, 3, di, L16(-0xe), 0);
+  (void)CALL(fleet_record_io, 0xffff, 0x4b8c);
+  (void)CALL(clear_fleet_task, di, L16(-0xe), 0);
 L0d8e:
   L16(-4) = (uint16_t)(L16(-4) + 4);
   ax = drd16(0x553a);
@@ -1436,7 +1431,7 @@ L0dfa:
   es = RW(es, di, 0x66);
   if ((RB(es, bx, 0xa) & 0xf) != 0) goto L12bb;
   es = L16(-0xe);
-  (void)CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 2, RW(es, di, 0));
+  (void)CALL(select_object, 2, RW(es, di, 0));
   bx = drd16(0x4bf0);
   es = drd16(0x4bf2);
   WW(es, bx, 0xa, (RW(es, bx, 0xa) & 0xfff6) | 6);
@@ -1445,26 +1440,26 @@ L0dfa:
   goto L12ae;
 L0e4e:
   if (RW(es, di, 0xe) != 0) goto L1190;
-  ax = (uint16_t)CALL_ORIG(18, 0x2e90, FAR_CDECL, 2, di, es);
+  ax = CALL16(fleet_has_freighter, di, es);
   if (ax != 0) goto L1064;
   es = L16(-0xe);
   if (RW(es, di, 0x10) != ax) goto L0ec8;
   if (RW(es, di, 0x12) != ax) goto L0ec8;
   if (RW(es, di, 0xc) == ax) goto L12bb;
-  (void)CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 2, RW(es, di, 0));
+  (void)CALL(select_object, 2, RW(es, di, 0));
   if (drd8(0x41b6) >= 0x0a) goto L0ea2;
   L16(-0x10) = di;
   es = L16(-0xe);
   if ((int32_t)RD(es, di, 0x5c) < 2) goto L128e;
 L0ea2:
-  (void)CALL_ORIG(18, 0x3c64, FAR_CDECL, 8, di, L16(-0xe), L16(-0x32), L16(-0x30), L16(-0x2e), L16(-0x2c),
+  (void)CALL(order_scout, di, L16(-0xe), L16(-0x32), L16(-0x30), L16(-0x2e), L16(-0x2c),
                   (uint16_t)((drd8(0x80) & 0x10) >> 4), (uint16_t)(rt_bp - 0x28));
   goto L12bb;
 L0ec8:
-  (void)CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 2, RW(es, di, 0));
+  (void)CALL(select_object, 2, RW(es, di, 0));
   es = L16(-0xe);
   if (RW(es, di, 6) == 0xffff) goto L0fa6;
-  r = CALL_ORIG(7, 0x01e4, FAR_CDECL, 1, RW(es, di, 6));
+  r = CALL(planet_by_id, RW(es, di, 6));
   si = (uint16_t)r;
   L16(-0x1c) = (uint16_t)(r >> 16);
   ax = drd16(0x014c);
@@ -1479,7 +1474,7 @@ L0f17:
   if ((int16_t)RW(es, di, 0x20) < 3) goto L12bb;
 L0f27:
   es = L16(-0xe);
-  (void)CALL_ORIG(7, 0x153e, FAR_CDECL, 2, RW(es, di, 0), 0x4b8c);
+  (void)CALL(fleet_record_io, RW(es, di, 0), 0x4b8c);
   L16(-0x10) = di;
   L16(-0x1e) = si;
   goto L0fb1;
@@ -1502,7 +1497,7 @@ L0f61:
   ax = RW(es, di, 0xa);
   es = L16(-2);
   if (RW(es, si, 0xa) != ax) goto L0f8f;
-  if ((uint16_t)CALL_ORIG(18, 0x2db2, FAR_CDECL, 2, si, es) != 0) goto L0fb1;
+  if (CALL16(fleet_has_warship, si, es) != 0) goto L0fb1;
 L0f8f:
   es = L16(-2);
   ax = RW(es, si, 0x68);
@@ -1519,14 +1514,14 @@ L0fb1:
     ax = 0;
     dx = 0;
   } else {
-    r = CALL_ORIG(18, 0x39f6, FAR_CDECL, 4, L16(-0x1e), L16(-0x1c), 0x2252, SEG_SEL(17));
+    r = CALL(best_planet_by, L16(-0x1e), L16(-0x1c), 0x2252, SEG_SEL(17));
     ax = (uint16_t)r;
     dx = (uint16_t)(r >> 16);
   }
   si = ax;
   L16(-2) = dx;
   if ((uint16_t)(dx | ax) == 0) {
-    r = CALL_ORIG(18, 0x39f6, FAR_CDECL, 4, L16(-0x1e), L16(-0x1c), 0x216c, SEG_SEL(17));
+    r = CALL(best_planet_by, L16(-0x1e), L16(-0x1c), 0x216c, SEG_SEL(17));
     si = (uint16_t)r;
     L16(-2) = (uint16_t)(r >> 16);
   }
@@ -1547,7 +1542,7 @@ L0fb1:
   L8(-0x88) = (uint8_t)(L8(-0x88) & 0xf0);
   L8(-0x87) = (uint8_t)(L8(-0x87) | 0x10);
   L16(-0x88) = (uint16_t)((L16(-0x88) & 0xff4f) | 0x0040);
-  (void)CALL_ORIG(18, 0x2664, FAR_CDECL, 4, L16(-0x10), L16(-0xe), (uint16_t)(rt_bp - 0x8e), 0);
+  (void)CALL(set_fleet_destination, L16(-0x10), L16(-0xe), (uint16_t)(rt_bp - 0x8e), 0);
   goto L12bb;
 L1064:
   L16(-0x10) = di;
@@ -1623,7 +1618,7 @@ L1135:
   es = drd16(0x1606);
   if ((int16_t)RW(es, bx, 2) <= (int16_t)ax) goto L1159;
   di = (uint16_t)((int16_t)ax * 0x14);
-  r = CALL_ORIG(7, 0x01e4, FAR_CDECL, 1, RW(es, (uint16_t)(bx + di), 4));
+  r = CALL(planet_by_id, RW(es, (uint16_t)(bx + di), 4));
   si = (uint16_t)r;
   L16(-0x1c) = (uint16_t)(r >> 16);
 L1159:
@@ -1637,12 +1632,12 @@ L1159:
     cx = si;
     L16(-2) = ax;
   }
-  (void)CALL_ORIG(18, 0x19c4, FAR_CDECL, 4, L16(-0x10), L16(-0xe), cx, L16(-2));
+  (void)CALL(order_freighter, L16(-0x10), L16(-0xe), cx, L16(-2));
   goto L12bb;
 L1190:
   L16(-0x10) = di;
   if (drd16(0x4207) != 1) goto L128e;
-  (void)CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 2, rd16(es, di));
+  (void)CALL(select_object, 2, rd16(es, di));
   bx = L16(-0x10);
   es = L16(-0xe);
   if (RW(es, bx, 6) == 0xffff) goto L11c9;
@@ -1657,47 +1652,46 @@ L11c9:
   if ((drd8(0x4c0d) & 2) != 0) goto L12bb;
 L11ea:
   if (drd8(0x4243) < 2) goto L128e;
-  ax = (uint16_t)CALL_ORIG(18, 0x4510, FAR_CDECL, 3, bx, es, 0);
+  ax = CALL16(send_fleet_to_refuel, bx, es, 0);
   if (ax != 0) goto L12bb;
   goto L128e;
 L120a:
   L32(-0x28) = 0;
-  si = (uint16_t)CALL_ORIG(18, 0x098a, FAR_CDECL, 3, bx, es, 0);
+  si = CALL16(nearest_planet_to_colonize, bx, es, 0);
   bx = L16(-0x10);
   es = L16(-0xe);
   if (RW(es, bx, 6) == 0xffff) goto L126b;
   ax = drd16(0x014c);
   if (drd16(0x4c0a) != ax) goto L126b;
-  (void)CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 2, RW(es, bx, 0));
+  (void)CALL(select_object, 2, RW(es, bx, 0));
   bx = L16(-0x10);
   es = L16(-0xe);
-  (void)CALL_ORIG(18, 0x0750, FAR_CDECL, 6, 1, RW(es, bx, 6), 2, RW(es, bx, 0), 3, 0x96);
+  (void)CALL(move_cargo, 1, RW(es, bx, 6), 2, RW(es, bx, 0), 3, 0x96);
   bx = L16(-0x10);
   es = L16(-0xe);
-  (void)CALL_ORIG(7, 0x153e, FAR_CDECL, 2, RW(es, bx, 0), 0x4b8c);
+  (void)CALL(fleet_record_io, RW(es, bx, 0), 0x4b8c);
 L126b:
   if (si == 0xffff) goto L12bb;
-  (void)CALL_ORIG(18, 0x0864, FAR_CDECL, 3, L16(-0x10), L16(-0xe), si);
+  (void)CALL(send_colonizer, L16(-0x10), L16(-0xe), si);
   di = (uint16_t)(si << 4);
   WB(drd16(0x1602), (uint16_t)(drd16(0x1600) + di), 0xf, 4);
   goto L12bb;
 L128e:
   bx = L16(-0x10);
   es = L16(-0xe);
-  (void)CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, 2, RW(es, bx, 0));
+  (void)CALL(select_object, 2, RW(es, bx, 0));
   bx = drd16(0x4bf0);
   es = drd16(0x4bf2);
   WW(es, bx, 0xa, (RW(es, bx, 0xa) & 0xfff5) | 5);
 L12ae:
-  (void)CALL_ORIG(7, 0x153e, FAR_CDECL, 2, 0xffff, 0x4b8c);
+  (void)CALL(fleet_record_io, 0xffff, 0x4b8c);
 L12bb:
   L16(-0x2a) = (uint16_t)(L16(-0x2a) + 4);
   ax = drd16(0x553a);
   L16(-0x20) = (uint16_t)(L16(-0x20) + 1);
   if ((int16_t)L16(-0x20) < (int16_t)ax) goto L0db2;
 L12cc:
-  (void)CALL_ORIG(18, 0x59ba, FAR_CDECL, 5, L16(-0x90), param_1, L16(-0x12), (uint16_t)(rt_bp - 0x5a),
-                  (uint16_t)(rt_bp - 0x6a));
-  (void)rt_call_far(MK_FP(SEG_SEL(21), 0x1e2a), FAR_CDECL, NULL, 0);
+  (void)CALL(plan_planet_production, L16(-0x90), param_1, L16(-0x12), (uint16_t)(rt_bp - 0x5a), (uint16_t)(rt_bp - 0x6a));
+  (void)CALL(fn_21_1e2a);
   FRAME_LEAVE();
 }

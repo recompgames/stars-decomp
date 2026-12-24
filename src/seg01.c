@@ -185,7 +185,7 @@ void fn_01_0c36(uint16_t app, uint16_t file, uint16_t id, uint16_t dest)
   int16_t res[4];            /* BP-0x18 .. BP-0x12 */
   uint16_t is_m, is_i, ok;   /* BP-2, BP-4, BP-6 */
   bool good = false;
-  (void)CALL_ORIG(8, 0x8dc0, FAR_CDECL, 2, id, keyp);
+  (void)CALL(load_string_near, id, keyp);
   uint16_t n = GetPrivateProfileString(dsfp(app), MK_FP(rt_ss, keyp), dsfp(0x075a), dsfp(0x5866), 0x14, dsfp(file));
   uint8_t c0 = drd8(0x5866);
   if (n == 0x11 && (c0 == 0x4d || c0 == 0x52 || c0 == 0x49)) {
@@ -276,7 +276,7 @@ uint16_t fn_01_08a4(uint16_t hdc)
   const uint16_t lf = LocalAlloc(0x40, 0x32);   /* BP-6 */
   uint16_t face;
   for (uint16_t i = 0, name = 0x06ca; name < 0x074a; i++, name = (uint16_t)(name + 0x20)) {
-    if (drd8(name) == 0) (void)CALL_ORIG(8, 0x8dc0, FAR_CDECL, 2, (uint16_t)(i + 0x51b), name);
+    if (drd8(name) == 0) (void)CALL(load_string_near, (uint16_t)(i + 0x51b), name);
   }
   dwr16(lf, font_height(hdc, 10));
   /* the two 10-point fonts: names 0 and 1 */
@@ -330,7 +330,7 @@ static uint16_t ini_key(void) { return (uint16_t)(rt_bp - 0x24); }
 /* 8:0x8dc0 (CDECL id, buffer): copy string-table string id into the DGROUP buffer. */
 static void load_string(uint16_t buf, uint16_t id)
 {
-  (void)CALL_ORIG(8, 0x8dc0, FAR_CDECL, 2, id, buf);
+  (void)CALL(load_string_near, id, buf);
 }
 
 /* Load the key name for string id, then GetPrivateProfileInt(section, key, def, file). */
@@ -360,7 +360,7 @@ static uint16_t str_len(uint16_t seg, uint16_t off)
 static void read_placement(uint16_t id, uint16_t dest)
 {
   const uint16_t args[4] = {ini_app(), ini_file(), id, dest};
-  (void)rt_call_far(MK_FP(SEG_SEL(1), 0x0c36), FAR_CDECL, args, 4);
+  (void)rt_call_far((uint32_t)FN_fn_01_0c36, FAR_CDECL, args, 4);
 }
 
 /* A placement read into the 8-byte buffer at BP-0x14 becomes a rectangle record in DGROUP: left and
@@ -456,7 +456,7 @@ void fn_01_0d90(void)
   /* "GlobalSettings": a 28-character value goes through 4:0x1c78 into DS:0x0872, else that dword is 0 */
   if (ini_str(0xa4, 0x075c, 0x5866, 0x28) == 0x1c) {
     const uint16_t a[3] = {0x0872, 0x5382, 0x5866};
-    (void)rt_call_far(MK_FP(SEG_SEL(4), 0x1c78), FAR_CDECL, a, 3);
+    (void)rt_call_far((uint32_t)FN_decode_serial, FAR_CDECL, a, 3);
   } else {
     dwr32(0x0872, 0);
   }
@@ -533,7 +533,7 @@ void fn_01_0d90(void)
   }
   if (drd32(0x05f6) == 0) {
     const uint16_t aargs[2] = {0x0900, 0x0009};
-    uint32_t blk = rt_call_far(MK_FP(SEG_SEL(12), 0x0232), FAR_CDECL, aargs, 2);
+    uint32_t blk = rt_call_far((uint32_t)FN_heap_alloc, FAR_CDECL, aargs, 2);
     dwr16(0x05f6, (uint16_t)blk);
     dwr16(0x05f8, (uint16_t)(blk >> 16));
   }
@@ -747,7 +747,7 @@ uint16_t fn_01_0af8(int16_t cmd_show)
   uint16_t result = 0;
   dwr16(0x251a, (uint16_t)(drd16(0x251a) & 0xfe1a));
   dwr16(0x2520, 0xffff);
-  (void)rt_call_far(MK_FP(SEG_SEL(1), 0x0d90), FAR_CDECL, NULL, 0);
+  (void)CALL(fn_01_0d90);
   const int16_t x = (int16_t)drd16(0x2510), y = (int16_t)drd16(0x2512);
   const int16_t cx = (int16_t)drd16(0x2514), cy = (int16_t)drd16(0x2516);
   const uint16_t hwnd = CreateWindow(dsfp(0x0196), dsfp(0x0753), 0x00cf0000, x, y, cx, cy, 0, 0, drd16(0x54f4), 0);
@@ -834,7 +834,7 @@ static uint16_t load_res(uint16_t id, uint16_t dest)
 static void alloc_far(uint16_t size, uint16_t flags, uint16_t dest)
 {
   const uint16_t args[2] = {size, flags};
-  uint32_t p = rt_call_far(MK_FP(SEG_SEL(12), 0x0232), FAR_CDECL, args, 2);
+  uint32_t p = rt_call_far((uint32_t)FN_heap_alloc, FAR_CDECL, args, 2);
   dwr16(dest, (uint16_t)p);
   dwr16((uint16_t)(dest + 2), (uint16_t)(p >> 16));
 }

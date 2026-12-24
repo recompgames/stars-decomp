@@ -823,6 +823,16 @@ static void t_0e74(void) {
   DestroyWindow(dlg);
 }
 
+/* Rule j2 justification: 7:0x46fc is decompiled now (src/seg07.c, diffed in tests/scenarios/test_seg07.c), but here it stays a
+ * test double: these scenarios script its answer without building the planet, player and race state it reads. The C
+ * version of the callers reaches it through rt_call_far, which would run the C function, so an adapter makes
+ * rt_call_far run the stubbed code instead (as double_21_1e2a in tests/scenarios/test_seg19.c). Blind spot: only the call (its
+ * arguments and order against the other calls) is checked here, not what it does. */
+static uint32_t double_7_46fc(uint16_t ss, uint16_t sp, Regs16 *r) {
+  (void)r;
+  return rt_call_orig(7, 0x46fc, FAR_CDECL, 3, DT_ARG16(ss, sp, 4), DT_ARG16(ss, sp, 6), DT_ARG16(ss, sp, 8));
+}
+
 int main(void) {
   g_only = getenv("SEG26_ONLY");
   if (harness_load(EXE) != 0) {
@@ -838,6 +848,10 @@ int main(void) {
   user_register();
   register_test_class();
   stubs_init();
+  {
+    static const DtEntry e = {7, 0x46fc, "double_7_46fc", FAR_CDECL, double_7_46fc, 2};
+    difftest_register(&e);
+  }
   g_font = GetStockObject(16);
   g_designs = gblock(0x800);
   g_ships = gblock(0x900);

@@ -145,4 +145,76 @@ static __attribute__((unused)) Fp80 crt_pow_34_0d84(Fp80 base, Fp80 expo)
   return result;
 }
 
+/* crt_sin_34_0daa, crt_cos_34_0db0 and crt_atan2_34_0de0 replace the segment 34 CRT sin, cos and atan2 (mov dx,0x1B82 / 0x1B9A / 0x1C2A,
+ * then 34:0x1C34 or, for two operands, 34:0x1C04). Callers: 8:0x9482, 11:0x3b0c and 11:0x6a8a.
+ * What the original does, read from 34:0x1410..0x1425, 0x14E9 and 0x152F..0x156F: the entry and the exit of sqrt and pow above (operand and
+ * result stores, control word, DS:0x1C9A); FSIN or FCOS of ST(0) when the word DS:0x1DF0 (the processor type; the start code sets 3) is 3 or
+ * more; atan2 takes FPATAN of the smaller by the larger of the two amounts and turns the result into the right octant with PI/2 and PI.
+ * Equivalence of the three transcendental steps (docs/CONVENTIONS.md "Floating point"): the oracle (Unicorn 2.1.4, QEMU 5.0) runs FSIN, FCOS
+ * and FPATAN as sin, cos and atan2 of the host's C library on operands rounded to doubles; the helpers call the same functions, so they agree
+ * bit for bit on one computer (diffs of 8:0x9482). A real x87, or another C library, can differ in the last bit.
+ * Not modelled (the run stops): an operand that is not finite or is 2^27 or more, two zeros, a processor type below 3. */
+static __attribute__((unused)) uint16_t trig_enter(Fp80 operand, uint16_t store_at)
+{
+  if ((pow_se(operand) & 0x7fff) >= 0x401a || g_DAT_1110_1df0 < 3) {
+    fprintf(stderr, "segment 34 sin, cos, atan2: operand or processor type is not modelled\n");
+    abort();
+  }
+  if (g_fp_skip_operand_store_maybe == 0) {
+    double d = fp80_to_f64(operand);
+    memcpy(LINN(store_at), &d, 8);
+  }
+  uint16_t old_cw = fp80_get_cw();
+  fp80_set_cw((uint16_t)(((old_cw & 0xff) | 0x38) | 0x1300));
+  return old_cw;
+}
+static __attribute__((unused)) Fp80 trig_leave(Fp80 result, uint16_t old_cw)
+{
+  double d = fp80_to_f64(result);
+  memcpy(g_fp_result, &d, 8);
+  *(uint8_t *)LINN(0x1c9a) = 1;
+  fp80_set_cw(old_cw);
+  return result;
+}
+static __attribute__((unused)) Fp80 crt_sin_34_0daa(Fp80 angle)
+{
+  uint16_t old_cw = trig_enter(angle, 0x1c6a);
+  return trig_leave(fp80_from_f64(sin(fp80_to_f64(angle))), old_cw);
+}
+static __attribute__((unused)) Fp80 crt_cos_34_0db0(Fp80 angle)
+{
+  uint16_t old_cw = trig_enter(angle, 0x1c6a);
+  return trig_leave(fp80_from_f64(cos(fp80_to_f64(angle))), old_cw);
+}
+static __attribute__((unused)) Fp80 crt_atan2_34_0de0(Fp80 y, Fp80 x)
+{
+  Fp80 zero = fp80_from_i32(0), pi, half_pi;
+  const uint32_t digits[] = {0x2168c235u, 0xc90fdaa2u};
+  uint16_t pi_exponent = 0x4000, half_exponent = 0x3fff;
+  memcpy(&pi, digits, 8);
+  memcpy((uint8_t *)&pi + 8, &pi_exponent, 2);
+  memcpy(&half_pi, digits, 8);
+  memcpy((uint8_t *)&half_pi + 8, &half_exponent, 2);
+  uint16_t old_cw = trig_enter(y, 0x1c6a);
+  (void)trig_enter(x, 0x1c72);
+  bool x_negative = (pow_se(x) & 0x8000) != 0, y_negative = (pow_se(y) & 0x8000) != 0;
+  Fp80 angle;
+  if (extF80_eq(x, zero)) {
+    if (extF80_eq(y, zero)) {
+      fprintf(stderr, "34:0x0de0: atan2(0, 0) (domain error) is not modelled\n");
+      abort();
+    }
+    angle = y_negative ? fp80_sub(zero, half_pi) : half_pi;
+  } else if (extF80_eq(y, zero)) {
+    angle = x_negative ? pi : zero;
+  } else {
+    double across = fabs(fp80_to_f64(x)), up = fabs(fp80_to_f64(y));
+    if (across < up) angle = fp80_sub(half_pi, fp80_from_f64(atan2(across, up)));
+    else angle = fp80_from_f64(atan2(up, across));
+    if (x_negative) angle = fp80_sub(pi, angle);
+    if (y_negative) angle = fp80_sub(zero, angle);
+  }
+  return trig_leave(angle, old_cw);
+}
+
 #endif /* STARS_SRC_CRT34_H */

@@ -69,7 +69,7 @@ static inline uint32_t dsfp(uint16_t off) { return MK_FP(MEM_SEL_DGROUP, off); }
 /* IDIV r/m16 of the sign-extended value num (CWD) by den: the original traps (#DE) on a zero divisor
  * and on a quotient that does not fit (CONVENTIONS rule b); the C version stops with a message. `where`
  * is the offset in segment 5 of the instruction. */
-static int16_t idiv16(int16_t num, int16_t den, uint16_t where)
+static int16_t idiv16_at(int16_t num, int16_t den, uint16_t where)
 {
   if (den == 0 || (num == -32768 && den == -1)) {
     fprintf(stderr, "5:0x%04x: divide error (IDIV16 %d / %d)\n", where, num, den);
@@ -276,10 +276,10 @@ uint16_t hit_test_info_zone(uint16_t hwnd, int16_t x, int16_t y)
     else mode = (drd8(0x4b82) & 2) ? 2 : 0;
   }
   GetClientRect(hwnd, MK_FP(rt_ss, (uint16_t)(rt_bp - 0xa)));
-  int16_t left = BP_LOCAL(int16_t, -0xa);
-  int16_t top = BP_LOCAL(int16_t, -8);
-  int16_t right = BP_LOCAL(int16_t, -6);
-  int16_t bottom = BP_LOCAL(int16_t, -4);
+  int16_t left = BP_LOCAL(int16_ua, -0xa);
+  int16_t top = BP_LOCAL(int16_ua, -8);
+  int16_t right = BP_LOCAL(int16_ua, -6);
+  int16_t bottom = BP_LOCAL(int16_ua, -4);
   int16_t h = (int16_t)drd16(0x267a);
   top = S16(top + 2 * h);
   if (S16(top - 5) > y && y > 4 && S16(right - 4) > x && S16(right - top) < x) {
@@ -293,17 +293,17 @@ uint16_t hit_test_info_zone(uint16_t hwnd, int16_t x, int16_t y)
     }
     if (!boxes) {
       if (drd16(0x4b84) == 0xffff) { ret = 0; goto done; }
-      uint16_t rec = CALL_ORIG(7, 0x0358, FAR_CDECL, 2, drd16(0x4b84), (uint16_t)(rt_bp - 0x42)) & 0xffff;
+      uint16_t rec = CALL(planet_record_io, drd16(0x4b84), (uint16_t)(rt_bp - 0x42)) & 0xffff;
       if (rec == 0) { ret = 0; goto done; }
-      uint16_t owner = BP_LOCAL(uint16_t, -0x40);
+      uint16_t owner = BP_LOCAL(uint16_ua, -0x40);
       uint8_t flags = BP_LOCAL(uint8_t, -0x3d);
       top = S16(top - 4);
-      int16_t n = S16(idiv16(S16(bottom - 4 * h - top - 2), 6, 0x2920) + 1) & (int16_t)0xfffe;
+      int16_t n = S16(idiv16_at(S16(bottom - 4 * h - top - 2), 6, 0x2920) + 1) & (int16_t)0xfffe;
       int16_t di = S16(2 * h + top);
       if (di > y) {
         if (top >= y) { ret = 0; goto done; }
         if (S16(right - 0x18) > x) {
-          if (owner != drd16(0x014c) && idiv16(S16(right * 3), 5, 0x295e) < x && S16(di - h) <= y && owner != 0xffff) {
+          if (owner != drd16(0x014c) && idiv16_at(S16(right * 3), 5, 0x295e) < x && S16(di - h) <= y && owner != 0xffff) {
             ret = 0xa;
             goto done;
           }
@@ -314,12 +314,12 @@ uint16_t hit_test_info_zone(uint16_t hwnd, int16_t x, int16_t y)
         goto done;
       }
       if (S16(di + 3 * n) > y) {
-        ret = (uint16_t)(idiv16(S16(y - di), n, 0x29a8) + 6);
+        ret = (uint16_t)(idiv16_at(S16(y - di), n, 0x29a8) + 6);
         goto done;
       }
       di = S16(di + S16(h >> 1) + 3 * n + 1);
       if (S16(di + 3 * n) > y) {
-        ret = (uint16_t)(idiv16(S16(y - di), n, 0x29cd) + 1);
+        ret = (uint16_t)(idiv16_at(S16(y - di), n, 0x29cd) + 1);
         goto done;
       }
       ret = 5;
@@ -368,36 +368,36 @@ void invalidate_info_areas(void)
   GetClientRect(hwnd, MK_FP(rt_ss, (uint16_t)(rt_bp - 0xe)));
   uint16_t dc = GetDC(hwnd);
   uint16_t old = SelectObject(dc, drd16(0x292e));
-  uint16_t s1 = (uint16_t)CALL_ORIG(8, 0x8df4, FAR_CDECL, 1, 0x223);
+  uint16_t s1 = CALL16(string_by_number, 0x223);
   uint16_t w1 = (uint16_t)((uint16_t)GetTextExtent(dc, dsfp(s1), 5) + 6);
-  BP_LOCAL(uint16_t, -0xa) = (uint16_t)(BP_LOCAL(uint16_t, -0xa) - w1);
+  BP_LOCAL(uint16_ua, -0xa) = (uint16_t)(BP_LOCAL(uint16_ua, -0xa) - w1);
   (void)SelectObject(dc, drd16(0x2930));
-  uint16_t s2 = (uint16_t)CALL_ORIG(8, 0x8df4, FAR_CDECL, 1, 0x224);
+  uint16_t s2 = CALL16(string_by_number, 0x224);
   uint16_t w2 = (uint16_t)((uint16_t)GetTextExtent(dc, dsfp(s2), 0x15) + 6);
   uint16_t txt = drd16(0x0490);
   uint16_t w3 = (uint16_t)((uint16_t)GetTextExtent(dc, dsfp(txt), (int16_t)ds_strlen(txt)) + 6);
   uint16_t add;
-  if ((int16_t)(uint16_t)(w3 << 2) > (int16_t)BP_LOCAL(uint16_t, -0xa)) {
+  if ((int16_t)(uint16_t)(w3 << 2) > (int16_t)BP_LOCAL(uint16_ua, -0xa)) {
     add = (uint16_t)((uint16_t)GetTextExtent(dc, dsfp(drd16(0x0490)), 4) + 6);
   } else {
     add = w3;
   }
-  BP_LOCAL(uint16_t, -0xe) = (uint16_t)(BP_LOCAL(uint16_t, -0xe) + add);
+  BP_LOCAL(uint16_ua, -0xe) = (uint16_t)(BP_LOCAL(uint16_ua, -0xe) + add);
   (void)SelectObject(dc, old);
   ReleaseDC(hwnd, dc);
   uint16_t h = drd16(0x267a);
-  BP_LOCAL(uint16_t, -0xc) = (uint16_t)(BP_LOCAL(uint16_t, -0xc) + (uint16_t)((uint16_t)(h - 2) * 2));
-  BP_LOCAL(uint16_t, -0x14) = (uint16_t)(BP_LOCAL(uint16_t, -0xc) + 2);
-  BP_LOCAL(uint16_t, -0x10) = (uint16_t)(BP_LOCAL(uint16_t, -0x14) + h);
-  BP_LOCAL(uint16_t, -0x12) = BP_LOCAL(uint16_t, -0xa);
-  BP_LOCAL(uint16_t, -0x16) = (uint16_t)(BP_LOCAL(uint16_t, -0x12) - w2);
+  BP_LOCAL(uint16_ua, -0xc) = (uint16_t)(BP_LOCAL(uint16_ua, -0xc) + (uint16_t)((uint16_t)(h - 2) * 2));
+  BP_LOCAL(uint16_ua, -0x14) = (uint16_t)(BP_LOCAL(uint16_ua, -0xc) + 2);
+  BP_LOCAL(uint16_ua, -0x10) = (uint16_t)(BP_LOCAL(uint16_ua, -0x14) + h);
+  BP_LOCAL(uint16_ua, -0x12) = BP_LOCAL(uint16_ua, -0xa);
+  BP_LOCAL(uint16_ua, -0x16) = (uint16_t)(BP_LOCAL(uint16_ua, -0x12) - w2);
   InvalidateRect(hwnd, MK_FP(rt_ss, (uint16_t)(rt_bp - 0x16)), 1);
-  uint16_t bot = BP_LOCAL(uint16_t, -8);
-  int16_t rows = idiv16(S16(bot - (uint16_t)(h << 2) - BP_LOCAL(uint16_t, -0xc) - 2), 6, 0x0432);
+  uint16_t bot = BP_LOCAL(uint16_ua, -8);
+  int16_t rows = idiv16_at(S16(bot - (uint16_t)(h << 2) - BP_LOCAL(uint16_ua, -0xc) - 2), 6, 0x0432);
   uint16_t di = (uint16_t)((uint16_t)(rows + 1) & 0xfffe);
   uint16_t t = (uint16_t)(3 * di + (uint16_t)(((int16_t)(uint16_t)(5 * h)) >> 1) + 1);
-  BP_LOCAL(uint16_t, -0xc) = (uint16_t)(BP_LOCAL(uint16_t, -0xc) + t);
-  BP_LOCAL(uint16_t, -8) = (uint16_t)(3 * di + BP_LOCAL(uint16_t, -0xc));
+  BP_LOCAL(uint16_ua, -0xc) = (uint16_t)(BP_LOCAL(uint16_ua, -0xc) + t);
+  BP_LOCAL(uint16_ua, -8) = (uint16_t)(3 * di + BP_LOCAL(uint16_ua, -0xc));
   InvalidateRect(hwnd, MK_FP(rt_ss, (uint16_t)(rt_bp - 0xe)), 0);
   FRAME_LEAVE();
 }
@@ -445,21 +445,21 @@ void update_info_header(uint16_t hwnd)
   uint16_t suffix = 0;
   if (mode & 1) {
     if (drd16(0x4b84) != 0xffff) {
-      src = (uint16_t)CALL_ORIG(7, 0x1cce, FAR_CDECL, 1, drd16(0x4b84));
+      src = CALL16(table_string_text, drd16(0x4b84));
       suffix = 0x4ec;
     }
   } else if (mode & 2) {
     if (drd16(0x4b86) != 0xffff) {
       uint16_t slot = (uint16_t)(drd16(0x4b86) << 2);
       uint32_t fleet = rd32(drd16(0x00bc), (uint16_t)(slot + drd16(0x00ba)));
-      src = (uint16_t)CALL_ORIG(7, 0x1a70, FAR_CDECL, 1, rd16(FP_SEG(fleet), FP_OFF(fleet)));
+      src = CALL16(fleet_description, rd16(FP_SEG(fleet), FP_OFF(fleet)));
       suffix = 0x4f5;
     }
   } else if (mode & 8) {
     if (drd16(0x4b8a) != 0xffff) {
       flag = 1;
       uint16_t at = (uint16_t)(drd16(DS_MO_OFF) + (uint16_t)(drd16(0x4b8a) * 0x12));
-      src = (uint16_t)CALL_ORIG(7, 0x1902, FAR_CDECL, 1, rd16(drd16(DS_MO_SEG), at));
+      src = CALL16(map_object_description, rd16(drd16(DS_MO_SEG), at));
       suffix = 0x4fe;
     }
   }
@@ -474,7 +474,7 @@ void update_info_header(uint16_t hwnd)
     shown = 0;
     if ((b1 & 0xe0) == 0 && rd8(seg, (uint16_t)(at + 0xc)) == 0 && (uint16_t)((b1 & 0x1e) >> 1) == drd16(0x014c)) {
       uint16_t player = (uint16_t)((b1 & 0x1e) >> 1);
-      if ((uint16_t)CALL_ORIG(28, 0x21ee, FAR_CDECL, 2, (uint16_t)(0x5a64 + player * 0xc0), 0xe) == 5) shown = 1;
+      if (CALL16(race_attribute, (uint16_t)(0x5a64 + player * 0xc0), 0xe) == 5) shown = 1;
     }
   }
   if (shown != 0) {
@@ -483,14 +483,14 @@ void update_info_header(uint16_t hwnd)
   }
   GetClientRect(hwnd, MK_FP(rt_ss, (uint16_t)(rt_bp - 0xc)));
   uint16_t h = drd16(0x267a);
-  (void)SetWindowPos(drd16(0x573c), 0, 0x50, S16(0 - (uint16_t)(2 * h - BP_LOCAL(uint16_t, -6))),
-                     S16(BP_LOCAL(uint16_t, -8) - 0x58), S16(h + 4), shown == 0 ? 0x84 : 0x44);
+  (void)SetWindowPos(drd16(0x573c), 0, 0x50, S16(0 - (uint16_t)(2 * h - BP_LOCAL(uint16_ua, -6))),
+                     S16(BP_LOCAL(uint16_ua, -8) - 0x58), S16(h + 4), shown == 0 ? 0x84 : 0x44);
   FRAME_LEAVE();
 }
 
 /* idiv for the 32-bit divisions of 5:0x3a72 (CDQ; IDIV r/m32): the original traps (#DE) on a zero divisor
  * and on a quotient that does not fit; the C version stops with a message (CONVENTIONS rule b). */
-static int32_t idiv32(int32_t num, int32_t den, uint16_t where)
+static int32_t idiv32_at(int32_t num, int32_t den, uint16_t where)
 {
   if (den == 0 || (num == INT32_MIN && den == -1)) {
     fprintf(stderr, "5:0x%04x: divide error (IDIV32 %d / %d)\n", where, num, den);
@@ -521,7 +521,7 @@ void planet_mineral_output(uint16_t off, uint16_t seg, uint16_t out, uint32_t d,
   int32_t rate, factor;                          /* [BP-0x18], [BP-0x14] */
   uint16_t owner = rd16(seg, (uint16_t)(off + 2));
   if ((int16_t)owner != -1) {
-    uint16_t r = (uint16_t)CALL_ORIG(28, 0x21ee, FAR_CDECL, 2, (uint16_t)(0x5a64 + owner * 0xc0), 0xe);
+    uint16_t r = CALL16(race_attribute, (uint16_t)(0x5a64 + owner * 0xc0), 0xe);
     special = (r == 8) ? 1 : 0;
   }
   if (d == 0xffffffffu) {
@@ -532,8 +532,7 @@ void planet_mineral_output(uint16_t off, uint16_t seg, uint16_t out, uint32_t d,
     }
     rate = (int32_t)(int16_t)(uint16_t)CALL_ORIG(9, 0x4b0c, FAR_CDECL, 2, off, seg);
     if (special == 0) {
-      factor = (int32_t)(int16_t)(uint16_t)CALL_ORIG(28, 0x21ee, FAR_CDECL, 2,
-                                                     (uint16_t)(0x5a64 + rd16(seg, (uint16_t)(off + 2)) * 0xc0), 4);
+      factor = (int32_t)(int16_t)CALL16(race_attribute, (uint16_t)(0x5a64 + rd16(seg, (uint16_t)(off + 2)) * 0xc0), 4);
     } else {
       factor = 10;
     }
@@ -551,19 +550,19 @@ void planet_mineral_output(uint16_t off, uint16_t seg, uint16_t out, uint32_t d,
     }
     int32_t prod = imul32((int32_t)cnt, rate);                          /* [BP-4] */
     int32_t amount;                                                     /* [BP-8] */
-    if (si == 0) amount = idiv32(imul32(factor, prod), 10, 0x3bb6);
+    if (si == 0) amount = idiv32_at(imul32(factor, prod), 10, 0x3bb6);
     else amount = prod;
     int32_t rem = amount - (amount / 100) * 100;                        /* IDIV 100: remainder takes the sign of the dividend */
-    int32_t whole = idiv32(amount, 100, 0x3bd1);
+    int32_t whole = idiv32_at(amount, 100, 0x3bd1);
     amount = whole;
     if (rem != 0 && (drd8(0x0790) & 2) != 0) {
-      uint16_t r = (uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0x64);
+      uint16_t r = CALL16(random_below, 0x64);
       if ((int16_t)r < (int16_t)(uint16_t)rem) amount = (int32_t)((uint32_t)amount + 1);
     }
     dwr32(outc, (uint32_t)amount);
     if (flag != 0) {
       wr32(seg, fld, rd32(seg, fld) + (uint32_t)amount);
-      prod = idiv32(prod, 100, 0x3c3a);
+      prod = idiv32_at(prod, 100, 0x3c3a);
       if (prod > 0) {
         for (;;) {
           if (rd8(seg, (uint16_t)(off + 9 + k)) <= 1) break;
@@ -574,10 +573,10 @@ void planet_mineral_output(uint16_t off, uint16_t seg, uint16_t out, uint32_t d,
           if (count > 0x64) divisor = 0x64;
           else if (count < 5) divisor = 0xa;
           else if (count < 0x19) divisor = 0x19;
-          int32_t t = idiv32(idiv32(imul32((int32_t)conc, 0x30d4), 0x100, 0x3ce4), divisor, 0x3ce9);   /* [BP-0x10] */
+          int32_t t = idiv32_at(idiv32_at(imul32((int32_t)conc, 0x30d4), 0x100, 0x3ce4), divisor, 0x3ce9);   /* [BP-0x10] */
           if (t > prod) {
-            int32_t q2 = idiv32(0x30d4, divisor, 0x3d2c);
-            t = idiv32(imul32(t - prod, 256), q2, 0x3d42);
+            int32_t q2 = idiv32_at(0x30d4, divisor, 0x3d2c);
+            t = idiv32_at(imul32(t - prod, 256), q2, 0x3d42);
             if (t < 1) t = 1;
             if (!(t < (int32_t)conc)) t = (int32_t)(conc - 1);
             wr8(seg, (uint16_t)(off + 6 + k), (uint8_t)t);
@@ -606,11 +605,11 @@ void planet_mineral_output(uint16_t off, uint16_t seg, uint16_t out, uint32_t d,
       uint32_t wp = rd32(fseg, (uint16_t)(fdi + 0x64));
       if ((rd8((uint16_t)(wp >> 16), (uint16_t)((uint16_t)wp + 0xa)) & 0xf) != 3) continue;
       const uint16_t wargs[2] = {fdi, fseg};
-      d = rt_call_far(MK_FP(SEG_SEL(16), 0x193e), FAR_CDECL, wargs, 2);
+      d = rt_call_far((uint32_t)FN_fleet_mining_rate, FAR_CDECL, wargs, 2);
       if ((int16_t)(uint16_t)(d >> 16) < 0) continue;
       if (d == 0) continue;
       const uint16_t rargs[6] = {off, seg, (uint16_t)(rt_bp - 0x18), (uint16_t)d, (uint16_t)(d >> 16), flag};
-      (void)rt_call_far(MK_FP(SEG_SEL(5), 0x3a72), FAR_CDECL, rargs, 6);
+      (void)rt_call_far((uint32_t)FN_planet_mineral_output, FAR_CDECL, rargs, 6);
       for (uint16_t k = 0; k < 3; k++) {
         dwr32((uint16_t)(out + 4 * k), drd32((uint16_t)(out + 4 * k)) + rd32(rt_ss, (uint16_t)(rt_bp - 0x18 + 4 * k)));
       }
@@ -694,7 +693,7 @@ void popup_things_at_place(uint16_t hwnd, uint32_t pt)
             separator = 1;
           }
           if (drd16(0x4b80) == 8) {
-            if (idiv16(S16(di - base), 0x12, 0x38af) == (int16_t)drd16(0x4b8a)) sel = n;
+            if (idiv16_at(S16(di - base), 0x12, 0x38af) == (int16_t)drd16(0x4b8a)) sel = n;
           }
           wr16(rt_ss, MENU_ITEM(n), rd16(mseg, di));
           wr16(rt_ss, (uint16_t)(MENU_ITEM(n) + 2), 0x2000);
@@ -704,8 +703,7 @@ void popup_things_at_place(uint16_t hwnd, uint32_t pt)
       } while (di < end);
     }
   }
-  int16_t chosen = (int16_t)(uint16_t)rt_call_far(MK_FP(SEG_SEL(24), 0x0e24), FAR_CDECL,
-      (const uint16_t[]){hwnd, (uint16_t)pt, (uint16_t)(pt >> 16), n, (uint16_t)(rt_bp - 0x1b6), 0, sel, 1}, 8);
+  int16_t chosen = (int16_t)CALL16(popup_menu_choose, hwnd, (uint16_t)pt, (uint16_t)(pt >> 16), n, (uint16_t)(rt_bp - 0x1b6), 0, sel, 1);
   if (chosen < 0) {
     FRAME_LEAVE();
     return;
@@ -750,20 +748,20 @@ void popup_things_at_place(uint16_t hwnd, uint32_t pt)
         bx = (uint16_t)(bx + 0x12);
       } while (bx < end);
     }
-    wr16(rt_ss, (uint16_t)(rt_bp - 0x18), (uint16_t)idiv16(S16(bx - drd16(DS_MO_OFF)), 0x12, 0x39e5));
+    wr16(rt_ss, (uint16_t)(rt_bp - 0x18), (uint16_t)idiv16_at(S16(bx - drd16(DS_MO_OFF)), 0x12, 0x39e5));
     si = rd16(mseg, bx);
     mine = false;
   } else {
     kind = 1;
     wr16(rt_ss, (uint16_t)(rt_bp - 0x22), 1);
     si = drd16(0x4b84);
-    uint32_t rec = CALL_ORIG(7, 0x01e4, FAR_CDECL, 1, si);
+    uint32_t rec = CALL(planet_by_id, si);
     mine = rd16((uint16_t)(rec >> 16), (uint16_t)((uint16_t)rec + 2)) == drd16(0x014c);
   }
   (void)CALL_ORIG(11, 0x62f2, FAR_CDECL, 2, (uint16_t)(rt_bp - 0x26), 2);
   if (mine) {
     (void)CALL_ORIG(11, 0x4eaa, FAR_CDECL, 2, 0, 0);
-    (void)CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, kind, si);
+    (void)CALL(select_object, kind, si);
     (void)CALL_ORIG(11, 0x4eaa, FAR_CDECL, 2, 0, 1);
   }
   FRAME_LEAVE();
@@ -779,15 +777,14 @@ static uint16_t strlen_far(uint16_t seg, uint16_t off)
 
 /* Frame (BP-relative) accessors for 5:0x2ab4. */
 #define LB(o) BP_LOCAL(uint8_t, (o))
-#define LW(o) BP_LOCAL(uint16_t, (o))
-#define LD(o) BP_LOCAL(uint32_t, (o))
+#define LW(o) BP_LOCAL(uint16_ua, (o))
+#define LD(o) BP_LOCAL(uint32_ua, (o))
 #define BPN(o) ((uint16_t)(rt_bp + (o)))
 
 /* The descriptor DS:0x0BC0 of the clicked thing is shown with 24:0x091e (window DS:0x0154, the point). */
 static void show_descriptor(uint32_t pt)
 {
-  (void)rt_call_far(MK_FP(SEG_SEL(24), 0x091e), FAR_CDECL,
-      (const uint16_t[]){drd16(0x0154), (uint16_t)pt, (uint16_t)(pt >> 16)}, 3);
+  (void)CALL(show_info_popup, drd16(0x0154), (uint16_t)pt, (uint16_t)(pt >> 16));
 }
 
 /* _wsprintf with one variable word, as in 13:0x0fb8: the argument sits below the frame. */
@@ -819,14 +816,14 @@ void info_on_click(uint32_t pt, uint16_t msg, uint16_t wparam)
   FRAME_ENTER_REGS(0x254, 2);
   (void)wparam;
   const uint16_t zargs[3] = {drd16(0x0154), (uint16_t)pt, (uint16_t)(pt >> 16)};
-  uint16_t zone = (uint16_t)rt_call_far(MK_FP(SEG_SEL(5), 0x2840), FAR_CDECL, zargs, 3);
+  uint16_t zone = (uint16_t)rt_call_far((uint32_t)FN_hit_test_info_zone, FAR_CDECL, zargs, 3);
   if (msg == 0x204 && zone != 9 && zone != 0xb) goto done;
   if ((uint16_t)(zone - 1) > 0xd) goto done;
   switch (zone) {
   case 1:
   case 2:
   case 3: {
-    (void)CALL_ORIG(7, 0x0358, FAR_CDECL, 2, drd16(0x4b84), BPN(-0x60));
+    (void)CALL(planet_record_io, drd16(0x4b84), BPN(-0x60));
     dwr16(0xbc0, 1);
     dwr16(0xbc2, (uint16_t)(zone - 1));
     dwr16(0xbc4, 0);
@@ -841,7 +838,7 @@ void info_on_click(uint32_t pt, uint16_t msg, uint16_t wparam)
     dwr32(0xbca, LD((int16_t)(-0x48 + 4 * zone)));
     {
       const uint16_t a[6] = {BPN(-0x60), rt_ss, BPN(-0x1c), 0xffff, 0xffff, 0};
-      (void)rt_call_far(MK_FP(SEG_SEL(5), 0x3a72), FAR_CDECL, a, 6);
+      (void)rt_call_far((uint32_t)FN_planet_mineral_output, FAR_CDECL, a, 6);
     }
     dwr32(0xbd2, LD((int16_t)(-0x20 + 4 * zone)));
     if ((int16_t)LW(-0x5e) != -1) break;
@@ -860,12 +857,12 @@ void info_on_click(uint32_t pt, uint16_t msg, uint16_t wparam)
             uint32_t wp = rd32(fs, (uint16_t)(fo + 0x64));
             if ((rd8((uint16_t)(wp >> 16), (uint16_t)((uint16_t)wp + 0xa)) & 0xf) == 3) {
               const uint16_t wa[2] = {fo, fs};
-              uint32_t w = rt_call_far(MK_FP(SEG_SEL(16), 0x193e), FAR_CDECL, wa, 2);
+              uint32_t w = rt_call_far((uint32_t)FN_fleet_mining_rate, FAR_CDECL, wa, 2);
               LW(-8) = (uint16_t)w;
               LW(-6) = (uint16_t)(w >> 16);
               if (!((int16_t)(w >> 16) < 0) && w != 0) {
                 const uint16_t a[6] = {BPN(-0x60), rt_ss, BPN(-0x28), (uint16_t)w, (uint16_t)(w >> 16), 0};
-                (void)rt_call_far(MK_FP(SEG_SEL(5), 0x3a72), FAR_CDECL, a, 6);
+                (void)rt_call_far((uint32_t)FN_planet_mineral_output, FAR_CDECL, a, 6);
                 LD(-0xe) = LD(-0xe) + LD((int16_t)(-0x2c + 4 * (int16_t)LW(-0x10)));
               }
             }
@@ -896,8 +893,7 @@ void info_on_click(uint32_t pt, uint16_t msg, uint16_t wparam)
       di = (uint16_t)(di + 1);
       LW(-2) = (uint16_t)(LW(-2) + 0xa);
     } while (LW(-2) < BPN(-0x2a));
-    int16_t chosen = (int16_t)(uint16_t)rt_call_far(MK_FP(SEG_SEL(24), 0x0e24), FAR_CDECL,
-        (const uint16_t[]){drd16(0x0154), (uint16_t)pt, (uint16_t)(pt >> 16), 9, 0, BPN(-0x2a), LW(-6), 1}, 8);
+    int16_t chosen = (int16_t)CALL16(popup_menu_choose, drd16(0x0154), (uint16_t)pt, (uint16_t)(pt >> 16), 9, 0, BPN(-0x2a), LW(-6), 1);
     LW(-4) = (uint16_t)chosen;
     if (chosen == -1) goto done;
     LW(-0x254) = LW((int16_t)(-0x18 + 2 * (uint16_t)chosen));
@@ -911,7 +907,7 @@ void info_on_click(uint32_t pt, uint16_t msg, uint16_t wparam)
   case 6:
   case 7:
   case 8: {
-    (void)CALL_ORIG(7, 0x0358, FAR_CDECL, 2, drd16(0x4b84), BPN(-0x4e));
+    (void)CALL(planet_record_io, drd16(0x4b84), BPN(-0x4e));
     dwr16(0xbc0, 5);
     dwr16(0xbc2, LW(-0x4e));
     uint16_t k = (uint16_t)(zone - 6);
@@ -944,7 +940,7 @@ void info_on_click(uint32_t pt, uint16_t msg, uint16_t wparam)
   case 9: {
     if (msg == 0x204) {
       const uint16_t pa[3] = {drd16(0x0154), (uint16_t)pt, (uint16_t)(pt >> 16)};
-      (void)rt_call_far(MK_FP(SEG_SEL(5), 0x3774), FAR_CDECL, pa, 3);
+      (void)rt_call_far((uint32_t)FN_popup_things_at_place, FAR_CDECL, pa, 3);
       goto done;
     }
     /* The selection is copied to BP-0x1A (key dword, then the words DS:0x4B80 kind -> BP-0x16, 0x4B82
@@ -1035,7 +1031,7 @@ l_2fc8:
     LW(-0x16) = 1;
     LW(-6) = LW(-0x12);
     {
-      uint32_t rec = CALL_ORIG(7, 0x01e4, FAR_CDECL, 1, LW(-6));
+      uint32_t rec = CALL(planet_by_id, LW(-6));
       di = (rec != 0 && rd16((uint16_t)(rec >> 16), (uint16_t)((uint16_t)rec + 2)) == drd16(0x014c)) ? 1 : 0;
     }
 l_2f77:
@@ -1043,14 +1039,14 @@ l_2f77:
     (void)CALL_ORIG(11, 0x62f2, FAR_CDECL, 2, BPN(-0x1a), 2);
     if (di == 0) goto done;
     (void)CALL_ORIG(11, 0x4eaa, FAR_CDECL, 2, 0, 0);
-    (void)CALL_ORIG(9, 0x2a74, FAR_CDECL, 2, LW(-0x16), LW(-6));
+    (void)CALL(select_object, LW(-0x16), LW(-6));
     (void)CALL_ORIG(11, 0x4eaa, FAR_CDECL, 2, 0, 1);
     goto done;
   }
   case 10: {
     uint16_t player;
     if (drd16(0x4b80) == 1) {
-      uint32_t rec = CALL_ORIG(7, 0x01e4, FAR_CDECL, 1, drd16(0x4b84));
+      uint32_t rec = CALL(planet_by_id, drd16(0x4b84));
       LW(-2) = (uint16_t)(rec >> 16);
       player = rd16((uint16_t)(rec >> 16), (uint16_t)((uint16_t)rec + 2));
     } else if (drd16(0x4b80) == 8) {
@@ -1097,8 +1093,7 @@ l_2f77:
       }
       uint16_t si = LW(-0xe);
       if ((int16_t)si > 1) {
-        int16_t chosen = (int16_t)(uint16_t)rt_call_far(MK_FP(SEG_SEL(24), 0x0e24), FAR_CDECL,
-            (const uint16_t[]){drd16(0x0154), (uint16_t)pt, (uint16_t)(pt >> 16), si, 0, BPN(-0x52), 0xffff, 1}, 8);
+        int16_t chosen = (int16_t)CALL16(popup_menu_choose, drd16(0x0154), (uint16_t)pt, (uint16_t)(pt >> 16), si, 0, BPN(-0x52), 0xffff, 1);
         si = (uint16_t)chosen;
         if (chosen == -1) goto done;
       } else {
@@ -1130,7 +1125,7 @@ l_2f77:
     break;
   case 13: {
     dwr16(0xbc0, 0xb);
-    uint32_t rec = CALL_ORIG(7, 0x01e4, FAR_CDECL, 1, drd16(0x4b84));
+    uint32_t rec = CALL(planet_by_id, drd16(0x4b84));
     uint16_t ro = (uint16_t)rec, rs = (uint16_t)(rec >> 16);
     LW(-2) = rs;
     uint16_t idx = (uint16_t)((rd8(rs, (uint16_t)(ro + 0x2c)) & 0xf) * 0x8d);
@@ -1148,7 +1143,7 @@ l_2f77:
     uint16_t item = rd8(drd16(DS_MO_SEG), (uint16_t)(drd16(DS_MO_OFF) + at + 0xc));
     LW(-6) = (uint16_t)(drd8((uint16_t)(item + 0x4de)) | (LB(-5) << 8));
     LW(-8) = 0x100;
-    (void)rt_call_far(MK_FP(SEG_SEL(2), 0x50f8), FAR_CDECL, (const uint16_t[]){BPN(-8)}, 1);
+    (void)CALL(check_item_usable, BPN(-8));
     dwr16(0xbc0, 9);
     dwr32(0xbc2, LD(-8));
     dwr32(0xbc6, LD(-4));
@@ -1196,8 +1191,8 @@ static int16_t wsprintf_va(uint32_t out, uint32_t fmt, uint16_t n, const uint16_
 
 /* 8:0x8dc0 (string id, destination) copies the string of an id to the destination and returns its length;
  * 8:0x8df4 (id) returns the near string; 8:0x9398 (hdc, x, y, text, length, flag) draws a text line. */
-static uint16_t str_copy(uint16_t id, uint16_t dest) { return (uint16_t)CALL_ORIG(8, 0x8dc0, FAR_CDECL, 2, id, dest); }
-static uint16_t str_near(uint16_t id) { return (uint16_t)CALL_ORIG(8, 0x8df4, FAR_CDECL, 1, id); }
+static uint16_t str_copy(uint16_t id, uint16_t dest) { return CALL16(load_string_near, id, dest); }
+static uint16_t str_near(uint16_t id) { return CALL16(string_by_number, id); }
 #define TEXT_LINE(hdc, x, y, text, len, flag) \
   (void)CALL_ORIG(8, 0x9398, FAR_CDECL, 6, (hdc), U16(x), U16(y), U16(text), U16(len), (flag))
 /* The string id the original computes with SBB and AND AL,0xA8 from the bit 3 of DS:0x792: k when it is set,
@@ -1253,7 +1248,7 @@ static void panel_fleet(uint16_t hdc, uint16_t rect)
   uint32_t value;                                    /* [BP-0x12] */
   uint8_t kind = rd8(fs, U16(fo + 4));
   if (kind == 7 || kind == 4) {
-    value = CALL_ORIG(7, 0x4c90, FAR_CDECL, 2, fo, fs);
+    value = CALL(fleet_total_mass, fo, fs);
     uint16_t len1 = str_copy(0x219, TXTBUF);         /* [BP-0xE] */
     uint32_t ext1 = GetTextExtent(hdc, SSP(TXTBUF), (int16_t)len1);
     uint16_t len2 = str_copy(0x43, 0x5866);          /* [BP-0x26] */
@@ -1302,8 +1297,7 @@ static void panel_fleet(uint16_t hdc, uint16_t rect)
   if (rd16(fs, U16(fo + 0x62)) == 1) {
     target = str_near(0x218);
   } else {
-    target = (uint16_t)CALL_ORIG(7, 0x25ce, FAR_CDECL, 4, rd8(wseg, U16(di + 7)) & 0xf, rd16(wseg, U16(di + 4)), rd16(wseg, di),
-                                 rd16(wseg, U16(di + 2)));
+    target = CALL16(waypoint_target_text, rd8(wseg, U16(di + 7)) & 0xf, rd16(wseg, U16(di + 4)), rd16(wseg, di), rd16(wseg, U16(di + 2)));
   }
   n = WSP2(SSP(TXTBUF), SSP(BPN(-0x44)), target, MEM_SEL_DGROUP);
   (void)TextOut(hdc, I16(drd16(rect) + 0x56), I16(y), SSP(TXTBUF), n);
@@ -1327,7 +1321,7 @@ static void panel_fleet(uint16_t hdc, uint16_t rect)
   (void)TextOut(hdc, I16(drd16(rect) + 0x56), I16(y), DSP(0x5866), (int16_t)len);
   y = U16(y + h + 2);
   const uint16_t fa[2] = {fo, fs};
-  uint32_t power = rt_call_far(MK_FP(SEG_SEL(16), 0x1ca2), FAR_CDECL, fa, 2);
+  uint32_t power = rt_call_far((uint32_t)FN_fleet_beam_rating, FAR_CDECL, fa, 2);
   if ((int16_t)(power >> 16) < 0 || power == 0) return;
   uint16_t fmt = str_near(0xe4);
   n = WSP2(DSP(0x5866), MK_FP(MEM_SEL_DGROUP, fmt), (uint16_t)power, (uint16_t)(power >> 16));
@@ -1400,7 +1394,7 @@ static void panel_object(uint16_t hdc, uint16_t rect)
       (void)TextOut(hdc, I16(x), I16(y), DSP(0x5866), n);
       y = U16(y + h + 2);
       (void)str_copy(0x37d, TXTBUF);
-      uint16_t name = (uint16_t)CALL_ORIG(7, 0x1cce, FAR_CDECL, 1, rd16(mseg, U16(mo + 6)) & 0x3ff);
+      uint16_t name = CALL16(table_string_text, rd16(mseg, U16(mo + 6)) & 0x3ff);
       ds_strcat(TXTBUF, name);
       (void)TextOut(hdc, I16(x), I16(y), SSP(TXTBUF), (int16_t)ds_strlen(TXTBUF));
     }
@@ -1433,7 +1427,7 @@ static void panel_object(uint16_t hdc, uint16_t rect)
     len = str_copy(0x3be, 0x5866);
     TEXT_LINE(hdc, di, y, 0x5866, len, 0);
     if (rd16(mseg, U16(mo + 0xa)) & shl_ax_cl(1, drd16(0x014c))) {
-      uint32_t rec = CALL_ORIG(7, 0x01a0, FAR_CDECL, 1, rd16(mseg, U16(mo + 0xc)));
+      uint32_t rec = CALL(map_object_by_id, rd16(mseg, U16(mo + 0xc)));
       if (rec != 0) {
         uint16_t ro = (uint16_t)rec, rs = (uint16_t)(rec >> 16);
         n = WSP2(DSP(0x5866), SSP(TXTBUF), rd16(rs, U16(ro + 2)), rd16(rs, U16(ro + 4)));
@@ -1448,7 +1442,7 @@ static void panel_object(uint16_t hdc, uint16_t rect)
     len = str_copy(0x3bf, 0x5866);
     TEXT_LINE(hdc, x - 4, y, 0x5866, len, 0);
     const uint16_t oa[2] = {mo, mseg};
-    uint16_t r33 = (uint16_t)rt_call_far(MK_FP(SEG_SEL(33), 0x0742), FAR_CDECL, oa, 2);
+    uint16_t r33 = (uint16_t)rt_call_far((uint32_t)FN_wormhole_instability, FAR_CDECL, oa, 2);
     len = str_copy(U16(r33 + 0x3b6), 0x5866);
     (void)TextOut(hdc, I16(x), I16(y), DSP(0x5866), (int16_t)len);
     return;
@@ -1490,11 +1484,10 @@ static void panel_object(uint16_t hdc, uint16_t rect)
   (void)TextOut(hdc, I16(x), I16(y), DSP(0x5866), n);
   y = U16(y + h + 2);
   uint16_t pl = U16((rd8(mseg, U16(mo + 1)) & 0x1e) >> 1);
-  uint16_t ret28 = (uint16_t)CALL_ORIG(28, 0x21ee, FAR_CDECL, 2, U16(pl * 0xc0 + 0x5a64), 0xe);
+  uint16_t ret28 = CALL16(race_attribute, U16(pl * 0xc0 + 0x5a64), 0xe);
   uint16_t f = (ret28 == 5) ? 1 : 4;
-  uint16_t cnt = (uint16_t)rt_call_far(MK_FP(SEG_SEL(33), 0x01a0), FAR_CDECL,
-                                       (const uint16_t[]){rd16(mseg, U16(mo + 2)), rd16(mseg, U16(mo + 4)), rd16(mseg, U16(mo + 6)),
-                                                          rd16(mseg, U16(mo + 8))}, 4);
+  uint16_t cnt = CALL16(fn_33_01a0, rd16(mseg, U16(mo + 2)), rd16(mseg, U16(mo + 4)), rd16(mseg, U16(mo + 6)),
+                                                          rd16(mseg, U16(mo + 8)));
   int32_t v = (int32_t)(int16_t)U16((uint16_t)((int32_t)(int16_t)cnt * (int32_t)f) + 2);          /* [BP-0xC] */
   if (v > 0x32) v = 0x32;
   if (rd8(mseg, U16(mo + 0xd)) != 0) v += 0x19;
@@ -1523,13 +1516,13 @@ static int16_t panel_planet(uint16_t hdc, uint16_t rect)
   const uint16_t h = drd16(0x267a);
   const uint16_t REC = BPN(-0xa8);
   if (drd16(0x4b84) == 0xffff) return 1;
-  if ((uint16_t)CALL_ORIG(7, 0x0358, FAR_CDECL, 2, drd16(0x4b84), REC) == 0) return 1;
+  if (CALL16(planet_record_io, drd16(0x4b84), REC) == 0) return 1;
   uint16_t narrow = 0;                                                  /* [BP-0x30] */
   rep_movs(rt_ss, BPN(-0x1b8), MEM_SEL_DGROUP, U16(drd16(0x014c) * 0xc0 + 0x5a64), 0xc0);
   rep_movs(rt_ss, BPN(-0x54), MEM_SEL_DGROUP, rect, 8);
   {
     uint16_t cur = drd16(0x014c), owner = LW(-0xa6);
-    uint16_t t = (uint16_t)CALL_ORIG(28, 0x21ee, FAR_CDECL, 2, U16(cur * 0xc0 + 0x5a64), 0xe);
+    uint16_t t = CALL16(race_attribute, U16(cur * 0xc0 + 0x5a64), 0xe);
     if (t == 3 && (int16_t)owner != -1) {
       if (owner == cur || drd8(U16(owner + cur * 0xc0 + 0x5ad4)) == 1) {
         for (uint16_t k = 0; k < 3; k++) {   /* the race ranges of the planet's owner replace the player's */
@@ -1550,7 +1543,7 @@ static int16_t panel_planet(uint16_t hdc, uint16_t rect)
   }
   const uint16_t valx = U16(si + LW(-0x54));                                                          /* [BP-0x20] */
   const uint16_t rightx = U16(LW(-0x50) - titlew);                                                    /* [BP-0x2a] */
-  const uint16_t rowh = U16((uint16_t)(idiv16(I16(LW(-0x4e) - (uint16_t)(h << 2) - LW(-0x52) - 2), 6, 0x1884) + 1) & 0xfffe);
+  const uint16_t rowh = U16((uint16_t)(idiv16_at(I16(LW(-0x4e) - (uint16_t)(h << 2) - LW(-0x52) - 2), 6, 0x1884) + 1) & 0xfffe);
   const uint16_t rows3 = U16(3 * rowh);                                                               /* [BP-0x1d4] */
   uint16_t y = U16(LW(-0x52) + 2);                                                                    /* [BP-0x28] */
   if (LB(-0xa3) & 2) {                                       /* a star base: its small picture */
@@ -1578,7 +1571,7 @@ static int16_t panel_planet(uint16_t hdc, uint16_t rect)
     (void)TextOut(hdc, I16(valx + ew), I16(y), DSP(0x5866), (int16_t)len);
     if (narrow == 0) {
       ew = U16(ew + (uint16_t)GetTextExtent(hdc, DSP(0x5866), (int16_t)len));
-      int16_t best = (int16_t)(uint16_t)CALL_ORIG(9, 0x462a, FAR_CDECL, 3, REC, rt_ss, drd16(0x014c));
+      int16_t best = (int16_t)CALL16(planet_value_for_player, REC, rt_ss, drd16(0x014c));
       if (best > hab) {
         if (best > 0) (void)SetTextColor(hdc, best > 10 ? 0x00007f00u : 0x00007f7fu);
         len = (uint16_t)WSP1(DSP(0x5866), DSP(0x4ca), best);
@@ -1617,7 +1610,7 @@ static int16_t panel_planet(uint16_t hdc, uint16_t rect)
     (void)SetTextColor(hdc, 0xff);
     pushw(0);
     pushw(0);
-    uint16_t nm = (uint16_t)CALL_ORIG(7, 0x0b84, FAR_CDECL, 6, LW(-0xa6), 0, 1, 0, 0, 0);
+    uint16_t nm = CALL16(format_player_name, LW(-0xa6), 0, 1, 0, 0, 0);
     (void)CALL_ORIG(8, 0x9398, FAR_CDECL, 4, hdc, rightx, U16(y + h - 2), nm);
     popw(2);
   }
@@ -1731,17 +1724,17 @@ static int16_t panel_planet(uint16_t hdc, uint16_t rect)
     int16_t n = WSP1(DSP(0x5866), DSP(drd16(0x016a)), drd16(0x04c8));
     uint16_t tw = (uint16_t)GetTextExtent(hdc, DSP(0x5866), n);                                      /* [BP-4] */
     uint16_t inner = U16(rw - 3);                                                                    /* [BP-0x1c] */
-    int16_t div1 = idiv16(I16(inner), I16(((int16_t)tw >> 1) + tw), 0x2281);
-    int16_t step = idiv16((int16_t)drd16(0x04c8), div1, 0x2289);
+    int16_t div1 = idiv16_at(I16(inner), I16(((int16_t)tw >> 1) + tw), 0x2281);
+    int16_t step = idiv16_at((int16_t)drd16(0x04c8), div1, 0x2289);
     int16_t cap = (int16_t)drd16(0x04c8);
     int16_t unit;
-    if (cap < 0x1f4) unit = (int16_t)(idiv16(I16(step + 0x31), 0x32, 0x229a) * 10);
-    else if (cap < 0x3e8) unit = (int16_t)(idiv16(I16(step + 0x31), 0x32, 0x22b7) * 0x32);
-    else if (cap < 0x9c4) unit = (int16_t)(idiv16(I16(step + 0x63), 0x64, 0x22cc) * 0x64);
-    else if (cap < 0x1d4c) unit = (int16_t)(idiv16(I16(step + 0xf9), 0xfa, 0x22e3) * 0xfa);
-    else if (cap < 0x3a98) unit = (int16_t)(idiv16(I16(step + 0x1f3), 0x1f4, 0x22fb) * 0x1f4);
-    else unit = (int16_t)(idiv16(I16(step + 0x3e7), 0x3e8, 0x230b) * 0x3e8);
-    int16_t ticks = idiv16(cap, unit, 0x2318);                                                       /* [BP-4] */
+    if (cap < 0x1f4) unit = (int16_t)(idiv16_at(I16(step + 0x31), 0x32, 0x229a) * 10);
+    else if (cap < 0x3e8) unit = (int16_t)(idiv16_at(I16(step + 0x31), 0x32, 0x22b7) * 0x32);
+    else if (cap < 0x9c4) unit = (int16_t)(idiv16_at(I16(step + 0x63), 0x64, 0x22cc) * 0x64);
+    else if (cap < 0x1d4c) unit = (int16_t)(idiv16_at(I16(step + 0xf9), 0xfa, 0x22e3) * 0xfa);
+    else if (cap < 0x3a98) unit = (int16_t)(idiv16_at(I16(step + 0x1f3), 0x1f4, 0x22fb) * 0x1f4);
+    else unit = (int16_t)(idiv16_at(I16(step + 0x3e7), 0x3e8, 0x230b) * 0x3e8);
+    int16_t ticks = idiv16_at(cap, unit, 0x2318);                                                       /* [BP-4] */
     (void)SetTextColor(hdc, drd32(0x2870));
     const uint16_t tick_y = U16(rows3 + ry + 4);                                                     /* [BP-0x1e] */
     y = ry;
@@ -1749,7 +1742,7 @@ static int16_t panel_planet(uint16_t hdc, uint16_t rect)
     if (!(ticks < 0)) {
       int32_t span = (int32_t)(int16_t)inner * (int32_t)unit;                                        /* [BP-0x1e6] */
       for (;;) {
-        int32_t pos = idiv32(imul32(span, (int32_t)k), cap, 0x23ad);
+        int32_t pos = idiv32_at(imul32(span, (int32_t)k), cap, 0x23ad);
         uint16_t tx = U16((uint16_t)pos + valx);
         PB(tx, ry + 2, 1, rows3 - 1);
         n = WSP1(DSP(0x5866), DSP(drd16(0x016a)), U16(k * (uint16_t)unit));
@@ -1763,7 +1756,7 @@ static int16_t panel_planet(uint16_t hdc, uint16_t rect)
   /* what the planet yields per turn: own planet by 5:0x3a72, else the fleets mining it */
   if (LW(-0xa6) == drd16(0x014c)) {
     const uint16_t a[6] = {REC, rt_ss, BPN(-0x6c), 0xffff, 0xffff, 0};
-    (void)rt_call_far(MK_FP(SEG_SEL(5), 0x3a72), FAR_CDECL, a, 6);
+    (void)rt_call_far((uint32_t)FN_planet_mineral_output, FAR_CDECL, a, 6);
   } else {
     LD(-0x64) = LD(-0x68) = LD(-0x6c) = 0;
     if ((int16_t)LW(-0xa6) == -1) {
@@ -1777,10 +1770,10 @@ static int16_t panel_planet(uint16_t hdc, uint16_t rect)
             uint32_t wp = rd32(fs, U16(fo + 0x64));
             if ((rd8((uint16_t)(wp >> 16), U16((uint16_t)wp + 0xa)) & 0xf) == 3) {
               const uint16_t wa[2] = {fo, fs};
-              uint32_t w = rt_call_far(MK_FP(SEG_SEL(16), 0x193e), FAR_CDECL, wa, 2);
+              uint32_t w = rt_call_far((uint32_t)FN_fleet_mining_rate, FAR_CDECL, wa, 2);
               if (!((int16_t)(w >> 16) < 0) && w != 0) {
                 const uint16_t a[6] = {REC, rt_ss, BPN(-0x60), (uint16_t)w, (uint16_t)(w >> 16), 0};
-                (void)rt_call_far(MK_FP(SEG_SEL(5), 0x3a72), FAR_CDECL, a, 6);
+                (void)rt_call_far((uint32_t)FN_planet_mineral_output, FAR_CDECL, a, 6);
                 for (uint16_t k = 0; k < 3; k++) LD(-0x6c + 4 * k) = LD(-0x6c + 4 * k) + LD(-0x60 + 4 * k);
               }
             }
@@ -1805,7 +1798,7 @@ static int16_t panel_planet(uint16_t hdc, uint16_t rect)
     uint32_t sum = own + stock;
     uint32_t clipped = ((int32_t)sum > cap32) ? (uint32_t)cap32 : sum;
     uint16_t top = U16(y + 4);
-    uint16_t q = (uint16_t)idiv32(imul32((int32_t)clipped, inner32), (int32_t)cap32, 0x25ad);
+    uint16_t q = (uint16_t)idiv32_at(imul32((int32_t)clipped, inner32), (int32_t)cap32, 0x25ad);
     const uint16_t bottom = U16(rowh + y);                                                           /* [BP-0x1ee] */
     SetRect(SSP(BPN(-0x4c)), I16(x1), I16(top), I16(q + valx + 1), I16(bottom - 1));
     if (q != 0) (void)FillRect(hdc, SSP(BPN(-0x4c)), drd16(U16((i << 2) + 0x5756)));
@@ -1814,7 +1807,7 @@ static int16_t panel_planet(uint16_t hdc, uint16_t rect)
       (void)TextOut(hdc, I16(rightx), I16(y + toff2), DSP(0x4dc), 1);
     }
     uint32_t c2 = ((int32_t)stock > cap32) ? (uint32_t)cap32 : stock;
-    uint16_t q2 = (uint16_t)idiv32(imul32((int32_t)c2, inner32), (int32_t)cap32, 0x2679);
+    uint16_t q2 = (uint16_t)idiv32_at(imul32((int32_t)c2, inner32), (int32_t)cap32, 0x2679);
     SetRect(SSP(BPN(-0x4c)), I16(x1), I16(top), I16(q2 + valx + 1), I16(bottom - 1));
     if (q2 != 0) (void)FillRect(hdc, SSP(BPN(-0x4c)), drd16(U16((i << 2) + 0x5754)));
     if (LB(-0xa4) >= 3) {
@@ -1926,7 +1919,7 @@ uint32_t MINEWNDPROC(uint16_t hwnd, uint16_t msg, uint16_t wparam, uint32_t lpar
     dwr16(0x573c, button);
     (void)SendMessage(button, 0x30, drd16(0x2930), 0);
     const uint16_t a[1] = {hwnd};
-    (void)rt_call_far(MK_FP(SEG_SEL(5), 0x329a), FAR_CDECL, a, 1);
+    (void)rt_call_far((uint32_t)FN_update_info_header, FAR_CDECL, a, 1);
     goto done;
   }
   case 0x000f: {                                     /* WM_PAINT */
@@ -1955,12 +1948,12 @@ uint32_t MINEWNDPROC(uint16_t hwnd, uint16_t msg, uint16_t wparam, uint32_t lpar
     SetRect(SSP(BPN(-0x16)), I16(LW(-0x14) - LW(-0x10) + LW(-0x12) + 2), I16(LW(-0x14) + 3), I16(LW(-0x12) - 4), I16(LW(-0x10) - 2));
     {
       const uint16_t b[3] = {hdc, BPN(-0x16), several_things_at_place()};
-      (void)rt_call_far(MK_FP(SEG_SEL(5), 0x344a), FAR_CDECL, b, 3);
+      (void)rt_call_far((uint32_t)FN_draw_cycle_button, FAR_CDECL, b, 3);
     }
     LW(-0x1c) = U16(LW(-0x1c) + (uint16_t)((drd16(0x267a) - 2) * 2));
     {
       const uint16_t c[2] = {hdc, BPN(-0x1e)};
-      (void)rt_call_far(MK_FP(SEG_SEL(5), 0x04e8), FAR_CDECL, c, 2);
+      (void)rt_call_far((uint32_t)FN_paint_info_panel, FAR_CDECL, c, 2);
     }
     EndPaint(hwnd, SSP(BPN(-0x3e)));
     goto done;
@@ -1971,7 +1964,7 @@ uint32_t MINEWNDPROC(uint16_t hwnd, uint16_t msg, uint16_t wparam, uint32_t lpar
     GetClientRect(hwnd, SSP(BPN(-0xe)));
     if (PtInRect(SSP(BPN(-0xe)), LD(-6)) != 0) {
       const uint16_t z[3] = {hwnd, LW(-6), LW(-4)};
-      uint16_t zone = (uint16_t)rt_call_far(MK_FP(SEG_SEL(5), 0x2840), FAR_CDECL, z, 3);
+      uint16_t zone = (uint16_t)rt_call_far((uint32_t)FN_hit_test_info_zone, FAR_CDECL, z, 3);
       LW(-2) = zone;
       if (zone != 0) {
         (void)SetCursor(zone == 9 ? drd16(0x5442) : drd16(0x4ac8));
@@ -1987,7 +1980,7 @@ uint32_t MINEWNDPROC(uint16_t hwnd, uint16_t msg, uint16_t wparam, uint32_t lpar
       uint16_t at = U16(drd16(DS_MO_OFF) + (uint16_t)(drd16(0x4b8a) * 0x12));
       LW(-4) = rd16(drd16(DS_MO_SEG), at);
       LW(-2) = checked;
-      (void)CALL_ORIG(9, 0x6372, FAR_CDECL, 3, 0x002b, 0x0004, BPN(-4));
+      (void)CALL(log_order, 0x002b, 0x0004, BPN(-4));
       at = U16((uint16_t)(drd16(0x4b8a) * 0x12) + drd16(DS_MO_OFF));
       wr8(drd16(DS_MO_SEG), U16(at + 0xd), (uint8_t)checked);
     }
@@ -1997,7 +1990,7 @@ uint32_t MINEWNDPROC(uint16_t hwnd, uint16_t msg, uint16_t wparam, uint32_t lpar
   case 0x0204:
     if (drd16(0x0bbe) == 0) {
       const uint16_t k[4] = {(uint16_t)lparam, (uint16_t)(lparam >> 16), msg, wparam};
-      (void)rt_call_far(MK_FP(SEG_SEL(5), 0x2ab4), FAR_CDECL, k, 4);
+      (void)rt_call_far((uint32_t)FN_info_on_click, FAR_CDECL, k, 4);
     }
     goto done;
   default:

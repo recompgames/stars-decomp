@@ -63,11 +63,11 @@ static inline uint16_t pl(uint16_t player, uint16_t field) {
 }
 
 /* 33:0x0742 (Ghidra FUN_1100_0742), 65 bytes. PUSH BP; MOV BP,SP; PUSH DI. A leaf.
- * fn_33_0742(obj): FAR CDECL, far pointer to a record at [BP+6]; returns AX. From the word at +6:
+ * wormhole_instability(obj): FAR CDECL, far pointer to a record at [BP+6]; returns AX. From the word at +6:
  * level = ((w & 0xFFC) >> 2) / 5 + (w & 3) - 2, clamped to 0..6. The division is IDIV with the
  * dividend zero-extended (it is at most 0x3FF), so it never traps. */
-DECOMP(33, 0x0742, fn_33_0742, FAR_CDECL)
-int16_t fn_33_0742(uint32_t obj)
+DECOMP(33, 0x0742, wormhole_instability, FAR_CDECL)
+int16_t wormhole_instability(uint32_t obj)
 {
   uint16_t w = rd16(FP_SEG(obj), (uint16_t)(FP_OFF(obj) + 6));
   uint16_t low = (uint16_t)(w & 3);
@@ -127,7 +127,7 @@ void fn_33_015a(uint16_t off, uint16_t seg)
     uint16_t q = (uint16_t)(diff / 0x12);
     uint16_t len = (uint16_t)((uint32_t)(uint16_t)(q + g_map_object_count) * 0x12u);
     len = (uint16_t)(len - 0x12);
-    CALL_ORIG(34, 0x0c98, FAR_CDECL, 5, off, seg, (uint16_t)(off + 0x12), seg, len);
+    CALL(far_memmove, off, seg, (uint16_t)(off + 0x12), seg, len);
   }
   g_map_object_count = (uint16_t)(g_map_object_count - 1);
   FRAME_LEAVE();
@@ -197,10 +197,10 @@ uint32_t fn_33_0000(int16_t player, int16_t kind)
     uint16_t size = (uint16_t)((uint32_t)g_map_object_capacity * 0x12u);
     if ((g_map_objects_segment_maybe | g_map_objects) == 0) {
       uint16_t args[2] = {size, 10};
-      r = rt_call_far(MK_FP(SEG_SEL(12), 0x0232), FAR_CDECL, args, 2);
+      r = rt_call_far((uint32_t)FN_heap_alloc, FAR_CDECL, args, 2);
     } else {
       uint16_t args[4] = {g_map_objects, g_map_objects_segment_maybe, size, 10};
-      r = rt_call_far(MK_FP(SEG_SEL(12), 0x03ec), FAR_CDECL, args, 4);
+      r = rt_call_far((uint32_t)FN_heap_realloc, FAR_CDECL, args, 4);
     }
     g_map_objects = FP_OFF(r);
     g_map_objects_segment_maybe = FP_SEG(r);
@@ -209,7 +209,7 @@ uint32_t fn_33_0000(int16_t player, int16_t kind)
   }
   if ((int16_t)g_map_object_count > (int16_t)idx) {
     uint16_t len = (uint16_t)((uint32_t)(uint16_t)(g_map_object_count - idx) * 0x12u);
-    CALL_ORIG(34, 0x0c98, FAR_CDECL, 5, (uint16_t)(off + 0x12), seg, off, seg, len);
+    CALL(far_memmove, (uint16_t)(off + 0x12), seg, off, seg, len);
   }
   g_map_object_count = (uint16_t)(g_map_object_count + 1);
   for (uint16_t i = 0; i < 0x12; i++) wr8(seg, (uint16_t)(off + i), ((const uint8_t *)&rec)[i]);
@@ -438,19 +438,19 @@ void fn_33_02d6(uint16_t hdc, uint16_t prect, uint32_t obj, int16_t mode)
   uint16_t vals = (uint16_t)(rt_bp - 0x2c);            /* dword array, DS offset */
   if ((int16_t)si >= 0 && (int16_t)si <= 4) {
     if (si == 4 || si == 3) {
-      BP_LOCAL(uint16_t, -0x18) = drd16(0x16);
-      BP_LOCAL(uint32_t, -0x2c) = v;
+      BP_LOCAL(uint16_ua, -0x18) = drd16(0x16);
+      BP_LOCAL(uint32_ua, -0x2c) = v;
       flag = 1;
     } else {
       uint16_t bx = (uint16_t)(si + si);
-      BP_LOCAL(uint16_t, -0x18) = drd16((uint16_t)(bx + 0x27f6));
-      BP_LOCAL(int32_t, -0x2c) = (int16_t)rd16(oseg, (uint16_t)(di + 8 + bx));
+      BP_LOCAL(uint16_ua, -0x18) = drd16((uint16_t)(bx + 0x27f6));
+      BP_LOCAL(int32_ua, -0x2c) = (int16_t)rd16(oseg, (uint16_t)(di + 8 + bx));
     }
   } else if ((int16_t)si == 5) {
     uint16_t cx = (uint16_t)(di + 8);
     for (uint16_t bx = 0; (int16_t)bx < 6; bx = (uint16_t)(bx + 2)) {
-      BP_LOCAL(uint16_t, -0x18 + bx) = drd16((uint16_t)(bx + 0x27f6));
-      BP_LOCAL(int32_t, -0x2c + 2 * bx) = (int16_t)rd16(oseg, cx);
+      BP_LOCAL(uint16_ua, -0x18 + bx) = drd16((uint16_t)(bx + 0x27f6));
+      BP_LOCAL(int32_ua, -0x2c + 2 * bx) = (int16_t)rd16(oseg, cx);
       cx = (uint16_t)(cx + 2);
     }
     kind = 3;
@@ -500,15 +500,15 @@ void fn_33_02d6(uint16_t hdc, uint16_t prect, uint32_t obj, int16_t mode)
  * Calls to code not yet decompiled follow the original's argument words exactly, including the
  * words it leaves on the stack for the next call (7:0x1bca is given 3 or 8 words and the caller
  * pops only 2, the rest become the trailing arguments of the following 6:0x7328 / 6:0x7344 call). */
-#define W(o) BP_LOCAL(uint16_t, (o))
-#define D(o) BP_LOCAL(uint32_t, (o))
+#define W(o) BP_LOCAL(uint16_ua, (o))
+#define D(o) BP_LOCAL(uint32_ua, (o))
 #define B8(o) BP_LOCAL(uint8_t, (o))
 static inline uint16_t bit16(uint16_t n) { return (uint16_t)(1u << ((uint8_t)n & 31)); }
 /* (byte at +1 of a record) & 0x1E00 >> 9: the owner player number of a fleet / map object */
 static inline uint16_t owner_of(uint16_t seg, uint16_t off) {
   return (uint16_t)(((uint16_t)((uint16_t)rd8(seg, (uint16_t)(off + 1)) << 8) & 0x1e00) >> 9);
 }
-static inline uint16_t rand_n(uint16_t n) { return (uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, n); }
+static inline uint16_t rand_n(uint16_t n) { return CALL16(random_below, n); }
 static inline int8_t lvl(uint16_t off) { return (int8_t)drd8(off); }
 
 DECOMP(33, 0x0784, fn_33_0784, FAR_CDECL)
@@ -564,7 +564,7 @@ fleet_loop:                                                   /* 07df */
   if ((int32_t)D(-0x16) >= 0x1388) goto big;
   if (rd8(es, (uint16_t)(di + 5)) & 0x20) goto fleet_next;
   ax = rd16(es, di);
-  rt_call_far(MK_FP(SEG_SEL(6), 0x7328), FAR_CDECL, (const uint16_t[]){owner_of(es, di), 0x108, (uint16_t)(ax | 0x8000), ax, 0}, 5);
+  CALL(add_message_two_values, owner_of(es, di), 0x108, (uint16_t)(ax | 0x8000), ax, 0);
 fleet_next:                                                   /* 0871 */
   ax = g_fleet_count;
   W(-0x22) = (uint16_t)(W(-0x22) + 1);
@@ -787,7 +787,7 @@ big:                                                          /* 099c: the fleet
   if (rd16(es, (uint16_t)(si + 0xc)) & ax) {                  /* 0a08: hit by this player already */
     es = W(-0x1a);
     ax = rd16(es, di);
-    rt_call_far(MK_FP(SEG_SEL(6), 0x7328), FAR_CDECL, (const uint16_t[]){owner_of(es, di), 0x118, (uint16_t)(ax | 0x8000), ax, 0}, 5);
+    CALL(add_message_two_values, owner_of(es, di), 0x118, (uint16_t)(ax | 0x8000), ax, 0);
     goto fleet_next;
   }
   cx = (uint8_t)W(-0x12);                                     /* 0a1c */
@@ -795,7 +795,7 @@ big:                                                          /* 099c: the fleet
   wr16(es, (uint16_t)(si + 0xc), (uint16_t)(rd16(es, (uint16_t)(si + 0xc)) | ax));
   es = W(-0x1a);
   ax = rd16(es, di);
-  rt_call_far(MK_FP(SEG_SEL(6), 0x80fa), FAR_CDECL, (const uint16_t[]){W(-0x12), 0x4e, (uint16_t)(ax | 0x8000)}, 3);
+  CALL(delete_messages, W(-0x12), 0x4e, (uint16_t)(ax | 0x8000));
   es = W(-0x1a);
   wr8(es, (uint16_t)(di + 5), (uint8_t)(rd8(es, (uint16_t)(di + 5)) | 4));
   es = W(-0x24);
@@ -806,9 +806,9 @@ La5a:
   if (W(-4) == 0) goto Ldfa;
   ax = rand_n(5);
   if (ax != 0) goto La8a;
-  r = CALL_ORIG(7, 0x1bca, FAR_CDECL, 3, di, W(-0x1a), ax);
+  r = CALL(fleet_picture_code_maybe, di, W(-0x1a), ax);
   es = W(-0x1a);
-  rt_call_far(MK_FP(SEG_SEL(6), 0x7328), FAR_CDECL, (const uint16_t[]){owner_of(es, di), 0x010e, 0xffff, (uint16_t)r, ax}, 5);
+  CALL(add_message_two_values, owner_of(es, di), 0x010e, 0xffff, (uint16_t)r, ax);
   goto fleet_next;
 La8a:
   W(-2) = 0x19;
@@ -848,9 +848,9 @@ La8a:
     W(-4) = di;
     si = W(-0x1c);
     di = fn_33_1194(W(-4), (int16_t)W(-0x12), (uint16_t)(rt_bp - 0xe));
-    r = CALL_ORIG(7, 0x1bca, FAR_CDECL, 3, si, W(-0x1a), 0);
+    r = CALL(fleet_picture_code_maybe, si, W(-0x1a), 0);
     es = W(-0x1a);
-    rt_call_far(MK_FP(SEG_SEL(6), 0x7328), FAR_CDECL, (const uint16_t[]){owner_of(es, si), di, W(-0xe), (uint16_t)r, 0}, 5);
+    CALL(add_message_two_values, owner_of(es, si), di, W(-0xe), (uint16_t)r, 0);
     goto Ldbd;
   }
   bx = (uint16_t)((uint32_t)W(-0x12) * 0xc0u);                /* 0afa */
@@ -866,7 +866,7 @@ La8a:
     ax = (uint16_t)(ax + 1);
     W(-4) = ax;
   }
-  r = rt_call_far(MK_FP(SEG_SEL(2), 0x50be), FAR_CDECL, NULL, 0);                    /* 0b46: far pointer to the design templates */
+  r = CALL(seg02_ptr_088e);                    /* 0b46: far pointer to the design templates */
   ax = FP_OFF(r);
   dx = FP_SEG(r);
   cx = (uint16_t)((uint32_t)W(-4) * 0x8du);
@@ -874,7 +874,7 @@ La8a:
   ax = (uint16_t)(ax + 0xa77);
   for (uint16_t i = 0; i < 0x8d; i++)
     wr8(rt_ss, (uint16_t)(rt_bp - 0xc2 + i), rd8(dx, (uint16_t)(ax + i)));
-  ax = (uint16_t)CALL_ORIG(7, 0x4dcc, FAR_CDECL, 3, (uint16_t)(rt_bp - 0xc2), rt_ss, W(-0x12));
+  ax = CALL16(find_equal_design_maybe, (uint16_t)(rt_bp - 0xc2), rt_ss, W(-0x12));
   W(-2) = ax;
   if ((int16_t)ax < 0) {
     si = (uint16_t)(W(-0x12) << 2);
@@ -915,14 +915,14 @@ La8a:
     ax = rand_n(ax);
     W(-0xc) = (uint16_t)(W(-0xc) + ax);
   }
-  r = CALL_ORIG(7, 0x1f2e, FAR_CDECL, 2, W(-0x12), rd16(W(-0x1a), (uint16_t)(W(-0x1c) + 6)));
+  r = CALL(create_fleet, W(-0x12), rd16(W(-0x1a), (uint16_t)(W(-0x1c) + 6)));
   W(-6) = FP_OFF(r);
   W(-4) = FP_SEG(r);
   if ((W(-4) | W(-6)) == 0) goto Ld92;
-  r = CALL_ORIG(7, 0x1bca, FAR_CDECL, 3, W(-0x1c), W(-0x1a), W(-0xc));
+  r = CALL(fleet_picture_code_maybe, W(-0x1c), W(-0x1a), W(-0xc));
   ax = (uint16_t)r;
-  rt_call_far(MK_FP(SEG_SEL(6), 0x7328), FAR_CDECL, (const uint16_t[]){owner_of(W(-0x1a), W(-0x1c)), 0x14f,
-            (uint16_t)(rd16(W(-4), W(-6)) | 0x8000), ax, W(-0xc)}, 5);
+  CALL(add_message_two_values, owner_of(W(-0x1a), W(-0x1c)), 0x14f,
+            (uint16_t)(rd16(W(-4), W(-6)) | 0x8000), ax, W(-0xc));
   ax = rd16(W(-0x1a), W(-0x1c));
   if (!((int16_t)rd16(W(-4), W(-6)) >= (int16_t)ax)) W(-0x22) = (uint16_t)(W(-0x22) + 1);
   wr32(W(-4), (uint16_t)(W(-6) + 8), rd32(W(-0x1a), (uint16_t)(W(-0x1c) + 8)));
@@ -960,7 +960,7 @@ La8a:
     dwr8((uint16_t)(si + 0x5a65), (uint8_t)(drd8((uint16_t)(si + 0x5a65)) + 1));
     ax = owner_of(W(-0x1a), W(-0x1c));
     g_current_player = ax;
-    CALL_ORIG(7, 0x2dbe, FAR_CDECL, 2, W(-0xa), W(-8));
+    CALL(recompute_design_stats, W(-0xa), W(-8));
     g_current_player = 0xffff;
   }
   {                                                           /* 0d50 */
@@ -974,13 +974,13 @@ La8a:
   si = W(-2);
   si = (uint16_t)(si + si);
   wr16(W(-4), (uint16_t)(W(-6) + si + 0xc), ax);
-  r = CALL_ORIG(10, 0x292a, FAR_CDECL, 3, W(-6), W(-4), 1);
+  r = CALL(fleet_fuel_capacity, W(-6), W(-4), 1);
   wr16(W(-4), (uint16_t)(W(-6) + 0x5c), (uint16_t)r);
   wr16(W(-4), (uint16_t)(W(-6) + 0x5e), (uint16_t)(r >> 16));
   goto Ldbd;
 Ld92:
-  r = CALL_ORIG(7, 0x1bca, FAR_CDECL, 3, W(-0x1c), W(-0x1a), 0);
-  rt_call_far(MK_FP(SEG_SEL(6), 0x7328), FAR_CDECL, (const uint16_t[]){owner_of(W(-0x1a), W(-0x1c)), 0x0150, 0xffff, (uint16_t)r, 0}, 5);
+  r = CALL(fleet_picture_code_maybe, W(-0x1c), W(-0x1a), 0);
+  CALL(add_message_two_values, owner_of(W(-0x1a), W(-0x1c)), 0x0150, 0xffff, (uint16_t)r, 0);
 Ldbd:
   di = W(-0x1c);
   goto fleet_next;
@@ -1019,11 +1019,11 @@ Ldfa:                                                         /* 0dfa: no flag, 
     D(-0x10) = D(-0x10) - 1;
   }
   si = W(-0x1c);                                              /* 0e93 */
-  r = CALL_ORIG(7, 0x1bca, FAR_CDECL, 8, si, W(-0x1a), W(-0x10), 0, 0, 0, 0, 0);
+  r = CALL(fleet_picture_code_maybe, si, W(-0x1a), W(-0x10), 0, 0, 0, 0, 0);
   ax = (uint16_t)r;
   ax = (uint16_t)(W(-6) & 0x1fff);
   di = (ax != 0x1fff) ? 0x109 : 0x10a;
-  rt_call_far(MK_FP(SEG_SEL(6), 0x7344), FAR_CDECL, (const uint16_t[]){owner_of(W(-0x1a), si), di, 0xffff, (uint16_t)r, W(-0x10), 0, 0, 0, 0, 0}, 10);
+  CALL(add_message, owner_of(W(-0x1a), si), di, 0xffff, (uint16_t)r, W(-0x10), 0, 0, 0, 0, 0);
   for (;;) {                                                  /* 0eda */
     uint32_t old = D(-0x10);
     D(-0x10) = D(-0x10) - 1;
@@ -1067,7 +1067,7 @@ Ldfa:                                                         /* 0dfa: no flag, 
     W(-2) = ax;
     ax = W(-0x12);
     g_current_player = ax;
-    r = rt_call_far(MK_FP(SEG_SEL(27), 0x49ee), FAR_CDECL, (const uint16_t[]){(uint16_t)(rt_bp - 0x2c), rt_ss}, 2);
+    r = CALL(research_cost_to_reach, (uint16_t)(rt_bp - 0x2c), rt_ss);
     W(-0xc) = (uint16_t)r;
     W(-0xa) = (uint16_t)(r >> 16);
     ax = W(-2);

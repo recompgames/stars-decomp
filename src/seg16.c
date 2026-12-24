@@ -107,7 +107,7 @@ static void ds_wsprintf_id(uint16_t fmt_id, uint16_t value) {
   uint16_t sp0 = rt_sp;
   wr16(rt_ss, (uint16_t)(sp0 - 2), value);
   rt_sp = (uint16_t)(sp0 - 2);
-  uint16_t fmt = (uint16_t)CALL_ORIG(8, 0x8df4, FAR_CDECL, 1, fmt_id);
+  uint16_t fmt = CALL16(string_by_number, fmt_id);
   (void)_wsprintf(dsfp(TEXTBUF), dsfp(fmt), MK_FP(rt_ss, (uint16_t)(sp0 - 2)));
   rt_sp = sp0;
 }
@@ -152,17 +152,17 @@ static void zip_paint(uint16_t hwnd)
   GetWindowRect(GetDlgItem(hwnd, 0x434), bpfp(-0x1c));
   ScreenToClient(hwnd, bpfp(-0x18));
   /* the union of the two controls: left/top of the first, right/bottom of the last */
-  BP_LOCAL(uint16_t, -0x10) = BP_LOCAL(uint16_t, -0x18);
-  BP_LOCAL(uint16_t, -0x0e) = BP_LOCAL(uint16_t, -0x16);
+  BP_LOCAL(uint16_ua, -0x10) = BP_LOCAL(uint16_ua, -0x18);
+  BP_LOCAL(uint16_ua, -0x0e) = BP_LOCAL(uint16_ua, -0x16);
   uint16_t line = drd16(0x267a);
   (void)CALL_ORIG(8, 0x96e6, FAR_CDECL, 3, (uint16_t)(rt_bp - 0x14), line, (uint16_t)((int16_t)line >> 1));
   (void)CALL_ORIG(8, 0x9958, FAR_CDECL, 3, hdc, (uint16_t)(rt_bp - 0x14), 0xffff);
   (void)SelectObject(hdc, drd16(0x2930));
   (void)SetBkColor(hdc, drd32(0x253a));
-  uint16_t n = (uint16_t)CALL_ORIG(8, 0x8dc0, FAR_CDECL, 2, 0x04b0, TEXTBUF);
-  uint16_t left = BP_LOCAL(uint16_t, -0x14), top = BP_LOCAL(uint16_t, -0x12);
+  uint16_t n = CALL16(load_string_near, 0x04b0, TEXTBUF);
+  uint16_t left = BP_LOCAL(uint16_ua, -0x14), top = BP_LOCAL(uint16_ua, -0x12);
   (void)TextOut(hdc, (int16_t)(left + 8), (int16_t)(top - (uint16_t)((int16_t)line >> 1)), dsfp(TEXTBUF), (int16_t)n);
-  uint16_t y = (uint16_t)(BP_LOCAL(uint16_t, -0x0e) + 8); /* the row below the frame */
+  uint16_t y = (uint16_t)(BP_LOCAL(uint16_ua, -0x0e) + 8); /* the row below the frame */
   uint16_t sel = (uint16_t)(drd16(0x51b2) * 0x18);
   if (drd8((uint16_t)(0x545f + sel)) != 0) {
     uint16_t w = (uint16_t)((uint16_t)GetTextExtent(hdc, dsfp(drd16(0x0468)), 9) + 8);
@@ -171,7 +171,7 @@ static void zip_paint(uint16_t hwnd)
       (void)CALL_ORIG(8, 0x9398, FAR_CDECL, 6, hdc, w, y, drd16((uint16_t)(0x0464 + 2 * k)), 0, 0);
       (void)SetTextColor(hdc, 0);
       uint16_t word = drd16((uint16_t)(0x5448 + 2 * (uint16_t)(12 * drd16(0x51b2) + k)));
-      uint16_t len = (uint16_t)CALL_ORIG(8, 0x8dc0, FAR_CDECL, 2, (uint16_t)((word >> 12) + 0x6d), TEXTBUF);
+      uint16_t len = CALL16(load_string_near, (uint16_t)((word >> 12) + 0x6d), TEXTBUF);
       if (drd8((uint16_t)(TEXTBUF - 1 + len)) == '.') {
         /* a string that ends in '.' gets the count (low 12 bits) appended: _wsprintf(buf + len - 3, DS:0x18b0, count) */
         wr16(rt_ss, (uint16_t)(rt_sp - 2), (uint16_t)(word & 0x0fff));
@@ -181,7 +181,7 @@ static void zip_paint(uint16_t hwnd)
       y = (uint16_t)(y + line);
     }
   } else {
-    uint16_t len = (uint16_t)CALL_ORIG(8, 0x8dc0, FAR_CDECL, 2, 0x04b7, TEXTBUF);
+    uint16_t len = CALL16(load_string_near, 0x04b7, TEXTBUF);
     (void)TextOut(hdc, 0x0c, (int16_t)y, dsfp(TEXTBUF), (int16_t)len);
   }
   (void)EndPaint(hwnd, bpfp(-0x3c));
@@ -191,11 +191,11 @@ static void zip_paint(uint16_t hwnd)
  * preset names (a name with '&' doubled, else the generated "Preset n" text) and place the dialog. */
 static void zip_init(uint16_t hwnd)
 {
-  (void)SetWindowText(hwnd, dsfp((uint16_t)CALL_ORIG(8, 0x8df4, FAR_CDECL, 1, 0x022b)));
+  (void)SetWindowText(hwnd, dsfp(CALL16(string_by_number, 0x022b)));
   (void)ShowWindow(GetDlgItem(hwnd, 0x417), 0);
   dwr16(0x18ae, hwnd);
   (void)CheckRadioButton(hwnd, 0x431, 0x434, 0x431);
-  (void)rt_call_far(MK_FP(SEG_SEL(16), 0x0606), FAR_CDECL, (const uint16_t[]){hwnd, 0}, 2);
+  (void)CALL(zip_enable_preset_buttons, hwnd, 0);
   dwr16(0x51b2, 0);
   uint16_t name = 0x5452;
   for (uint16_t id = 0x431; (int16_t)id <= 0x434; id++) {
@@ -224,7 +224,7 @@ static void zip_rename(uint16_t hwnd, uint16_t cmd)
   } else {
     ds_wsprintf_id(0x04ae, drd16(0x51b2));
   }
-  uint32_t proc = MakeProcInstance(MK_FP(SEG_SEL(16), 0x063e), drd16(0x54f4));
+  uint32_t proc = MakeProcInstance((uint32_t)FN_RENAMEZIPDLG, drd16(0x54f4));
   if (DialogBox(drd16(0x54f4), 0x000007e3, drd16(0x2806), proc) != 0) {
     if (drd8(TEXTBUF) == 0) ds_wsprintf_id(0x04ae, drd16(0x51b2));
     sel = (uint16_t)(drd16(0x51b2) * 0x18);
@@ -242,7 +242,7 @@ static void zip_rename(uint16_t hwnd, uint16_t cmd)
       for (uint16_t k = 0; k < 10; k++) dwr8((uint16_t)(0x5448 + sel + k), rd8(FP_SEG(src), (uint16_t)(from + k)));
       (void)InvalidateRect(hwnd, 0, 1);
     }
-    (void)rt_call_far(MK_FP(SEG_SEL(16), 0x0606), FAR_CDECL, (const uint16_t[]){hwnd, drd16(0x51b2)}, 2);
+    (void)CALL(zip_enable_preset_buttons, hwnd, drd16(0x51b2));
   }
   FreeProcInstance(proc);
   (void)SetFocus(hwnd);
@@ -288,7 +288,7 @@ uint16_t ZIPORDERDLG(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lPar
     if ((uint16_t)(lParam >> 16) == 0 && id >= 0x431 && id <= 0x434) {
       /* a radio button: select the preset */
       dwr16(0x51b2, (uint16_t)(id - 0x431));
-      (void)rt_call_far(MK_FP(SEG_SEL(16), 0x0606), FAR_CDECL, (const uint16_t[]){hwnd, (uint16_t)(id - 0x431)}, 2);
+      (void)CALL(zip_enable_preset_buttons, hwnd, (uint16_t)(id - 0x431));
       (void)InvalidateRect(hwnd, 0, 1);
     } else if (id == 1 || id == 2) {
       dwr16(0x18ae, 0);
@@ -337,7 +337,7 @@ uint16_t RENAMEZIPDLG(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lPa
     }
   } else if (msg == 0x0110) { /* WM_INITDIALOG */
     uint16_t title = (uint16_t)((drd16(0x18ae) == 0 ? 1 : 0) + 0x4b1);
-    (void)SetWindowText(hwnd, dsfp((uint16_t)CALL_ORIG(8, 0x8df4, FAR_CDECL, 1, title)));
+    (void)SetWindowText(hwnd, dsfp(CALL16(string_by_number, title)));
     (void)SetWindowPos(hwnd, 0, (int16_t)(drd16(0x08a8) + 0x46), (int16_t)(drd16(0x08aa) + 0x46), 0, 0, 0x15);
     (void)SendDlgItemMessage(hwnd, 0x010c, 0x0415, 0x000c, 0);
     (void)SetWindowText(GetDlgItem(hwnd, 0x010c), dsfp(TEXTBUF));
@@ -378,7 +378,7 @@ uint16_t RENAMEDLG(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lParam
       ret = drd16(0x0010);
     }
   } else if (msg == 0x0110) { /* WM_INITDIALOG */
-    (void)SetWindowText(hwnd, dsfp((uint16_t)CALL_ORIG(8, 0x8df4, FAR_CDECL, 1, 0x02cc)));
+    (void)SetWindowText(hwnd, dsfp(CALL16(string_by_number, 0x02cc)));
     (void)SetWindowPos(hwnd, 0, (int16_t)(drd16(0x08a8) + 0x46), (int16_t)(drd16(0x08aa) + 0x46), 0, 0, 0x15);
     (void)SendDlgItemMessage(hwnd, 0x010c, 0x0415, 0x001f, 0);
     (void)SetWindowText(GetDlgItem(hwnd, 0x010c), dsfp(TEXTBUF));
@@ -495,8 +495,8 @@ void freeze_waypoints_aimed_at_fleet(uint32_t fleet)
  * callers only pass slots of known categories. */
 static uint32_t part_entry(int16_t slot_bp)
 {
-  (void)rt_call_far(MK_FP(SEG_SEL(2), 0x50f8), FAR_CDECL, (const uint16_t[]){(uint16_t)(rt_bp + slot_bp)}, 1);
-  return BP_LOCAL(uint32_t, slot_bp + 4);
+  (void)CALL(check_item_usable, (uint16_t)(rt_bp + slot_bp));
+  return BP_LOCAL(uint32_ua, slot_bp + 4);
 }
 
 /* slot_cloak_units: 16:0x20c8 (Ghidra FUN_1078_20c8, alias fn_16_20c8), 244 bytes. ENTER 0xa,0;
@@ -528,7 +528,7 @@ uint16_t slot_cloak_units(uint32_t slot)
   case 0x0080: value = item == 6 ? 0x3c : item == 7 ? 0x32 : 0; break;
   case 0x0800:
     if (item <= 4) {
-      BP_LOCAL(uint32_t, -0x0a) = rd32(seg, off);
+      BP_LOCAL(uint32_ua, -0x0a) = rd32(seg, off);
       uint32_t entry = part_entry(-0x0a);
       value = rd16(FP_SEG(entry), (uint16_t)(FP_OFF(entry) + 0x34));
     }
@@ -559,7 +559,7 @@ uint32_t design_beam_rating(uint32_t design)
   uint32_t total = 0;
   for (uint16_t k = 0; (int16_t)nslots > 0 && k < nslots; k++, slot = (uint16_t)(slot + 4)) {
     if (rd16(seg, slot) != 0x10) continue;
-    BP_LOCAL(uint32_t, -0x1a) = rd32(seg, slot);
+    BP_LOCAL(uint32_ua, -0x1a) = rd32(seg, slot);
     uint32_t entry = part_entry(-0x1a);
     uint16_t es = FP_SEG(entry), eo = FP_OFF(entry);
     uint32_t t;
@@ -593,7 +593,7 @@ uint32_t fleet_beam_rating(uint32_t fleet)
     if (count > 0) {
       uint32_t designs = owner_designs(rd16(seg, (uint16_t)(off + 2)));
       uint32_t d = MK_FP(FP_SEG(designs), (uint16_t)(FP_OFF(designs) + 0x8d * i));
-      uint32_t v = rt_call_far(MK_FP(SEG_SEL(16), 0x1d1c), FAR_CDECL, (const uint16_t[]){FP_OFF(d), FP_SEG(d)}, 2);
+      uint32_t v = CALL(design_beam_rating, FP_OFF(d), FP_SEG(d));
       total += (uint32_t)(int32_t)count * v;
     }
   }
@@ -623,7 +623,7 @@ uint32_t fleet_mining_rate(uint32_t fleet)
       uint32_t sum = 0;
       for (uint16_t k = 0; k < nslots; k++, slot = (uint16_t)(slot + 4)) {
         if (rd16(dseg, slot) == 0x80 && rd8(dseg, (uint16_t)(slot + 2)) <= 6) {
-          BP_LOCAL(uint32_t, -0x22) = rd32(dseg, slot);
+          BP_LOCAL(uint32_ua, -0x22) = rd32(dseg, slot);
           uint32_t entry = part_entry(-0x22);
           uint32_t w = (uint32_t)(int32_t)(int16_t)rd16(FP_SEG(entry), (uint16_t)(FP_OFF(entry) + 0x34));
           sum += w * rd8(dseg, (uint16_t)(slot + 3));
@@ -694,7 +694,7 @@ uint32_t fleet_mine_laying_rate(uint32_t fleet, int16_t group, int16_t which)
       uint16_t cat = rd16(dseg, slot);
       uint16_t item = rd8(dseg, (uint16_t)(slot + 2));
       if (cat == 0x100 && item >= lo && item <= hi) {
-        BP_LOCAL(uint32_t, -0x2a) = rd32(dseg, slot);
+        BP_LOCAL(uint32_ua, -0x2a) = rd32(dseg, slot);
         uint32_t entry = part_entry(-0x2a);
         uint32_t w = (uint32_t)(int32_t)(int16_t)rd16(FP_SEG(entry), (uint16_t)(FP_OFF(entry) + 0x34));
         sum += (uint32_t)rd8(dseg, (uint16_t)(slot + 3)) * w;
@@ -740,16 +740,16 @@ void tally_design_parts(uint32_t design, uint16_t player)
   uint16_t seg = FP_SEG(design), off = FP_OFF(design);
   uint16_t saved = drd16(0x014c);
   dwr16(0x014c, player);
-  BP_LOCAL(uint16_t, -0x12) = 0x4000;
+  BP_LOCAL(uint16_ua, -0x12) = 0x4000;
   BP_LOCAL(uint8_t, -0x10) = rd8(seg, off);  /* the count byte at BP-0xF keeps its old contents */
   fold_entry_maxima(part_entry(-0x12));
   uint16_t nslots = rd8(seg, (uint16_t)(off + 0x7a));
   for (uint16_t si = 0; (int16_t)nslots > (int16_t)si; si++) {
     uint16_t slot = (uint16_t)(off + 0x3a + 4 * si);
     if (rd8(seg, (uint16_t)(slot + 3)) == 0) continue;
-    BP_LOCAL(uint32_t, -0x12) = rd32(seg, slot);
+    BP_LOCAL(uint32_ua, -0x12) = rd32(seg, slot);
     fold_entry_maxima(part_entry(-0x12));
-    uint16_t cat = BP_LOCAL(uint16_t, -0x12);
+    uint16_t cat = BP_LOCAL(uint16_ua, -0x12);
     uint8_t item = BP_LOCAL(uint8_t, -0x10);
     int16_t n = -1;
     switch (cat) {
@@ -775,7 +775,7 @@ void tally_design_parts(uint32_t design, uint16_t player)
 
 /* IDIV r/m32 on EDX:EAX = the sign extension of num: the original traps (#DE) on a zero divisor and
  * on INT32_MIN / -1; the C version stops with a message (CONVENTIONS rule b). */
-static int32_t idiv32(int32_t num, int32_t den, uint16_t where)
+static int32_t idiv32_at(int32_t num, int32_t den, uint16_t where)
 {
   if (den == 0 || (num == INT32_MIN && den == -1)) {
     fprintf(stderr, "16:0x%04x: divide error (IDIV %d by %d)\n", where, num, den);
@@ -783,11 +783,6 @@ static int32_t idiv32(int32_t num, int32_t den, uint16_t where)
   }
   return num / den;
 }
-/* The low 32 bits of a signed 32 x 32 product (IMUL r/m32 followed by CDQ throws the high half away). */
-static int32_t mul32(int32_t a, int32_t b) { return (int32_t)((uint32_t)a * (uint32_t)b); }
-/* A 32-bit add that wraps (ADD / ADC pairs). */
-static int32_t add32(int32_t a, int32_t b) { return (int32_t)((uint32_t)a + (uint32_t)b); }
-
 /* stargate_jump_loss: 16:0x0e10 (Ghidra FUN_1078_0e10, alias fn_16_0e10), 591 bytes. ENTER 0x22,0;
  * PUSH DI; PUSH SI.
  * FAR CDECL (item1 [BP+6], item2 [BP+8] (bytes), n [BP+0xA], d [BP+0xC], out [BP+0xE] = a near pointer
@@ -803,8 +798,8 @@ DECOMP(16, 0x0e10, stargate_jump_loss, FAR_CDECL)
 uint16_t stargate_jump_loss(uint16_t item1, uint16_t item2, int16_t n, int16_t d, uint16_t out)
 {
   FRAME_ENTER_REGS(0x22, 2);
-  BP_LOCAL(uint16_t, -0x18) = 0x0200;
-  BP_LOCAL(uint16_t, -0x10) = 0x0200;
+  BP_LOCAL(uint16_ua, -0x18) = 0x0200;
+  BP_LOCAL(uint16_ua, -0x10) = 0x0200;
   BP_LOCAL(uint8_t, -0x0e) = (uint8_t)item1;
   BP_LOCAL(uint8_t, -0x16) = (uint8_t)item2;
   uint32_t e1 = part_entry(-0x10);
@@ -830,18 +825,18 @@ uint16_t stargate_jump_loss(uint16_t item1, uint16_t item2, int16_t n, int16_t d
     goto done;
   }
   if (v < n) {
-    ten_k = idiv32(mul32(t - n, 2500), v, 0x0e10);
+    ten_k = idiv32_at(mul32(t - n, 2500), v, 0x0e10);
     if (ten_k <= 0) goto fail;
   }
   for (int16_t pass = 0; pass < 2; pass++) {
     int16_t w = pass == 0 ? w1 : w2;
     if (w < d && w > 0) {
-      int32_t q = idiv32(mul32(mul32(w, 5) - d, 2500), w, 0x0e10);
+      int32_t q = idiv32_at(mul32(mul32(w, 5) - d, 2500), w, 0x0e10);
       if (q <= 0) goto fail;
-      ten_k = idiv32(mul32(q, ten_k), 10000, 0x0e10);
+      ten_k = idiv32_at(mul32(q, ten_k), 10000, 0x0e10);
     }
   }
-  dwr16(out, (uint16_t)idiv32((int32_t)(10000u - (uint32_t)ten_k), 100, 0x0e10));
+  dwr16(out, (uint16_t)idiv32_at((int32_t)(10000u - (uint32_t)ten_k), 100, 0x0e10));
   ret = 1;
   goto done;
 fail:
@@ -857,8 +852,7 @@ done:
 static void post_message(uint16_t owner, uint16_t kind, uint16_t id, uint16_t planet, uint16_t where,
                          uint16_t w6, uint16_t w7, uint16_t w8, uint16_t w9)
 {
-  (void)rt_call_far(MK_FP(SEG_SEL(6), 0x7344), FAR_CDECL,
-                    (const uint16_t[]){owner, kind, (uint16_t)(id | 0x8000), id, planet, where, w6, w7, w8, w9}, 10);
+  (void)CALL(add_message, owner, kind, (uint16_t)(id | 0x8000), id, planet, where, w6, w7, w8, w9);
 }
 
 /* apply_stargate_losses: 16:0x0962 (Ghidra FUN_1078_0962, alias fn_16_0962), 1197 bytes. ENTER 0x13e,0;
@@ -883,7 +877,7 @@ uint16_t apply_stargate_losses(uint32_t fleet, uint16_t a, uint16_t b, uint16_t 
 #define GB (-0x13e)
 #define LB (-0x46)
 #define FLT BP_LOCAL(struct Fleet, FB)
-#define LOSS(i) BP_LOCAL(uint16_t, LB + 2 * (i))
+#define LOSS(i) BP_LOCAL(uint16_ua, LB + 2 * (i))
   uint16_t fseg = FP_SEG(fleet), foff = FP_OFF(fleet);
   uint16_t cnt = 0;
   int32_t lost = 0, total = 0;
@@ -914,8 +908,7 @@ uint16_t apply_stargate_losses(uint32_t fleet, uint16_t a, uint16_t b, uint16_t 
     total += (int16_t)n;
     uint32_t designs = owner_designs(FLT.owner);
     uint16_t d28 = rd16(FP_SEG(designs), (uint16_t)(FP_OFF(designs) + 0x8d * i + 0x28));
-    uint16_t r = (uint16_t)rt_call_far(MK_FP(SEG_SEL(16), 0x0e10), FAR_CDECL,
-                                       (const uint16_t[]){a, b, c, d28, (uint16_t)(rt_bp + LB + 2 * i)}, 5);
+    uint16_t r = CALL16(stargate_jump_loss, a, b, c, d28, (uint16_t)(rt_bp + LB + 2 * i));
     if (r == 0xfffe) {
       post_message(FLT.owner, 0xe4, FLT.id, FLT.planet_id, pid, i, 0, 0, 0);
       FRAME_LEAVE();
@@ -943,12 +936,11 @@ uint16_t apply_stargate_losses(uint32_t fleet, uint16_t a, uint16_t b, uint16_t 
         int16_t si = (int16_t)FLT.ship_count[i];
         uint32_t designs = owner_designs(rd16(fseg, (uint16_t)(foff + 2)));
         int16_t strength = (int16_t)rd16(FP_SEG(designs), (uint16_t)(FP_OFF(designs) + 0x8d * i + 0x38));
-        int16_t attr = (int16_t)(uint16_t)CALL_ORIG(28, 0x21ee, FAR_CDECL, 2,
-                                                    (uint16_t)(0x5a64 + (uint16_t)(rd16(fseg, (uint16_t)(foff + 2)) * 0xc0)), 14);
+        int16_t attr = (int16_t)CALL16(race_attribute, (uint16_t)(0x5a64 + (uint16_t)(rd16(fseg, (uint16_t)(foff + 2)) * 0xc0)), 14);
         uint8_t hit = attr == 7 ? 0 : (uint8_t)((int16_t)ls / 3);
         uint16_t w8 = 0;
         if (FLT.damage[i] != 0)
-          w8 = (uint16_t)idiv32((int32_t)(int16_t)(FLT.damage[i] & 0x7f) * si, 100, 0x0962);
+          w8 = (uint16_t)idiv32_at((int32_t)(int16_t)(FLT.damage[i] & 0x7f) * si, 100, 0x0962);
         if (FLT.damage[i] != 0 && w8 == 0) w8 = 1;
         if (hit != 0) {
           uint16_t rounds = 0;
@@ -956,11 +948,11 @@ uint16_t apply_stargate_losses(uint32_t fleet, uint16_t a, uint16_t b, uint16_t 
             int16_t survivors = si;
             si = (int16_t)w8;
             do {
-              uint16_t roll = (uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0x64);
+              uint16_t roll = CALL16(random_below, 0x64);
               if ((int16_t)roll < (int16_t)(uint16_t)hit) {
                 survivors--;
                 if (si != 0) {
-                  uint16_t roll2 = (uint16_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0x1f4);
+                  uint16_t roll2 = CALL16(random_below, 0x1f4);
                   if ((uint16_t)(FLT.damage[i] >> 7) > roll2) si--;
                 }
               }
@@ -974,10 +966,10 @@ uint16_t apply_stargate_losses(uint32_t fleet, uint16_t a, uint16_t b, uint16_t 
         if (si != 0) {
           uint16_t wa = 0, wl;
           if (FLT.damage[i] != 0) {
-            wa = (uint16_t)idiv32((int32_t)(uint16_t)(FLT.damage[i] >> 7) * strength, 500, 0x0962);
+            wa = (uint16_t)idiv32_at((int32_t)(uint16_t)(FLT.damage[i] >> 7) * strength, 500, 0x0962);
             if (wa == 0) wa = 1;
           }
-          wl = (uint16_t)idiv32((int32_t)(int16_t)ls * strength, 100, 0x0962);
+          wl = (uint16_t)idiv32_at((int32_t)(int16_t)ls * strength, 100, 0x0962);
           if (wl == 0) wl = 1;
           if (w8 != 0 && !((int16_t)(uint16_t)(wl + wa) < strength)) {
             lost += (int16_t)w8;
@@ -985,8 +977,8 @@ uint16_t apply_stargate_losses(uint32_t fleet, uint16_t a, uint16_t b, uint16_t 
           }
           if (si != 0) {
             int32_t sum = add32(mul32((int16_t)wl, si), (int32_t)(int16_t)wa * (int16_t)w8);
-            int32_t q1 = idiv32(sum, si, 0x0962);
-            uint16_t dmg = (uint16_t)idiv32(mul32(q1, 500), strength, 0x0962);
+            int32_t q1 = idiv32_at(sum, si, 0x0962);
+            uint16_t dmg = (uint16_t)idiv32_at(mul32(q1, 500), strength, 0x0962);
             if (dmg == 0) dmg = 1;
             uint16_t t = (uint16_t)(dmg << 7);
             uint8_t old = (uint8_t)FLT.damage[i];
@@ -1000,7 +992,7 @@ uint16_t apply_stargate_losses(uint32_t fleet, uint16_t a, uint16_t b, uint16_t 
           cnt--;
         }
       }
-      BP_LOCAL(uint16_t, GB + 0x0c + 2 * i) = (uint16_t)(rd16(fseg, (uint16_t)(foff + 0x0c + 2 * i)) - FLT.ship_count[i]);
+      BP_LOCAL(uint16_ua, GB + 0x0c + 2 * i) = (uint16_t)(rd16(fseg, (uint16_t)(foff + 0x0c + 2 * i)) - FLT.ship_count[i]);
     }
   }
   if (cnt == 0) {
@@ -1017,10 +1009,10 @@ uint16_t apply_stargate_losses(uint32_t fleet, uint16_t a, uint16_t b, uint16_t 
       uint16_t kind = (total >> 2) > lost ? 0xe8 : (total >> 1) < lost ? 0xea : 0xe9;
       post_message(owner, kind, id, planet, pid, (uint16_t)lost, 0, 0, 0);
     }
-    BP_LOCAL(uint16_t, GB + 2) = FLT.owner;
+    BP_LOCAL(uint16_ua, GB + 2) = FLT.owner;
     BP_LOCAL(uint8_t, GB + 5) = (uint8_t)(BP_LOCAL(uint8_t, GB + 5) | 4);
     BP_LOCAL(uint8_t, GB + 4) = 7;
-    (void)CALL_ORIG(10, 0x6c1c, FAR_CDECL, 2, (uint16_t)(rt_bp + FB), (uint16_t)(rt_bp + GB));
+    (void)CALL(split_fleet_buffers_maybe, (uint16_t)(rt_bp + FB), (uint16_t)(rt_bp + GB));
   }
   memcpy(LIN(fleet), LIN(MK_FP(rt_ss, (uint16_t)(rt_bp + FB))), 0x7c);
   FRAME_LEAVE();
@@ -1054,11 +1046,11 @@ void set_mining_waypoint_task(uint32_t fleet, uint32_t planet)
   bool go = true;
   if (rd16(pseg, (uint16_t)(poff + 2)) != 0xffff) {
     uint16_t owner = rd16(seg, (uint16_t)(off + 2));
-    int16_t attr = (int16_t)(uint16_t)CALL_ORIG(28, 0x21ee, FAR_CDECL, 2, (uint16_t)(0x5a64 + (uint16_t)(owner * 0xc0)), 14);
+    int16_t attr = (int16_t)CALL16(race_attribute, (uint16_t)(0x5a64 + (uint16_t)(owner * 0xc0)), 14);
     if (attr != 8 || rd16(pseg, (uint16_t)(poff + 2)) != owner) go = false;
   }
   if (go) {
-    uint32_t v = rt_call_far(MK_FP(SEG_SEL(16), 0x193e), FAR_CDECL, (const uint16_t[]){off, seg}, 2);
+    uint32_t v = CALL(fleet_mining_rate, off, seg);
     if (v == 0) go = false;
   }
   if (go) {
@@ -1074,7 +1066,7 @@ void set_mining_waypoint_task(uint32_t fleet, uint32_t planet)
         if (fo_owner > my_owner) break;
         if (rd16(ss, (uint16_t)(so + 8)) != rd16(seg, (uint16_t)(off + 8))) continue;
         if (rd16(ss, (uint16_t)(so + 0x0a)) != rd16(seg, (uint16_t)(off + 0x0a))) continue;
-        uint32_t v2 = rt_call_far(MK_FP(SEG_SEL(16), 0x193e), FAR_CDECL, (const uint16_t[]){so, ss}, 2);
+        uint32_t v2 = CALL(fleet_mining_rate, so, ss);
         if ((int32_t)v2 <= 0) continue;
         if (v2 < 0xfa0) {
           found = true;
@@ -1126,12 +1118,11 @@ uint16_t fleet_cloak_percent(uint32_t fleet)
     uint16_t nslots = rd8(dseg, (uint16_t)(dbase + 0x7a));
     int32_t ca = mul32(count, rd16(dseg, (uint16_t)(dbase + 0x28)));
     int32_t sum = 0;
-    int16_t attr = (int16_t)(uint16_t)CALL_ORIG(28, 0x21ee, FAR_CDECL, 2,
-                                                (uint16_t)(0x5a64 + (uint16_t)(rd16(seg, (uint16_t)(off + 2)) * 0xc0)), 14);
+    int16_t attr = (int16_t)CALL16(race_attribute, (uint16_t)(0x5a64 + (uint16_t)(rd16(seg, (uint16_t)(off + 2)) * 0xc0)), 14);
     if (attr == 1) sum = 300;
     uint16_t slot = (uint16_t)(dbase + 0x3a);
     for (uint16_t k = 0; k < nslots; k++, slot = (uint16_t)(slot + 4))
-      sum = add32(sum, (int16_t)(uint16_t)rt_call_far(MK_FP(SEG_SEL(16), 0x20c8), FAR_CDECL, (const uint16_t[]){slot, dseg}, 2));
+      sum = add32(sum, (int16_t)CALL16(slot_cloak_units, slot, dseg));
     if (sum > 0) {
       if (!fp && (sum > 0xfa0 || ca > 500000 || b > 100000000 || a > 50000000)) {
         dbl_b = fp80_to_f64(fp80_from_i32(b));
@@ -1150,8 +1141,7 @@ uint16_t fleet_cloak_percent(uint32_t fleet)
     FRAME_LEAVE();
     return 0;
   }
-  int16_t attr = (int16_t)(uint16_t)CALL_ORIG(28, 0x21ee, FAR_CDECL, 2,
-                                              (uint16_t)(0x5a64 + (uint16_t)(rd16(seg, (uint16_t)(off + 2)) * 0xc0)), 14);
+  int16_t attr = (int16_t)CALL16(race_attribute, (uint16_t)(0x5a64 + (uint16_t)(rd16(seg, (uint16_t)(off + 2)) * 0xc0)), 14);
   if (attr != 1) {
     if (fp) {
       Fp80 acc = fp80_from_f64(dbl_a);
@@ -1163,7 +1153,7 @@ uint16_t fleet_cloak_percent(uint32_t fleet)
   }
   int32_t ratio;
   if (fp) ratio = fp80_to_i32_ftol(fp80_div(fp80_from_f64(dbl_b), fp80_from_f64(dbl_a)));
-  else ratio = idiv32(b, a, 0x1e02);
+  else ratio = idiv32_at(b, a, 0x1e02);
   uint16_t ret;
   if ((int16_t)(ratio >> 16) < 0) {
     ret = 0;
@@ -1220,7 +1210,7 @@ void update_fleet_waypoints(void)
       uint32_t list = rd32(fs, (uint16_t)(fo + 0x64));
       uint16_t ls = FP_SEG(list), lo = FP_OFF(list);
       if ((rd8(ls, (uint16_t)(lo + di + 0x0b)) & 0x0f) == 2) {
-        uint32_t target = CALL_ORIG(7, 0x14a8, FAR_CDECL, 1, rd16(ls, (uint16_t)(lo + di + 8)));
+        uint32_t target = CALL(fleet_by_id, rd16(ls, (uint16_t)(lo + di + 8)));
         wr32(fs, (uint16_t)(fo + 0x68), target);
         if (target != 0) {
           if ((rd8(ls, (uint16_t)(lo + di + 0x0b)) & 0x20) == 0)
@@ -1262,7 +1252,7 @@ void update_fleet_waypoints(void)
     bool say = true;
     if (task == 8) {
       if (rd16(fs, (uint16_t)(fo + 6)) != 0xffff) {
-        uint32_t planet = CALL_ORIG(7, 0x01e4, FAR_CDECL, 1, rd16(fs, (uint16_t)(fo + 6)));
+        uint32_t planet = CALL(planet_by_id, rd16(fs, (uint16_t)(fo + 6)));
         uint16_t ps = FP_SEG(planet), po = FP_OFF(planet);
         if (rd16(ps, (uint16_t)(po + 2)) == rd16(fs, (uint16_t)(fo + 2)) && (rd16(ps, (uint16_t)(po + 0x30)) & 0x3ff) != 0) say = false;
       }
@@ -1312,13 +1302,12 @@ void route_fleet_from_planet(uint32_t fleet, uint32_t planet)
   wr16(ls, (uint16_t)(wp + 6), (uint16_t)((rd16(ls, (uint16_t)(wp + 6)) & 0xf1ff) | 0x0100));
   uint16_t pid = rd16(pseg, (uint16_t)(poff + 0x30)) & 0x3ff;
   wr16(ls, (uint16_t)(wp + 4), (uint16_t)(pid - 1));
-  uint32_t other = CALL_ORIG(7, 0x01e4, FAR_CDECL, 1, (uint16_t)(pid - 1));
+  uint32_t other = CALL(planet_by_id, (uint16_t)(pid - 1));
   uint16_t os = FP_SEG(other), oo = FP_OFF(other);
   wr32(ls, wp, drd32((uint16_t)((pid << 2) + 0x31b6)));
   wr8(ls, (uint16_t)(wp + 7), (uint8_t)(rd8(ls, (uint16_t)(wp + 7)) | 0x10));
-  int16_t speed = (int16_t)(uint16_t)CALL_ORIG(10, 0x678c, FAR_CDECL, 3, off, seg, 0);
-  uint16_t dptr = (uint16_t)CALL_ORIG(7, 0x28ea, FAR_CDECL, 4, rd16(seg, (uint16_t)(off + 8)), rd16(seg, (uint16_t)(off + 0x0a)),
-                                      rd16(ls, wp), rd16(ls, (uint16_t)(wp + 2)));
+  int16_t speed = (int16_t)CALL16(fleet_best_warp, off, seg, 0);
+  uint16_t dptr = CALL16(distance_between_places, rd16(seg, (uint16_t)(off + 8)), rd16(seg, (uint16_t)(off + 0x0a)), rd16(ls, wp), rd16(ls, (uint16_t)(wp + 2)));
   double dist, add;
   memcpy(&dist, LINN(dptr), 8);
   memcpy(&add, LINN(0x2084), 8);
@@ -1327,8 +1316,8 @@ void route_fleet_from_planet(uint32_t fleet, uint32_t planet)
   if (rd16(pseg, (uint16_t)(poff + 2)) == rd16(os, (uint16_t)(oo + 2)) && (rd8(pseg, (uint16_t)(poff + 5)) & 2) != 0 &&
       (rd8(os, (uint16_t)(oo + 5)) & 2) != 0) {
     searched = true;
-    int16_t item_other = (int16_t)(uint16_t)CALL_ORIG(7, 0x0af8, FAR_CDECL, 2, oo, os);
-    int16_t item_here = (int16_t)(uint16_t)CALL_ORIG(7, 0x0af8, FAR_CDECL, 2, poff, pseg);
+    int16_t item_other = (int16_t)CALL16(starbase_driver_item_maybe, oo, os);
+    int16_t item_here = (int16_t)CALL16(starbase_driver_item_maybe, poff, pseg);
     uint16_t c = 0;
     while (c < 4 && rd32(seg, (uint16_t)(off + 0x4c + 4 * c)) == 0) c++;
     if (c == 4 && item_other != -1 && item_here != -1) {
@@ -1339,17 +1328,16 @@ void route_fleet_from_planet(uint32_t fleet, uint32_t planet)
         int16_t w = (int16_t)rd16(FP_SEG(designs), (uint16_t)(FP_OFF(designs) + 0x28 + 0x8d * i));
         if (w > widest) widest = w;
       }
-      uint16_t r = (uint16_t)rt_call_far(MK_FP(SEG_SEL(16), 0x0e10), FAR_CDECL,
-                                         (const uint16_t[]){(uint16_t)item_here, (uint16_t)item_other, (uint16_t)need, (uint16_t)widest,
-                                                            (uint16_t)(rt_bp - 0x1a)}, 5);
-      if (r == 1 && BP_LOCAL(uint16_t, -0x1a) == 0) speed = 11;
+      uint16_t r = CALL16(stargate_jump_loss, (uint16_t)item_here, (uint16_t)item_other, (uint16_t)need, (uint16_t)widest,
+                                                            (uint16_t)(rt_bp - 0x1a));
+      if (r == 1 && BP_LOCAL(uint16_ua, -0x1a) == 0) speed = 11;
     }
   }
   if (searched && speed < 9) {
     /* the other planet's starbase design (index: the low nibble of its byte +0x2c) must have a hull entry */
     uint32_t sbd = MK_FP(drd16((uint16_t)(rd16(seg, (uint16_t)(off + 2)) * 4 + 0x10e)), drd16((uint16_t)(rd16(seg, (uint16_t)(off + 2)) * 4 + 0x10c)));
     uint16_t hull = rd16(FP_SEG(sbd), (uint16_t)(FP_OFF(sbd) + (uint16_t)((rd8(os, (uint16_t)(oo + 0x2c)) & 0x0f) * 0x8d)));
-    uint32_t entry = rt_call_far(MK_FP(SEG_SEL(2), 0x507c), FAR_CDECL, (const uint16_t[]){hull}, 1);
+    uint32_t entry = CALL(kind4000_400_record, hull);
     if (rd16(FP_SEG(entry), (uint16_t)(FP_OFF(entry) + 0x34)) != 0) {
       speed = 9;
       for (;;) {
@@ -1362,10 +1350,10 @@ void route_fleet_from_planet(uint32_t fleet, uint32_t planet)
     }
   }
   if (speed < 0x0b && speed != 0) {
-    int32_t base = idiv32(idiv32(need, speed, 0x13f8), speed, 0x13f8);
+    int32_t base = idiv32_at(idiv32_at(need, speed, 0x13f8), speed, 0x13f8);
     while (speed > 2) {
       speed--;
-      if (idiv32(idiv32(need, speed, 0x13f8), speed, 0x13f8) > base) {
+      if (idiv32_at(idiv32_at(need, speed, 0x13f8), speed, 0x13f8) > base) {
         speed++;
         break;
       }
@@ -1407,7 +1395,7 @@ uint16_t MERGEFLEETSDLG(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t l
     for (uint16_t i = 0; (int16_t)i < (int16_t)drd16(0x27f2); i++) {
       uint16_t index = drd16((uint16_t)(drd16(0x53a0) + 2 * i));
       uint32_t fleet = MK_FP(rd16(drd16(0x00bc), (uint16_t)(drd16(0x00ba) + 4 * index + 2)), rd16(drd16(0x00bc), (uint16_t)(drd16(0x00ba) + 4 * index)));
-      uint16_t name = (uint16_t)CALL_ORIG(7, 0x1a70, FAR_CDECL, 1, rd16(FP_SEG(fleet), FP_OFF(fleet)));
+      uint16_t name = CALL16(fleet_description, rd16(FP_SEG(fleet), FP_OFF(fleet)));
       uint16_t len = ds_strlen(name);
       for (uint16_t k = 0; k <= len; k++) BP_LOCAL(uint8_t, -0x5e + k) = drd8((uint16_t)(name + k));
       if ((int16_t)rd16(FP_SEG(fleet), (uint16_t)(FP_OFF(fleet) + 0x62)) > 1) {

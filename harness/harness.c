@@ -50,6 +50,7 @@
  * cache, only the visible selector, so the call stub loads them with MOV.)
  */
 #include "harness/harness.h"
+#include "runtime/frame.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -281,11 +282,14 @@ size_t harness_log_begin(const char *module, uint16_t ordinal, const uint16_t *w
     }
   }
   e->implemented = true;
+  if (rt_sp != 0) rt_sp = (uint16_t)(rt_sp - e->argbytes - 4);
   return idx;
 }
 
 void harness_log_end(size_t idx, uint32_t ret) {
-  if (idx < g_n_log) g_log[idx].ret = ret;
+  if (idx >= g_n_log) return;
+  g_log[idx].ret = ret;
+  if (rt_sp != 0) rt_sp = (uint16_t)(rt_sp + g_log[idx].argbytes + 4);
 }
 
 /* DOS3Call (KERNEL.102) reads only the registers its AH function defines as inputs; the others

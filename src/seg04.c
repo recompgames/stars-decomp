@@ -74,8 +74,8 @@ static inline uint32_t dsfp(uint16_t off) { return MK_FP(MEM_SEL_DGROUP, off); }
 
 /* Stack locals of the current frame, at the original BP offsets. */
 #define L8(o) BP_LOCAL(uint8_t, (o))
-#define L16(o) BP_LOCAL(uint16_t, (o))
-#define L32(o) BP_LOCAL(uint32_t, (o))
+#define L16(o) BP_LOCAL(uint16_ua, (o))
+#define L32(o) BP_LOCAL(uint32_ua, (o))
 /* A far pointer to the stack local at BP + o (SS = DGROUP at every call), and its near offset. */
 static inline uint32_t bpfp(int16_t o) { return MK_FP(rt_ss, (uint16_t)(rt_bp + o)); }
 static inline uint16_t bpoff(int16_t o) { return (uint16_t)(rt_bp + o); }
@@ -179,7 +179,7 @@ uint16_t format_window_state(uint16_t unused, uint16_t hwnd)
   pushd(L32(-6));
   pushd(L32(-0xa));
   pushw((uint16_t)(int16_t)(int8_t)L8(-1)); /* MOV AL,[BP-1]; CBW; PUSH AX */
-  uint16_t fmt = (uint16_t)CALL_ORIG(8, 0x8df4, FAR_CDECL, 1, 0x030c);
+  uint16_t fmt = CALL16(string_by_number, 0x030c);
   int16_t r = _wsprintf(dsfp(0x5866), dsfp(fmt), MK_FP(rt_ss, rt_sp));
   popw(6);
   FRAME_LEAVE();
@@ -382,7 +382,7 @@ uint16_t select_home_object(void)
   FRAME_ENTER_REGS(8, 2);
   uint16_t si, bx, cx, di;
   uint16_t player = drd16(0x014c);
-  uint32_t r = CALL_ORIG(7, 0x01e4, FAR_CDECL, 1, drd16((uint16_t)(player * 0xc0 + 0x5a6c)));
+  uint32_t r = CALL(planet_by_id, drd16((uint16_t)(player * 0xc0 + 0x5a6c)));
   si = (uint16_t)r;
   L16(-6) = (uint16_t)(r >> 16);
   if ((L16(-6) | si) != 0 && rd16(L16(-6), (uint16_t)(si + 2)) == drd16(0x014c)) goto L1ed0;
@@ -453,7 +453,7 @@ void sync_selected_object(void)
   {
     uint16_t kind = (uint16_t)(drd16(0x251a) & 0x01e0);
     if (kind == 0x40) {
-      r = CALL_ORIG(7, 0x14a8, FAR_CDECL, 1, drd16(0x251e));
+      r = CALL(fleet_by_id, drd16(0x251e));
       if (r != 0) {
         (void)CALL_ORIG(10, 0x26b2, FAR_CDECL, 2, 0, drd16(0x251e));
         dwr16(0x251a, (uint16_t)(drd16(0x251a) & 0xfe1f));
@@ -462,7 +462,7 @@ void sync_selected_object(void)
       goto L19ca;
     }
     if (kind == 0x20) {
-      r = CALL_ORIG(7, 0x01e4, FAR_CDECL, 1, drd16(0x251e));
+      r = CALL(planet_by_id, drd16(0x251e));
       si = (uint16_t)r;
       L16(-2) = (uint16_t)(r >> 16);
       if (r == 0) goto L19d5;
@@ -490,9 +490,9 @@ L19e2:
     dwr16(0x0ab6, ax);
     uint16_t cx = (uint16_t)(drd16(0x0ab4) + drd16(0x0ac4));
     if (!((int16_t)ax < (int16_t)cx)) dwr16(0x0ab6, 0xffff);
-    dwr16(0x0ab6, (uint16_t)rt_call_far(MK_FP(SEG_SEL(6), 0x6ef4), FAR_CDECL, (const uint16_t[]){0}, 1));
+    dwr16(0x0ab6, CALL16(next_message_index, 0));
     dwr8(0x0791, (uint8_t)(drd8(0x0791) & 0xef));
-    (void)rt_call_far(MK_FP(SEG_SEL(6), 0x6a68), FAR_CDECL, (const uint16_t[]){drd16(0x0158)}, 1);
+    (void)CALL(update_message_controls, drd16(0x0158));
     InvalidateRect(drd16(0x0158), 0, 1);
     if ((drd8(0x0791) & 8) != 0) {
       dwr8(0x53f0, (uint8_t)(drd8(0x53f0) | 4));
@@ -505,7 +505,7 @@ L1aa4:
     return;
   }
   if (drd16(0x251e) != 0xffff) {
-    r = CALL_ORIG(7, 0x01e4, FAR_CDECL, 1, drd16(0x251e));
+    r = CALL(planet_by_id, drd16(0x251e));
     si = (uint16_t)r;
     L16(-2) = (uint16_t)(r >> 16);
     if (r != 0 && rd16(L16(-2), (uint16_t)(si + 2)) == drd16(0x014c)) {
@@ -527,7 +527,7 @@ static const uint8_t cs_perm[21] = {0x0b, 0x04, 0x05, 0x10, 0x11, 0x0c, 0x13, 0x
 /* A random number 0 to 15 of the generator 8:0x8730(0x10) (AL; its state is in DGROUP). */
 static inline uint8_t rnd16(void)
 {
-  return (uint8_t)CALL_ORIG(8, 0x8730, FAR_CDECL, 1, 0x10);
+  return (uint8_t)CALL(random_below, 0x10);
 }
 
 /* encode_serial: 4:0x1af2 (Ghidra FUN_1018_1af2, alias fn_04_1af2).
@@ -972,7 +972,7 @@ void host_timer_proc(uint16_t hwnd, uint16_t msg, uint16_t id, uint32_t time)
     dwr16(0x0164, 0x000f);
     (void)FlashWindow(drd16(0x2806), 1);
     pushw(drd16(0x2806)); /* PUSH [0x2806] is still on the stack while 8:0x8df4 runs */
-    ax = (uint16_t)CALL_ORIG(8, 0x8df4, FAR_CDECL, 1, 0x0309);
+    ax = CALL16(string_by_number, 0x0309);
     SetWindowText(drd16(0x2806), dsfp(ax));
     popw(1);
     MessageBeep(0x30);
@@ -996,12 +996,12 @@ L4f92:
     uint16_t sp0 = rt_sp;
     wr16(rt_ss, (uint16_t)(sp0 - 2), L16(-4));
     rt_sp = (uint16_t)(sp0 - 2);
-    ax = (uint16_t)CALL_ORIG(8, 0x8df4, FAR_CDECL, 1, 0x030a);
+    ax = CALL16(string_by_number, 0x030a);
     (void)_wsprintf(dsfp(0x5866), dsfp(ax), MK_FP(rt_ss, (uint16_t)(sp0 - 2)));
     rt_sp = sp0;
   }
   if (L16(-4) != 1) strcat_at(MEM_SEL_DGROUP, 0x5866, 0x03cd);
-  ax = (uint16_t)CALL_ORIG(8, 0x8df4, FAR_CDECL, 1, 0x030b);
+  ax = CALL16(string_by_number, 0x030b);
   strcat_at(MEM_SEL_DGROUP, 0x5866, ax);
   SetWindowText(drd16(0x2806), dsfp(0x5866));
 L4f33:
@@ -1054,7 +1054,7 @@ void run_host_mode(void)
     goto L41c6;
   }
 L40d6:
-  pi = MakeProcInstance(MK_FP(SEG_SEL(4), 0x467c), drd16(0x54f4));
+  pi = MakeProcInstance((uint32_t)FN_HOSTMODEDIALOG, drd16(0x54f4));
   ax = (uint16_t)pi;
   dx = (uint16_t)(pi >> 16);
   L16(-0xc) = ax;
@@ -1156,7 +1156,7 @@ void update_caption_and_panels(void)
   /* the stack still holds PUSH SS; PUSH BP-0x14 (the third string of the caption) when 7:0x0b84 is called */
   pushw(rt_ss);
   pushw(bpoff(-0x14));
-  ax = (uint16_t)CALL_ORIG(7, 0x0b84, FAR_CDECL, 6, drd16(0x014c), 0, 1, 0, 0, 0);
+  ax = CALL16(format_player_name, drd16(0x014c), 0, 1, 0, 0, 0);
   pushw(MEM_SEL_DGROUP);
   pushw(ax);
   pushw(MEM_SEL_DGROUP);
@@ -1240,7 +1240,7 @@ uint16_t open_game_file(uint16_t hwnd, uint16_t mode)
     goto L3c1e;
   }
   L8(-0x14a) = 0;
-  (void)CALL_ORIG(8, 0x8dc0, FAR_CDECL, 2, (uint16_t)((mode == 0 ? 1 : 0) + 0x306), bpoff(-0x24a));
+  (void)CALL(load_string_near, (uint16_t)((mode == 0 ? 1 : 0) + 0x306), bpoff(-0x24a));
   si = 0;
   if (L8(-0x24a) != 0) {
     do {
@@ -1706,13 +1706,13 @@ m01: /* WM_CREATE */
   si = GetDC(di);
   {
     const uint16_t a[1] = {si};
-    (void)rt_call_far(MK_FP(SEG_SEL(1), 0x08a4), FAR_CDECL, a, 1);
+    (void)rt_call_far((uint32_t)FN_fn_01_08a4, FAR_CDECL, a, 1);
   }
   (void)GetTextMetrics(si, bpfp(-0x22));
   dwr16(0x59dc, L16(-0x22));
   dwr16(0x2646, (uint16_t)((uint16_t)(drd16(0x267a) + 0x0c) * 2));
   (void)ReleaseDC(di, si);
-  (void)rt_call_far(MK_FP(SEG_SEL(1), 0x0bb4), FAR_CDECL, NULL, 0);
+  (void)CALL(fn_01_0bb4);
   (void)CALL_ORIG(9, 0x3aa8, FAR_CDECL, 1, drd16(0x255e) == 2 ? 1 : 0);
   goto ret0;
 
@@ -1809,7 +1809,7 @@ m14: /* WM_ERASEBKGND */
   goto ret1;
 
 m15: /* WM_SYSCOLORCHANGE, WM_WININICHANGE */
-  (void)rt_call_far(MK_FP(SEG_SEL(3), 0x054c), FAR_CDECL, NULL, 0);
+  (void)CALL(update_system_colors);
   goto ret0;
 
 m20: /* WM_SETCURSOR */
@@ -1859,7 +1859,7 @@ m102: /* WM_CHAR */
     goto ret0;
   }
   if (drd16(0x0156) != 0 && drd16(0x4b74) == 1 && (si == 0x71 || si == 0x51)) {
-    (void)rt_call_far(MK_FP(SEG_SEL(26), 0x0000), FAR_CDECL, (const uint16_t[]){0}, 1);
+    (void)CALL(production_dialog, 0);
     goto ret0;
   }
   if ((drd8(0x4b74) & 3) == 0) goto ret0;
@@ -2154,7 +2154,7 @@ L120b:
   if (drd32(0x0872) != 0 && ds_equal11(0x5382, 0x564c)) goto ret0;
   dwr8(0x588e, (drd32(0x0872) != 0) ? 1 : 0);
   {
-    uint32_t pi = MakeProcInstance(MK_FP(SEG_SEL(6), 0x7ed0), drd16(0x54f4));
+    uint32_t pi = MakeProcInstance((uint32_t)FN_MSGDLG, drd16(0x54f4));
     si = (uint16_t)pi;
     L16(-4) = (uint16_t)(pi >> 16);
     cx = drd16(0x0312) != 0 ? drd16(0x0312) : drd16(0x2806);
@@ -2162,7 +2162,7 @@ L120b:
     FreeProcInstance(pi);
   }
   if (L16(-2) != 0) {
-    if ((uint16_t)CALL_ORIG(7, 0x3ef4, FAR_CDECL, 2, 0x5866, bpoff(-4)) != 0) {
+    if (CALL16(check_registration_key, 0x5866, bpoff(-4)) != 0) {
       dwr32(0x0872, L32(-4));
       ds_copy11(0x5382, 0x564c);
       goto L12f1;
@@ -2582,7 +2582,7 @@ L220e:
 L320f:
   if ((drd8(0x0080) & 4) != 0 && drd16(0x0378) != 0) {
     pushw(drd16(0x0378));
-    ax = (uint16_t)CALL_ORIG(8, 0x8df4, FAR_CDECL, 1, 0x0520);
+    ax = CALL16(string_by_number, 0x0520);
     (void)_wsprintf(dsfp(0x5866), dsfp(ax), MK_FP(rt_ss, rt_sp));
     popw(1);
     if (MessageBox(GetFocus(), dsfp(0x5866), dsfp(0x0384), 0x2034) != 6) goto L3796;
@@ -2751,7 +2751,7 @@ L233e:
   if (drd32(0x0070) == 0) goto L3796;
   if (drd16(0x014c) == 0xffff) goto L3796;
   {
-    uint32_t pi = MakeProcInstance(MK_FP(SEG_SEL(27), 0x0000), drd16(0x54f4));
+    uint32_t pi = MakeProcInstance((uint32_t)FN_RESEARCHDLG, drd16(0x54f4));
     L16(-0x154) = (uint16_t)pi;
     L16(-0x152) = (uint16_t)(pi >> 16);
     di = (uint16_t)API_SP(12, DialogBox(drd16(0x54f4), 0x0000007fu, drd16(0x2806), pi));
@@ -2953,7 +2953,7 @@ L360c:
     const uint16_t ch = L16(-0xc) == 1 ? 0x20 : 0x73;
     pushw(ch);
     pushw(L16(-0xc));
-    ax = (uint16_t)CALL_ORIG(8, 0x8df4, FAR_CDECL, 1, L16(-0xa));
+    ax = CALL16(string_by_number, L16(-0xa));
     (void)_wsprintf(dsfp(0x5866), dsfp(ax), MK_FP(rt_ss, rt_sp));
     popw(2);
   }
@@ -3162,7 +3162,7 @@ L2524: /* the print dialog and the map printing loop */
           L16(-0x1c) = cx;
           do {
             L16(-0x12) = (uint16_t)(0 - L16(-0x20));
-            ax = (uint16_t)CALL_ORIG(8, 0x8dc0, FAR_CDECL, 2, 0x0511, 0x5866);
+            ax = CALL16(load_string_near, 0x0511, 0x5866);
             (void)Escape(hdc, 0x0a, (int16_t)ax, dsfp(0x5866), 0);
             ax = (uint16_t)(0 - L16(-0x1c));
             (void)Rectangle(hdc, (int16_t)ax, (int16_t)L16(-0x12), (int16_t)(uint16_t)(ax + L16(-0x44)),
@@ -3171,7 +3171,7 @@ L2524: /* the print dialog and the map printing loop */
               L16(-0x1e) = SelectObject(hdc, L16(-0x16));
             else
               L16(-0x1e) = 0;
-            L16(-2) = (uint16_t)CALL_ORIG(8, 0x8dc0, FAR_CDECL, 2, 0x0511, 0x5866);
+            L16(-2) = CALL16(load_string_near, 0x0511, 0x5866);
             {
               const uint16_t x0 = (uint16_t)(L16(-0x14) + L16(-0x30));
               const uint16_t y0 = (uint16_t)(L16(-0x12) + L16(-0x2e));
@@ -3183,14 +3183,14 @@ L2524: /* the print dialog and the map printing loop */
             }
             {
               const uint16_t args[6] = {drd16(0x014c), 1, 1, 1, 0, 0};
-              ax = (uint16_t)CALL_ORIG(7, 0x0b84, FAR_CDECL, 6, args[0], args[1], args[2], args[3], args[4], args[5]);
+              ax = CALL16(format_player_name, args[0], args[1], args[2], args[3], args[4], args[5]);
             }
             L16(-4) = ax;
             (void)TextOut(hdc, (int16_t)di, (int16_t)si, dsfp(ax), (int16_t)strlen_at(MEM_SEL_DGROUP, ax));
             si = (uint16_t)(si + L16(-0x18));
             {
               pushw((uint16_t)(drd16(0x0082) + 0x0960));
-              ax = (uint16_t)CALL_ORIG(8, 0x8df4, FAR_CDECL, 1, 0x0512);
+              ax = CALL16(string_by_number, 0x0512);
               L16(-2) = (uint16_t)_wsprintf(dsfp(0x5866), dsfp(ax), MK_FP(rt_ss, rt_sp));
               popw(1);
             }
@@ -3199,7 +3199,7 @@ L2524: /* the print dialog and the map printing loop */
               si = (uint16_t)(L16(-0x12) + L16(-0x2a));
               di = 0;
               do {
-                L16(-2) = (uint16_t)CALL_ORIG(8, 0x8dc0, FAR_CDECL, 2, (uint16_t)(di + 0x0513), 0x5866);
+                L16(-2) = CALL16(load_string_near, (uint16_t)(di + 0x0513), 0x5866);
                 (void)TextOut(hdc, (int16_t)(uint16_t)(L16(-0x14) + L16(-0x2c)), (int16_t)si, dsfp(0x5866), (int16_t)L16(-2));
                 si = (uint16_t)(si + L16(-0x18));
                 di = (uint16_t)(di + 1);
@@ -3226,12 +3226,11 @@ L2524: /* the print dialog and the map printing loop */
               {
                 int16_t t = (int16_t)L16(-0x18);
                 L16(-0x166) = (uint16_t)(L16(-0x2c) + di);
-                (void)CALL_ORIG(7, 0x4eca, FAR_CDECL, 4, hdc, L16(-0x166),
-                                (uint16_t)(((t - (t >> 15)) >> 1) + (int16_t)si - 4), 1);
+                (void)CALL(draw_position_marker, hdc, L16(-0x166), (uint16_t)(((t - (t >> 15)) >> 1) + (int16_t)si - 4), 1);
                 t = (int16_t)(uint16_t)(L16(-0x18) * 7);
-                (void)CALL_ORIG(7, 0x4eca, FAR_CDECL, 4, hdc, L16(-0x166), (uint16_t)(((t - (t >> 15)) >> 1) + (int16_t)si - 4), 0);
+                (void)CALL(draw_position_marker, hdc, L16(-0x166), (uint16_t)(((t - (t >> 15)) >> 1) + (int16_t)si - 4), 0);
                 t = (int16_t)(uint16_t)(L16(-0x18) * 9);
-                (void)CALL_ORIG(7, 0x4eca, FAR_CDECL, 4, hdc, L16(-0x166), (uint16_t)(((t - (t >> 15)) >> 1) + (int16_t)si + 8), 0);
+                (void)CALL(draw_position_marker, hdc, L16(-0x166), (uint16_t)(((t - (t >> 15)) >> 1) + (int16_t)si + 8), 0);
               }
             }
             if ((drd8(0x055e) & 0x0f) != 5) {
@@ -3267,7 +3266,7 @@ L2524: /* the print dialog and the map printing loop */
                       const uint16_t icon = rd16(dseg, (uint16_t)(doff + (uint16_t)(a0 * 0x8d))) == 0x20 ? 0x0380 : 0x0382;
                       (void)CALL_ORIG(8, 0x9072, FAR_CDECL, 5, hdc, L16(-4), (uint16_t)(cx - L16(-0x1a) + 4), icon, 1);
                     }
-                    (void)CALL_ORIG(7, 0x4eca, FAR_CDECL, 4, hdc, L16(-4), L16(-8), 1);
+                    (void)CALL(draw_position_marker, hdc, L16(-4), L16(-8), 1);
                   } else if (rd16(es, (uint16_t)(si + 2)) != 0xffff) {
                     pushw((uint16_t)(rd16(es, (uint16_t)(si + 2)) + 1));
                     ax = (uint16_t)_wsprintf(dsfp(0x5866), dsfp(drd16(0x016a)), MK_FP(rt_ss, rt_sp));
@@ -3293,10 +3292,10 @@ L2524: /* the print dialog and the map printing loop */
                                               (int16_t)L16(-0x22), (int16_t)drd16(0x00b0));
                   L32(-0xa) = (uint32_t)q + (uint32_t)(int32_t)(int16_t)L16(-0x12) + 0x20u;
                 }
-                (void)CALL_ORIG(7, 0x4eca, FAR_CDECL, 4, hdc, L16(-6), L16(-0xa), 0);
+                (void)CALL(draw_position_marker, hdc, L16(-6), L16(-0xa), 0);
                 if ((drd8(0x055f) & 4) != 0) {
                   pushw(0); /* PUSH 0 stays on the stack while 7:0x1cce runs; it is the last argument of 8:0x9072 */
-                  ax = (uint16_t)CALL_ORIG(7, 0x1cce, FAR_CDECL, 1, di);
+                  ax = CALL16(table_string_text, di);
                   popw(1);
                   (void)CALL_ORIG(8, 0x9072, FAR_CDECL, 5, hdc, L16(-6), (uint16_t)(L16(-0xa) + 0xe), ax, 0);
                 }
@@ -3495,7 +3494,7 @@ void paint_host_player_list(uint16_t hwnd, uint16_t hdc)
   }
   (void)SelectObject(si, drd16(0x2930));
   pushw(si);
-  ax = (uint16_t)CALL_ORIG(8, 0x8df4, FAR_CDECL, 1, 0x02e1);
+  ax = CALL16(string_by_number, 0x02e1);
   di = (uint16_t)GetTextExtent(si, dsfp(ax), 4);
   popw(1);
   di = (uint16_t)(di + drd16(0x267a) + 0x0a);
@@ -3511,16 +3510,16 @@ void paint_host_player_list(uint16_t hwnd, uint16_t hdc)
     do {
       {
         const uint16_t a[3] = {L16(-0x10), bpoff(-0x1a), drd16(0x5a5c)};
-        (void)rt_call_far(MK_FP(SEG_SEL(5), 0x34fc), FAR_CDECL, a, 3);   /* draw_diamond_marker */
+        (void)rt_call_far((uint32_t)FN_draw_diamond_marker, FAR_CDECL, a, 3);   /* draw_diamond_marker */
       }
       pushw(0);
       pushw((uint16_t)(si + 1));
-      ax = (uint16_t)CALL_ORIG(8, 0x8df4, FAR_CDECL, 1, 0x02e0);
+      ax = CALL16(string_by_number, 0x02e0);
       ax = (uint16_t)_wsprintf(dsfp(0x5866), dsfp(ax), MK_FP(rt_ss, rt_sp));
       popw(2);
       (void)CALL_ORIG(8, 0x9398, FAR_CDECL, 6, L16(-0x10), L16(-0xa), di, 0x5866, ax, 0);
       (void)SetTextColor(L16(-0x10), (int16_t)drd16(L16(-4)) > 0 ? 0x7fu : 0x7f00u);
-      (void)CALL_ORIG(8, 0x8dc0, FAR_CDECL, 2, (uint16_t)(drd16(L16(-4)) + 0x02bc), bpoff(-0x38));
+      (void)CALL(load_string_near, (uint16_t)(drd16(L16(-4)) + 0x02bc), bpoff(-0x38));
       if ((drd8(0x0796) & 0x40) != 0) {
         pushw(rt_ss);
         pushw(bpoff(-0x38));
@@ -3529,10 +3528,10 @@ void paint_host_player_list(uint16_t hwnd, uint16_t hdc)
       } else {
         pushw(rt_ss);
         pushw(bpoff(-0x38));
-        ax = (uint16_t)CALL_ORIG(7, 0x0b84, FAR_CDECL, 6, si, 1, 1, 1, 0, 0);
+        ax = CALL16(format_player_name, si, 1, 1, 1, 0, 0);
         pushw(MEM_SEL_DGROUP);
         pushw(ax);
-        ax = (uint16_t)CALL_ORIG(8, 0x8df4, FAR_CDECL, 1, 0x02ec);
+        ax = CALL16(string_by_number, 0x02ec);
         ax = (uint16_t)_wsprintf(dsfp(0x5866), dsfp(ax), MK_FP(rt_ss, rt_sp));
         popw(4);
       }
@@ -3558,7 +3557,7 @@ void paint_host_player_list(uint16_t hwnd, uint16_t hdc)
   }
   if (L32(-4) < 0x3c) {
     pushw((uint16_t)L32(-4));
-    ax = (uint16_t)CALL_ORIG(8, 0x8df4, FAR_CDECL, 1, 0x02e4);
+    ax = CALL16(string_by_number, 0x02e4);
     (void)_wsprintf(dsfp(0x5866), dsfp(ax), MK_FP(rt_ss, rt_sp));
     popw(1);
   } else {
@@ -3572,7 +3571,7 @@ void paint_host_player_list(uint16_t hwnd, uint16_t hdc)
     if (si < 0x3c) {
       pushw(L16(-4));
       pushw(si);
-      ax = (uint16_t)CALL_ORIG(8, 0x8df4, FAR_CDECL, 1, 0x02e5);
+      ax = CALL16(string_by_number, 0x02e5);
       (void)_wsprintf(dsfp(0x5866), dsfp(ax), MK_FP(rt_ss, rt_sp));
       popw(2);
     } else {
@@ -3582,7 +3581,7 @@ void paint_host_player_list(uint16_t hwnd, uint16_t hdc)
         pushw(L16(-4));
         pushw(si);
         pushw(di);
-        ax = (uint16_t)CALL_ORIG(8, 0x8df4, FAR_CDECL, 1, 0x02e6);
+        ax = CALL16(string_by_number, 0x02e6);
         (void)_wsprintf(dsfp(0x5866), dsfp(ax), MK_FP(rt_ss, rt_sp));
         popw(3);
       } else {
@@ -3592,7 +3591,7 @@ void paint_host_player_list(uint16_t hwnd, uint16_t hdc)
         pushw(si);
         pushw(di);
         pushw(L16(-6));
-        ax = (uint16_t)CALL_ORIG(8, 0x8df4, FAR_CDECL, 1, 0x02e7);
+        ax = CALL16(string_by_number, 0x02e7);
         (void)_wsprintf(dsfp(0x5866), dsfp(ax), MK_FP(rt_ss, rt_sp));
         popw(4);
       }
@@ -3699,7 +3698,7 @@ L4788:
     si = 0;
     L16(-4) = di;
     do {
-      (void)CALL_ORIG(8, 0x8dc0, FAR_CDECL, 2, (uint16_t)(si + 0x0209), 0x5866);
+      (void)CALL(load_string_near, (uint16_t)(si + 0x0209), 0x5866);
       {
         const uint16_t b = drd8((uint16_t)(L16(-0x36) + 0x5a6b));
         if (si == 1)
@@ -3802,7 +3801,7 @@ L4ad6:
   }
   if (si == 0x405) {
     {
-      uint32_t pi = MakeProcInstance(MK_FP(SEG_SEL(4), 0x4cec), drd16(0x54f4));
+      uint32_t pi = MakeProcInstance((uint32_t)FN_HOSTOPTIONSDIALOG, drd16(0x54f4));
       L16(-0x42) = (uint16_t)pi;
       L16(-0x40) = (uint16_t)(pi >> 16);
       di = (uint16_t)API_SP(12, DialogBox(drd16(0x54f4), 0x00000402u, hwnd, pi));
@@ -3839,7 +3838,7 @@ L4bea:
     dwr16(0x0378, ax);
     if (ax != 0) {
       pushw(ax);
-      ax = (uint16_t)CALL_ORIG(8, 0x8df4, FAR_CDECL, 1, 0x0520);
+      ax = CALL16(string_by_number, 0x0520);
       (void)_wsprintf(dsfp(0x5866), dsfp(ax), MK_FP(rt_ss, rt_sp));
       popw(1);
       if (MessageBox(GetFocus(), dsfp(0x5866), dsfp(0x03c6), 0x2034) != 6) {
@@ -3875,7 +3874,7 @@ L4ce4:
  * BP-0x40, the "%d" format at BP-0x10. */
 static inline void ini_load(uint16_t id, int16_t bufoff)
 {
-  (void)CALL_ORIG(8, 0x8dc0, FAR_CDECL, 2, id, bpoff(bufoff));
+  (void)CALL(load_string_near, id, bpoff(bufoff));
 }
 /* WritePrivateProfileString(app, key, DS:0x5866, file) */
 static inline void ini_put(void)
@@ -3903,7 +3902,7 @@ static inline void ini_rect(uint16_t o)
   pushw((uint16_t)(drd16(o) + drd16((uint16_t)(o + 4))));
   pushd(drd32(o));
   pushw(0x004d); /* the high word of PUSH DWORD 0x4d030c; the low word is the argument of 8:0x8df4 */
-  uint16_t fmt = (uint16_t)CALL_ORIG(8, 0x8df4, FAR_CDECL, 1, 0x030c);
+  uint16_t fmt = CALL16(string_by_number, 0x030c);
   (void)_wsprintf(dsfp(0x5866), dsfp(fmt), MK_FP(rt_ss, rt_sp));
   popw(5);
 }
@@ -4033,7 +4032,7 @@ void save_settings(void)
   pushw((uint16_t)(int16_t)(int8_t)(uint8_t)(drd8(0x014c) + 0x42));
   pushw((uint16_t)(int16_t)(int8_t)L8(-1));
   {
-    uint16_t fmt = (uint16_t)CALL_ORIG(8, 0x8df4, FAR_CDECL, 1, 0x030d);
+    uint16_t fmt = CALL16(string_by_number, 0x030d);
     (void)_wsprintf(dsfp(0x5866), dsfp(fmt), MK_FP(rt_ss, rt_sp));
   }
   popw(3);
@@ -4260,7 +4259,7 @@ m01: /* WM_CREATE */
   L16(-0xe) = si;
   si = L16(-2);
   do {
-    ax = (uint16_t)CALL_ORIG(8, 0x8df4, FAR_CDECL, 1, (uint16_t)(di + 0x01db));
+    ax = CALL16(string_by_number, (uint16_t)(di + 0x01db));
     L16(-4) = ax;
     ax = (uint16_t)(-(int16_t)(uint16_t)(sdiv2((uint16_t)(drd16(0x267a) * 5)) - L16(-0x18)) - L16(-0xa));
     ax = CreateWindow(dsfp(0x03e6), dsfp(L16(-4)), 0x50000000u, (int16_t)L16(-8), (int16_t)ax, (int16_t)L16(-0xe),
@@ -4324,7 +4323,7 @@ m0f: /* WM_PAINT */
   L16(-0x1a) = L16(-0xa);
   L16(-0x1e) = 0;
   L16(-0x18) = 0;
-  (void)CALL_ORIG(7, 0x3cd4, FAR_CDECL, 2, L16(-2), bpoff(-0xe));
+  (void)CALL(paint_star_field, L16(-2), bpoff(-0xe));
   idiv16_cwd(L16(-8), 0xfffd, &q, &r);
   {
     const uint16_t bx = L16(-4);

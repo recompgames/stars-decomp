@@ -136,7 +136,8 @@ void harness_log_set(const HLogEntry *e, size_t n);
  * the argument words in PUSH order (the first one pushed first); the entry's argument bytes are the
  * stack image, so the last pushed word comes first. harness_log_begin appends the entry before the
  * runtime function runs (so any nested logged call comes after it) and returns its index;
- * harness_log_end stores the return value. */
+ * harness_log_end stores the return value. Between the two, rt_sp is lower by the argument words and the far return address: an API
+ * that sends messages runs window procedures of the game, whose frames start below them. */
 size_t harness_log_begin(const char *module, uint16_t ordinal, const uint16_t *words, int nwords);
 void harness_log_end(size_t idx, uint32_t ret);
 /* Records the input registers (AX BX CX DX SI DI DS ES) of a REGISTER import on entry idx, as the

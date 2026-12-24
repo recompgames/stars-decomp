@@ -230,7 +230,7 @@ uint32_t heap_alloc(uint16_t size, int16_t heap)
     if ((l_e | si) != 0 && rd16(l_e, si) < sz) goto next_segment;
     if ((l_e | si) == 0) {
       uint16_t args[2] = {sz, (uint16_t)heap};
-      uint32_t r = rt_call_far(MK_FP(SEG_SEL(12), 0x0000), FAR_CDECL, args, 2);
+      uint32_t r = rt_call_far((uint32_t)FN_heap_new_segment, FAR_CDECL, args, 2);
       si = FP_OFF(r);
       l_e = FP_SEG(r);
     }
@@ -362,17 +362,17 @@ uint32_t heap_realloc(uint32_t p, uint16_t size, int16_t heap)
       }
       if (heap != 3 && heap != 10) break;
       uint16_t gargs[2] = {si, seg};
-      uint32_t g = rt_call_far(MK_FP(SEG_SEL(12), 0x0098), FAR_CDECL, gargs, 2);
+      uint32_t g = rt_call_far((uint32_t)FN_heap_grow_segment, FAR_CDECL, gargs, 2);
       si = FP_OFF(g);
       seg = FP_SEG(g);
       poff = (uint16_t)(si + 0x12);
       pseg = seg;
     }
     uint16_t aargs[2] = {want, (uint16_t)heap};
-    uint32_t n = rt_call_far(MK_FP(SEG_SEL(12), 0x0232), FAR_CDECL, aargs, 2);
+    uint32_t n = rt_call_far((uint32_t)FN_heap_alloc, FAR_CDECL, aargs, 2);
     copy_fwd(FP_SEG(n), FP_OFF(n), pseg, poff, cur);
     uint16_t fargs[3] = {poff, pseg, (uint16_t)heap};
-    rt_call_far(MK_FP(SEG_SEL(12), 0x04d0), FAR_CDECL, fargs, 3);
+    rt_call_far((uint32_t)FN_heap_free, FAR_CDECL, fargs, 3);
     poff = FP_OFF(n);
     pseg = FP_SEG(n);
   }
@@ -423,7 +423,7 @@ uint32_t typed_array_resize(uint32_t p, uint16_t count)
   uint16_t code = (uint16_t)((uint16_t)(w & 0xe00) >> 9);
   uint16_t sz = (uint16_t)((uint16_t)((w & 0xff) * count) + 4);
   uint16_t args[4] = {FP_OFF(p), FP_SEG(p), sz, code};
-  uint32_t r = rt_call_far(MK_FP(SEG_SEL(12), 0x03ec), FAR_CDECL, args, 4);
+  uint32_t r = rt_call_far((uint32_t)FN_heap_realloc, FAR_CDECL, args, 4);
   wr8(FP_SEG(r), (uint16_t)(FP_OFF(r) + 2), (uint8_t)count);
   FRAME_LEAVE();
   return r;
@@ -442,7 +442,7 @@ uint32_t typed_array_alloc(uint16_t elem, uint16_t count, int16_t heap)
 {
   FRAME_ENTER_DI(4);
   uint16_t args[2] = {(uint16_t)((uint32_t)count * elem + 4), (uint16_t)heap};
-  uint32_t r = rt_call_far(MK_FP(SEG_SEL(12), 0x0232), FAR_CDECL, args, 2);
+  uint32_t r = rt_call_far((uint32_t)FN_heap_alloc, FAR_CDECL, args, 2);
   uint16_t seg = FP_SEG(r), off = FP_OFF(r);
   wr8(seg, (uint16_t)(off + 2), (uint8_t)count);
   wr8(seg, (uint16_t)(off + 3), 0);
@@ -473,7 +473,7 @@ void typed_array_free(uint32_t p)
   if (p != 0) {
     uint16_t ax = (uint16_t)((uint16_t)rd8(FP_SEG(p), (uint16_t)(FP_OFF(p) + 1)) << 8);
     uint16_t args[3] = {FP_OFF(p), FP_SEG(p), (uint16_t)((uint16_t)(ax & 0xe00) >> 9)};
-    rt_call_far(MK_FP(SEG_SEL(12), 0x04d0), FAR_CDECL, args, 3);
+    rt_call_far((uint32_t)FN_heap_free, FAR_CDECL, args, 3);
   }
   FRAME_LEAVE();
 }

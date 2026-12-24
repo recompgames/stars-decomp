@@ -78,7 +78,7 @@ uint16_t format_version_string(void)
   wr16(rt_ss, (uint16_t)(sp0 - 4), 0x003c);
   wr16(rt_ss, (uint16_t)(sp0 - 6), 0x0002);
   rt_sp = (uint16_t)(sp0 - 6);                /* CALL_ORIG pushes 0x227 at sp0 - 8, as the original */
-  uint16_t fmt = (uint16_t)CALL_ORIG(8, 0x8df4, FAR_CDECL, 1, 0x0227);
+  uint16_t fmt = CALL16(string_by_number, 0x0227);
   (void)_wsprintf(dsfp(0x5866), dsfp(fmt), MK_FP(rt_ss, (uint16_t)(sp0 - 6)));
   rt_sp = sp0;
   return 0x5866;
@@ -212,7 +212,7 @@ int16_t read_batch_file_name(void)
     uint16_t size = (uint16_t)CALL_ORIG(34, 0x03b6, FAR_CDECL, 1, drd16(0x09e2));   /* [bp-2] */
     rt_sp = sp0;
     const uint16_t a[2] = {size, 9};
-    uint32_t p = rt_call_far(MK_FP(SEG_SEL(12), 0x0232), FAR_CDECL, a, 2);
+    uint32_t p = rt_call_far((uint32_t)FN_heap_alloc, FAR_CDECL, a, 2);
     dwr16(0x015e, (uint16_t)p);
     dwr16(0x0160, (uint16_t)(p >> 16));
     CALL_ORIG(14, 0x31da, FAR_CDECL, 3, (uint16_t)p, (uint16_t)(p >> 16), size);
@@ -364,7 +364,7 @@ uint16_t filter_key_message(uint16_t hwnd, uint16_t msg, uint16_t key, uint32_t 
     uint16_t parent = GetParent(GetFocus());              /* [bp-4] */
     if (parent == drd16(0x015a) || GetParent(parent) == drd16(0x015a)) {
       const uint16_t zoom[] = {(uint16_t)(si == 0x1b ? 1 : 0)};
-      (void)rt_call_far(MK_FP(SEG_SEL(13), 0x0fb8), FAR_CDECL, zoom, 1);
+      (void)rt_call_far((uint32_t)FN_toolbar_zoom_update, FAR_CDECL, zoom, 1);
     }
   }
   if (si == 0x10 && drd16(0x0150) != 0) {
@@ -424,7 +424,7 @@ uint16_t filter_key_message(uint16_t hwnd, uint16_t msg, uint16_t key, uint32_t 
     }
     {
       const uint16_t tog[] = {view, flag};
-      (void)rt_call_far(MK_FP(SEG_SEL(13), 0x09ae), FAR_CDECL, tog, 2);
+      (void)rt_call_far((uint32_t)FN_toolbar_set_item, FAR_CDECL, tog, 2);
     }
     InvalidateRect(drd16(0x015a), 0, 0);
     goto done;
@@ -453,7 +453,7 @@ uint16_t filter_key_message(uint16_t hwnd, uint16_t msg, uint16_t key, uint32_t 
     uint8_t cl = (uint8_t)(nib << 4);
     uint16_t x = (uint16_t)((uint8_t)(rd8(es, bx) ^ cl) & 0xf0);
     wr16(es, bx, (uint16_t)(rd16(es, bx) ^ x));
-    CALL_ORIG(7, 0x153e, FAR_CDECL, 2, 0xffff, 0x4b8c);
+    CALL(fleet_record_io, 0xffff, 0x4b8c);
     CALL_ORIG(9, 0x07e0, FAR_CDECL, 2, 0x0000, 0x4220);
     goto done;
   }
@@ -534,12 +534,12 @@ void release_all_resources(void)
   for (uint16_t p = 0x2808; p < 0x2816; p = (uint16_t)(p + 2)) free_res(p);
   {
     const uint16_t a[3] = {(uint16_t)drd32(0x096c), (uint16_t)(drd32(0x096c) >> 16), 4};
-    (void)rt_call_far(MK_FP(SEG_SEL(12), 0x04d0), FAR_CDECL, a, 3);
+    (void)rt_call_far((uint32_t)FN_heap_free, FAR_CDECL, a, 3);
     dwr32(0x096c, 0);
   }
   {
     const uint16_t a[3] = {(uint16_t)drd32(0x0aac), (uint16_t)(drd32(0x0aac) >> 16), 2};
-    (void)rt_call_far(MK_FP(SEG_SEL(12), 0x04d0), FAR_CDECL, a, 3);
+    (void)rt_call_far((uint32_t)FN_heap_free, FAR_CDECL, a, 3);
     dwr32(0x0aac, 0);
   }
   del_obj(0x54f8);
@@ -563,7 +563,7 @@ void release_all_resources(void)
   del_obj(0x2938);
   for (uint16_t p = 0x0d74; p < 0x0da4; p = (uint16_t)(p + 4)) {
     const uint16_t a[2] = {(uint16_t)drd32(p), (uint16_t)(drd32(p) >> 16)};
-    (void)rt_call_far(MK_FP(SEG_SEL(12), 0x01b0), FAR_CDECL, a, 2);
+    (void)rt_call_far((uint32_t)FN_heap_free_chain, FAR_CDECL, a, 2);
   }
   FRAME_LEAVE();
 }
@@ -609,7 +609,7 @@ uint16_t ABOUT(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lParam)
     uint16_t sp0 = rt_sp;
     wr16(rt_ss, (uint16_t)(sp0 - 2), ctl);                /* PUSH AX stays under the near call */
     rt_sp = (uint16_t)(sp0 - 2);
-    uint16_t str = (uint16_t)rt_call_far(MK_FP(SEG_SEL(3), 0x0c7a), FAR_CDECL, NULL, 0);
+    uint16_t str = CALL16(format_version_string);
     rt_sp = sp0;
     SetWindowText(ctl, dsfp(str));
     dwr16(0x0162, SetTimer(hwnd, 0x000e, 0x0032, 0));
@@ -621,7 +621,7 @@ uint16_t ABOUT(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lParam)
       (void)EndDialog(hwnd, 1);
       ret = 1;
     } else if (wParam == 0x76) {
-      uint32_t pi = MakeProcInstance(MK_FP(SEG_SEL(3), 0x0ec2), drd16(0x54f4));
+      uint32_t pi = MakeProcInstance((uint32_t)FN_ORDERINFODLG, drd16(0x54f4));
       (void)DialogBox(drd16(0x54f4), 0x00000061, hwnd, pi);
       FreeProcInstance(pi);
     }
@@ -640,18 +640,18 @@ uint16_t ABOUT(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lParam)
     (void)SetBkMode(dc, 2);
     (void)SetBkColor(dc, drd32(0x253a));
     (void)SetTextColor(dc, drd32(0x2870));
-    (void)IntersectClipRect(dc, 0, 0, BP_LOCAL(int16_t, -8), BP_LOCAL(int16_t, -6));
-    BP_LOCAL(uint16_t, -0xa) = (uint16_t)(BP_LOCAL(uint16_t, -0xa) - drd16(0x5390));
-    BP_LOCAL(uint16_t, -6) = (uint16_t)(BP_LOCAL(uint16_t, -0xa) + drd16(0x267a));
-    BP_LOCAL(uint16_t, -2) = drd16(0x5a56);
+    (void)IntersectClipRect(dc, 0, 0, BP_LOCAL(int16_ua, -8), BP_LOCAL(int16_ua, -6));
+    BP_LOCAL(uint16_ua, -0xa) = (uint16_t)(BP_LOCAL(uint16_ua, -0xa) - drd16(0x5390));
+    BP_LOCAL(uint16_ua, -6) = (uint16_t)(BP_LOCAL(uint16_ua, -0xa) + drd16(0x267a));
+    BP_LOCAL(uint16_ua, -2) = drd16(0x5a56);
     if ((int16_t)(uint16_t)(drd16(0x5a56) + 10) > (int16_t)drd16(0x5a56)) {
-      uint16_t line = BP_LOCAL(uint16_t, -2);              /* SI */
+      uint16_t line = BP_LOCAL(uint16_ua, -2);              /* SI */
       for (;;) {
         if ((int16_t)line >= 0 && (int16_t)line < 0x45) {
           uint16_t sp0 = rt_sp;
           wr16(rt_ss, (uint16_t)(sp0 - 2), 0xffff);        /* the length argument, pushed first */
           rt_sp = (uint16_t)(sp0 - 2);
-          uint16_t strp = (uint16_t)CALL_ORIG(8, 0x8df4, FAR_CDECL, 1, (uint16_t)(line + 0x270));
+          uint16_t strp = CALL16(string_by_number, (uint16_t)(line + 0x270));
           CALL_ORIG(8, 0x9318, FAR_CDECL, 3, dc, rectp, strp);
           rt_sp = sp0;
         } else if ((int16_t)line >= 0x45) {
@@ -662,7 +662,7 @@ uint16_t ABOUT(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lParam)
         if (!((int16_t)(uint16_t)(drd16(0x5a56) + 10) > (int16_t)line)) break;
       }
     }
-    BP_LOCAL(uint16_t, -6) = 1000;
+    BP_LOCAL(uint16_ua, -6) = 1000;
     (void)FillRect(dc, rect, drd16(0x0010));
     (void)SelectClipRgn(dc, 0);
     (void)ReleaseDC(hwnd, dc);
@@ -713,16 +713,16 @@ uint16_t WinMain(uint16_t hInstance, uint16_t hPrevInstance, uint32_t lpCmdLine,
   for (uint16_t i = 0; i < 11; i++) dwr32((uint16_t)(0x53f0 + 4 * i), 0);
   for (uint16_t i = 0; i < 5; i++) dwr16((uint16_t)(0x416a + 2 * i), 0);
   dwr16(0x416c, 1);
-  if (hPrevInstance == 0 && (uint16_t)rt_call_far(MK_FP(SEG_SEL(4), 0x0000), FAR_CDECL, NULL, 0) == 0) goto fatal;
+  if (hPrevInstance == 0 && CALL16(register_window_classes) == 0) goto fatal;
   {
     uint32_t tick = GetTickCount();
     CALL_ORIG(8, 0x86cc, FAR_CDECL, 2, (uint16_t)tick, (uint16_t)(tick >> 16));
   }
-  if ((uint16_t)rt_call_far(MK_FP(SEG_SEL(1), 0x0000), FAR_CDECL, NULL, 0) == 0) goto out;
-  if ((uint16_t)rt_call_far(MK_FP(SEG_SEL(3), 0x054c), FAR_CDECL, NULL, 0) == 0) goto fatal;
+  if (CALL16(fn_01_0000) == 0) goto out;
+  if ((uint16_t)rt_call_far((uint32_t)FN_update_system_colors, FAR_CDECL, NULL, 0) == 0) goto fatal;
   {
     const uint16_t show[1] = {nCmdShow};
-    if ((uint16_t)rt_call_far(MK_FP(SEG_SEL(1), 0x0af8), FAR_CDECL, show, 1) == 0) goto fatal;
+    if ((uint16_t)rt_call_far((uint32_t)FN_fn_01_0af8, FAR_CDECL, show, 1) == 0) goto fatal;
   }
   /* the command line */
   while (rd8(es, si) != 0) {
@@ -759,7 +759,7 @@ uint16_t WinMain(uint16_t hInstance, uint16_t hPrevInstance, uint32_t lpCmdLine,
           }
           dwr8(di, 0);
           si = (uint16_t)(si - 1);
-          if ((uint16_t)rt_call_far(MK_FP(SEG_SEL(3), 0x03e0), FAR_CDECL, NULL, 0) != 0)
+          if (CALL16(read_batch_file_name) != 0)
             dwr16(0x251a, (uint16_t)(drd16(0x251a) | 0x020b));
           break;
         }
@@ -846,16 +846,16 @@ uint16_t WinMain(uint16_t hInstance, uint16_t hPrevInstance, uint32_t lpCmdLine,
       const uint32_t lp = rd32(rt_ss, (uint16_t)(rt_bp - 0x12));
       if (m == 0x100 || m == 0x101) {
         const uint16_t a[5] = {hw, m, wp, (uint16_t)lp, (uint16_t)(lp >> 16)};
-        if ((uint16_t)rt_call_far(MK_FP(SEG_SEL(3), 0x0f90), FAR_CDECL, a, 5) != 0) dispatch = false;
+        if ((uint16_t)rt_call_far((uint32_t)FN_filter_key_message, FAR_CDECL, a, 5) != 0) dispatch = false;
       }
       if (dispatch && m == 0x102) {
         const uint16_t a[4] = {hw, wp, (uint16_t)lp, (uint16_t)(lp >> 16)};
-        if ((uint16_t)rt_call_far(MK_FP(SEG_SEL(3), 0x0f3a), FAR_CDECL, a, 4) != 0) dispatch = false;
+        if ((uint16_t)rt_call_far((uint32_t)FN_filter_char_message, FAR_CDECL, a, 4) != 0) dispatch = false;
       }
     }
     if (dispatch) (void)DispatchMessage(msg);
   }
-  (void)rt_call_far(MK_FP(SEG_SEL(3), 0x0766), FAR_CDECL, NULL, 0);
+  (void)CALL(release_all_resources);
   ret = rd16(rt_ss, (uint16_t)(rt_bp - 0x14));
   goto out;
 fatal:

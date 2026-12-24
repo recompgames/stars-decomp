@@ -276,9 +276,9 @@ static inline int16_t text_extent(uint16_t hdc, uint32_t str, uint16_t count) {
 
 /* The segment 8 helpers (not decompiled yet). */
 /* 8:0x8df4: the string of the string table with that id, decoded into a buffer of the data segment; returns its near pointer. */
-static inline uint16_t string_text(uint16_t id) { return (uint16_t)CALL_ORIG(8, 0x8df4, FAR_CDECL, 1, id); }
+static inline uint16_t string_text(uint16_t id) { return CALL16(string_by_number, id); }
 /* 8:0x8dc0: copies the string of that id to the DS buffer dest; returns its length. */
-static inline uint16_t copy_string_text(uint16_t id, uint16_t dest) { return (uint16_t)CALL_ORIG(8, 0x8dc0, FAR_CDECL, 2, id, dest); }
+static inline uint16_t copy_string_text(uint16_t id, uint16_t dest) { return CALL16(load_string_near, id, dest); }
 /* 8:0x90b0: one piece of text at the cursor: draws str (len characters, 0 = all) at (*x, y) when draw is non-zero and moves *x on by its width. */
 static inline uint16_t draw_text_advance(uint16_t hdc, uint16_t x_slot, int16_t y, uint16_t str, uint16_t len, uint16_t draw) {
   return (uint16_t)CALL_ORIG(8, 0x90b0, FAR_CDECL, 6, hdc, x_slot, (uint16_t)y, str, len, draw);
@@ -299,25 +299,25 @@ static inline void draw_text_right_aligned(uint16_t hdc, int16_t x, int16_t y, u
   (void)CALL_ORIG(8, 0x9398, FAR_CDECL, 6, hdc, (uint16_t)x, (uint16_t)y, str, len, field_width);
 }
 /* 7:0x1cce: the name of the planet with that id (a near pointer to a DS buffer). */
-static inline uint16_t planet_name(uint16_t id) { return (uint16_t)CALL_ORIG(7, 0x1cce, FAR_CDECL, 1, id); }
+static inline uint16_t planet_name(uint16_t id) { return CALL16(table_string_text, id); }
 /* 9:0x3e72: the text of an environment value (axis, value), for instance "35C". */
 static inline uint16_t environment_text(uint16_t axis, uint16_t value) { return (uint16_t)CALL_ORIG(9, 0x3e72, FAR_CDECL, 2, axis, value); }
 /* 28:0x21ee: the attribute `index` of the player record at DS offset row. */
-static inline uint16_t player_attribute(uint16_t row, uint16_t index) { return (uint16_t)CALL_ORIG(28, 0x21ee, FAR_CDECL, 2, row, index); }
+static inline uint16_t player_attribute(uint16_t row, uint16_t index) { return CALL16(race_attribute, row, index); }
 static inline uint16_t current_player_row(void) { return (uint16_t)((uint16_t)(g_current_player * PLAYER_ROW_SIZE) + DS_PLAYERS); }
 /* 7:0x0b84: the name of the player (singular, as the pop-up shows it). */
-static inline uint16_t player_name(uint16_t player) { return (uint16_t)CALL_ORIG(7, 0x0b84, FAR_CDECL, 6, player, 1, 1, 1, 0, 0); }
+static inline uint16_t player_name(uint16_t player) { return CALL16(format_player_name, player, 1, 1, 1, 0, 0); }
 /* 7:0x3b9e: copies the name of ship design `design` of the player `owner` to the frame buffer at `dest`. */
-static inline void design_name(uint16_t owner, uint16_t design, uint16_t dest) { (void)CALL_ORIG(7, 0x3b9e, FAR_CDECL, 3, owner, design, dest); }
+static inline void design_name(uint16_t owner, uint16_t design, uint16_t dest) { (void)CALL(design_display_name, owner, design, dest); }
 /* 7:0x1902 / 7:0x1a70: the names the pop-up menu shows for the flag 0x2000 and 0x8000 items. */
-static inline uint16_t menu_fleet_name_maybe(uint16_t id) { return (uint16_t)CALL_ORIG(7, 0x1902, FAR_CDECL, 1, id); }
-static inline uint16_t menu_target_name_maybe(uint16_t id) { return (uint16_t)CALL_ORIG(7, 0x1a70, FAR_CDECL, 1, id); }
+static inline uint16_t menu_fleet_name_maybe(uint16_t id) { return CALL16(map_object_description, id); }
+static inline uint16_t menu_target_name_maybe(uint16_t id) { return CALL16(fleet_description, id); }
 /* 7:0x01e4: the far pointer (DX:AX) to the planet record with that id. */
-static inline uint32_t planet_record(uint16_t id) { return (uint32_t)CALL_ORIG(7, 0x01e4, FAR_CDECL, 1, id); }
+static inline uint32_t planet_record(uint16_t id) { return (uint32_t)CALL(planet_by_id, id); }
 /* 7:0x0358: fills the record at the near pointer `copy` with the planet as the current player sees it. */
-static inline void planet_view_copy(uint16_t id, uint16_t copy) { (void)CALL_ORIG(7, 0x0358, FAR_CDECL, 2, id, copy); }
+static inline void planet_view_copy(uint16_t id, uint16_t copy) { (void)CALL(planet_record_io, id, copy); }
 /* 7:0x46fc: the population growth of the planet record at the far pointer off:seg in a year (dword). */
-static inline uint32_t planet_growth(uint16_t off, uint16_t seg) { return (uint32_t)CALL_ORIG(7, 0x46fc, FAR_CDECL, 3, off, seg, 0); }
+static inline uint32_t planet_growth(uint16_t off, uint16_t seg) { return (uint32_t)CALL(planet_population_change, off, seg, 0); }
 /* 9:0x474c: the habitability in percent of the planet record at off:seg for the player. */
 static inline int16_t planet_habitability(uint16_t off, uint16_t seg, uint16_t player) {
   return (int16_t)(uint16_t)CALL_ORIG(9, 0x474c, FAR_CDECL, 3, off, seg, player);
@@ -425,7 +425,7 @@ uint32_t POPUPWNDPROC(uint16_t hwnd, uint16_t msg, uint16_t wparam, uint32_t lpa
  * "Mineral Concentration:", "On Surface:" and "Mining Rate:" right-aligned in front of their values. */
 static void paint_mineral_panel(uint16_t hdc)
 {
-  uint16_t mineral = NEAR_AT(uint16_t, (uint16_t)(DS_CARGO_NAME_PTRS + 2 * INFO_WORD(INFO_ID)));
+  uint16_t mineral = NEAR_AT(uint16_ua, (uint16_t)(DS_CARGO_NAME_PTRS + 2 * INFO_WORD(INFO_ID)));
   draw_text_centered(hdc, (int16_t)(PAINT_RECT.right >> 1), POPUP_MARGIN, mineral, 0);
   (void)SelectObject(hdc, g_font_arial_8pt);
   uint16_t label = string_text(STR_MINERAL_CONCENTRATION);
@@ -445,7 +445,7 @@ static void paint_mineral_panel(uint16_t hdc)
   uint16_t line_text_2 = string_text(STR_MINERAL_CONCENTRATION);
   draw_text_right_aligned(hdc, value_x, second_y, line_text_2, 0, 0);
   if ((int32_t)INFO_DWORD(INFO_ARG_E) > 0) {
-    shown = format_ds_long(g_fmt_ptr_dword_maybe, INFO_DWORD(INFO_ARG_E));
+    shown = format_ds_long(g_fmt_long, INFO_DWORD(INFO_ARG_E));
     if (INFO_DWORD(INFO_ARG_6) != 0) {
       uint16_t suffix = string_text((int32_t)INFO_DWORD(INFO_ARG_E) >= 30 ? STR_HOMEWORLD : STR_THIRTY);
       uint16_t more = format_text(ds_far((uint16_t)(DS_TEXT_BUFFER_OFF + shown)), ds_far(suffix), 0, NULL);
@@ -499,7 +499,7 @@ static void paint_fleet_panel(uint16_t hdc)
     uint16_t name_len = string_length(rt_ss, bp_near(PAINT_NAME_BUF_AT));
     (void)TextOut(hdc, POPUP_MARGIN, (int16_t)y, bp_far(PAINT_NAME_BUF_AT), (int16_t)name_len);
     uint16_t ships = FAR_REC(struct Fleet, fleet_seg, fleet_off)->ship_count[design];
-    uint16_t shown = format_ds1(g_fmt_ptr_a_maybe, ships);
+    uint16_t shown = format_ds1(g_fmt_int, ships);
     draw_text_right_aligned(hdc, count_x, (int16_t)y, DS_TEXT_BUFFER_OFF, shown, 0);
     if (INFO_WORD(INFO_ARG_6) != 0 && FAR_REC(struct Fleet, fleet_seg, fleet_off)->damage[design] != 0) {
       uint16_t damage = FAR_REC(struct Fleet, fleet_seg, fleet_off)->damage[design];
@@ -535,11 +535,11 @@ static void paint_place_panel(uint16_t hdc)
   uint16_t name = planet_name(g_selected_planet);
   (void)SelectObject(hdc, g_font_arial_8pt);
   (void)TextOut(hdc, value_x, POPUP_MARGIN, ds_far(name), (int16_t)ds_string_length(name));
-  uint16_t shown = format_ds1(g_fmt_ptr_a_maybe, (uint16_t)(g_selected_planet + 1));
+  uint16_t shown = format_ds1(g_fmt_int, (uint16_t)(g_selected_planet + 1));
   (void)TextOut(hdc, value_x, second_y, ds_far(DS_TEXT_BUFFER_OFF), (int16_t)shown);
-  shown = format_ds1(g_fmt_ptr_a_maybe, NEAR_AT(uint16_t, DS_SELECTED_PLACE_X));
+  shown = format_ds1(g_fmt_int, NEAR_AT(uint16_ua, DS_SELECTED_PLACE_X));
   (void)TextOut(hdc, value_x, third_y, ds_far(DS_TEXT_BUFFER_OFF), (int16_t)shown);
-  shown = format_ds1(g_fmt_ptr_a_maybe, NEAR_AT(uint16_t, DS_SELECTED_PLACE_Y));
+  shown = format_ds1(g_fmt_int, NEAR_AT(uint16_ua, DS_SELECTED_PLACE_Y));
   (void)TextOut(hdc, value_x, fourth_y, ds_far(DS_TEXT_BUFFER_OFF), (int16_t)shown);
 }
 
@@ -548,7 +548,7 @@ static void paint_place_panel(uint16_t hdc)
 static void paint_design_panel(uint16_t hwnd, uint16_t hdc)
 {
   uint16_t design_off = INFO_WORD(INFO_ID), design_seg = INFO_WORD(INFO_ARG_4);
-  NEAR_AT(uint16_t, DS_DESIGN_IS_STARBASE_MAYBE) = (int16_t)FAR_REC(uint16_ua, design_seg, design_off)[0] >= DESIGN_STARBASE_HULL_MIN ? 1 : 0;
+  NEAR_AT(uint16_ua, DS_DESIGN_IS_STARBASE_MAYBE) = (int16_t)FAR_REC(uint16_ua, design_seg, design_off)[0] >= DESIGN_STARBASE_HULL_MIN ? 1 : 0;
   draw_design_picture(hwnd, hdc, bp_near(PAINT_RECT_AT));
   PAINT_RECT.top = (int16_t)(uint16_t)(line_height() + 0x132);
   PAINT_RECT.left = (int16_t)(uint16_t)(PAINT_RECT.left + 6);
@@ -645,8 +645,8 @@ uint32_t paint_info_popup(uint16_t hwnd, uint16_t hdc)
 #define SHOW_HEIGHT_AT (-0x0e)    /* window height, likewise */
 #define SHOW_NAME_BUF_AT (-0x42)  /* design name buffer, handed to 7:0x3b9e */
 #define SHOW_POINT BP_LOCAL(POINT16, SHOW_POINT_AT)
-#define SHOW_WIDTH BP_LOCAL(int16_t, SHOW_WIDTH_AT)
-#define SHOW_HEIGHT BP_LOCAL(int16_t, SHOW_HEIGHT_AT)
+#define SHOW_WIDTH BP_LOCAL(int16_ua, SHOW_WIDTH_AT)
+#define SHOW_HEIGHT BP_LOCAL(int16_ua, SHOW_HEIGHT_AT)
 
 static inline int16_t max_signed(int16_t a, int16_t b) { return a > b ? a : b; }
 
@@ -669,7 +669,7 @@ static void measure_fleet_list(uint16_t hdc)
     design_name(map_object_owner(owner_bits), design, bp_near(SHOW_NAME_BUF_AT));
     int16_t name_width = text_extent(hdc, bp_far(SHOW_NAME_BUF_AT), string_length(rt_ss, bp_near(SHOW_NAME_BUF_AT)));
     name_column = max_signed(name_width, name_column);
-    uint16_t shown = format_ds1(g_fmt_ptr_a_maybe, FAR_REC(struct Fleet, INFO_WORD(INFO_ARG_4), INFO_WORD(INFO_ID))->ship_count[design]);
+    uint16_t shown = format_ds1(g_fmt_int, FAR_REC(struct Fleet, INFO_WORD(INFO_ARG_4), INFO_WORD(INFO_ID))->ship_count[design]);
     count_column = max_signed(text_extent(hdc, ds_far(DS_TEXT_BUFFER_OFF), shown), count_column);
     fleet_off = INFO_WORD(INFO_ID);
     fleet_seg = INFO_WORD(INFO_ARG_4);
@@ -778,7 +778,7 @@ uint16_t show_info_popup(uint16_t hwnd, uint16_t x, uint16_t y)
     break;
   case INFO_KIND_DESIGN:
   case INFO_KIND_DESIGN_B: {
-    NEAR_AT(uint16_t, DS_PANEL_DESIGN_FLAG_MAYBE) = INFO_WORD(INFO_KIND) == INFO_KIND_DESIGN ? 0 : 1;
+    NEAR_AT(uint16_ua, DS_PANEL_DESIGN_FLAG_MAYBE) = INFO_WORD(INFO_KIND) == INFO_KIND_DESIGN ? 0 : 1;
     NEAR_AT(uint32_ua, DS_PANEL_DESIGN_PTR_MAYBE) = INFO_DWORD(INFO_ID);
     prepare_design_panel();
     SHOW_WIDTH = DESIGN_PANEL_WIDTH;
@@ -971,10 +971,10 @@ uint16_t popup_menu_choose(uint16_t hwnd, uint16_t x, uint16_t y, int16_t count,
 #define ENV_X_AT (-0x10)   /* the text cursor: x and y, which 8:0x90b0 / 8:0x90fe advance through near pointers */
 #define ENV_Y_AT (-0x12)
 #define ENV_TEXT_AT (-0x70) /* "This value is N% away from the ideal value ...", formatted on the stack */
-#define ENV_X BP_LOCAL(int16_t, ENV_X_AT)
-#define ENV_Y BP_LOCAL(int16_t, ENV_Y_AT)
+#define ENV_X BP_LOCAL(int16_ua, ENV_X_AT)
+#define ENV_Y BP_LOCAL(int16_ua, ENV_Y_AT)
 /* The name of the environment value (Gravity, Temperature or Radiation) the descriptor names in INFO_ARG_4. */
-#define ENV_AXIS_NAME NEAR_AT(uint16_t, (uint16_t)(DS_ENV_NAME_PTRS + 2 * INFO_WORD(INFO_ARG_4)))
+#define ENV_AXIS_NAME NEAR_AT(uint16_ua, (uint16_t)(DS_ENV_NAME_PTRS + 2 * INFO_WORD(INFO_ARG_4)))
 
 /* Addresses the planet environment byte of the axis INFO_ARG_4 of the planet record at off:seg. */
 static inline uint8_t *planet_environment_byte(uint16_t seg, uint16_t off)
@@ -1158,11 +1158,11 @@ uint32_t layout_environment_info(uint16_t hdc, uint16_t draw)
 #define COLONIST_Y_AT (-0x0e)
 #define COLONIST_PLANET_AT (-0x4a) /* a copy of the planet record, filled by 7:0x0358 and edited by 7:0x46fc */
 #define COLONIST_TEXT_AT (-0xe0)   /* the sentence about the population growth, formatted on the stack */
-#define COLONIST_X BP_LOCAL(int16_t, COLONIST_X_AT)
-#define COLONIST_Y BP_LOCAL(int16_t, COLONIST_Y_AT)
+#define COLONIST_X BP_LOCAL(int16_ua, COLONIST_X_AT)
+#define COLONIST_Y BP_LOCAL(int16_ua, COLONIST_Y_AT)
 #define COLONIST_PLANET BP_LOCAL(struct Planet, COLONIST_PLANET_AT)
 /* The colonists on the planet (the fourth amount of the record). */
-#define COLONISTS_ON_PLANET COLONIST_PLANET.surface_amounts_maybe[3]
+#define COLONISTS_ON_PLANET COLONIST_PLANET.surface_cargo[3]
 enum {
   PLANET_INFO_LEVEL_POPULATION = 3, /* from this information level on the record shows the population */
   PLANET_DEFENSE_SHIFT = 12,        /* the top nibble of the population word: the planetary defense level */
@@ -1209,7 +1209,7 @@ uint32_t layout_colonist_info(uint16_t hdc, uint16_t draw)
     (void)SelectObject(hdc, g_font_arial_8pt);
     (void)ADVANCE(string_text(STR_IS), widest); /* the length 4 of " is " is the width still held in widest */
     (void)SelectObject(hdc, g_font_arial_bold_8pt);
-    (void)format_ds_long(NEAR_AT(uint16_t, DS_FMT_PTR_HUNDREDS), COLONISTS_ON_PLANET);
+    (void)format_ds_long(NEAR_AT(uint16_ua, DS_FMT_PTR_HUNDREDS), COLONISTS_ON_PLANET);
     if (COLONISTS_ON_PLANET == 0) NEAR_AT(uint8_t, DS_TEXT_BUFFER_OFF + 1) = 0;
     (void)ADVANCE(DS_TEXT_BUFFER_OFF, 0);
     (void)SelectObject(hdc, g_font_arial_8pt);
@@ -1277,7 +1277,7 @@ uint32_t layout_colonist_info(uint16_t hdc, uint16_t draw)
       NEW_LINE();
       if (COLONIST_PLANET.owner != g_current_player) (void)ADVANCE(string_text(STR_SUPPORT_UP_TO), 0);
       (void)SelectObject(hdc, g_font_arial_bold_8pt);
-      uint16_t shown = format_ds_long(NEAR_AT(uint16_t, DS_FMT_PTR_HUNDREDS), capacity);
+      uint16_t shown = format_ds_long(NEAR_AT(uint16_ua, DS_FMT_PTR_HUNDREDS), capacity);
       (void)ADVANCE(DS_TEXT_BUFFER_OFF, shown);
       (void)SelectObject(hdc, g_font_arial_8pt);
       (void)ADVANCE(string_text(STR_OF_YOUR_COLONISTS), 0);
@@ -1349,7 +1349,7 @@ uint32_t layout_colonist_info(uint16_t hdc, uint16_t draw)
 
 #define ZIP_FRAME 0x0a
 #define ZIP_X_AT (-6)   /* the text cursor x, advanced by 8:0x90b0 through a near pointer */
-#define ZIP_X BP_LOCAL(int16_t, ZIP_X_AT)
+#define ZIP_X BP_LOCAL(int16_ua, ZIP_X_AT)
 
 /* layout_zip_order_help: 24:0x208c (Ghidra FUN_10b8_208c), 813 bytes. ENTER 0xa,0; PUSH DI; PUSH SI. FAR CDECL
  * (hdc, center_x, draw); AX = width + 4, DX = height + 4. The help text of the ZipOrd quick transport
@@ -1406,9 +1406,9 @@ uint32_t layout_zip_order_help(uint16_t hdc, uint16_t center_x, uint16_t draw)
 #define MINES_X_AT (-0x12)    /* the text cursor x and y and the widest x, advanced by the text helpers */
 #define MINES_MAX_X_AT (-0x10)
 #define MINES_Y_AT (-0x0e)
-#define MINES_X BP_LOCAL(int16_t, MINES_X_AT)
-#define MINES_MAX_X BP_LOCAL(int16_t, MINES_MAX_X_AT)
-#define MINES_Y BP_LOCAL(int16_t, MINES_Y_AT)
+#define MINES_X BP_LOCAL(int16_ua, MINES_X_AT)
+#define MINES_MAX_X BP_LOCAL(int16_ua, MINES_MAX_X_AT)
+#define MINES_Y BP_LOCAL(int16_ua, MINES_Y_AT)
 
 /* layout_mine_factory_info: 24:0x23ba (Ghidra FUN_10b8_23ba), 488 bytes with the code the inventory leaves out
  * (24:0x24c3 to 0x25a1: the jump table and the cases). ENTER 0x16,0; PUSH DI; PUSH SI. FAR CDECL (hdc, width, draw);
@@ -1464,7 +1464,7 @@ uint32_t layout_mine_factory_info(uint16_t hdc, uint16_t width, uint16_t draw)
         text = planet_name(INFO_WORD(INFO_ID));
         break;
       case 7:
-        (void)format_ds1(g_fmt_ptr_a_maybe, INFO_WORD(INFO_ARG_8));
+        (void)format_ds1(g_fmt_int, INFO_WORD(INFO_ARG_8));
         text = DS_TEXT_BUFFER_OFF;
         break;
       default:
@@ -1494,9 +1494,9 @@ uint32_t layout_mine_factory_info(uint16_t hdc, uint16_t width, uint16_t draw)
 #define RESOURCE_X_AT (-0x10)  /* the text cursor x and y and the widest x, advanced by the text helpers */
 #define RESOURCE_MAX_X_AT (-0x0e)
 #define RESOURCE_Y_AT (-0x0c)
-#define RESOURCE_X BP_LOCAL(int16_t, RESOURCE_X_AT)
-#define RESOURCE_MAX_X BP_LOCAL(int16_t, RESOURCE_MAX_X_AT)
-#define RESOURCE_Y BP_LOCAL(int16_t, RESOURCE_Y_AT)
+#define RESOURCE_X BP_LOCAL(int16_ua, RESOURCE_X_AT)
+#define RESOURCE_MAX_X BP_LOCAL(int16_ua, RESOURCE_MAX_X_AT)
+#define RESOURCE_Y BP_LOCAL(int16_ua, RESOURCE_Y_AT)
 
 /* layout_resource_info: 24:0x25a2 (Ghidra FUN_10b8_25a2), 406 bytes with the code the inventory leaves out
  * (24:0x2660 to 0x2737: the jump table and the cases). ENTER 0x14,0; PUSH DI; PUSH SI. FAR CDECL (hdc, width, draw);
@@ -1530,13 +1530,13 @@ uint32_t layout_resource_info(uint16_t hdc, uint16_t width, uint16_t draw)
       text = planet_name(INFO_WORD(INFO_ID));
       break;
     case 2:
-      (void)format_ds1(g_fmt_ptr_a_maybe, INFO_WORD(INFO_ARG_4));
+      (void)format_ds1(g_fmt_int, INFO_WORD(INFO_ARG_4));
       text = DS_TEXT_BUFFER_OFF;
       break;
     case 4: {
       int16_t remaining = (int16_t)(uint16_t)(INFO_WORD(INFO_ARG_4) - INFO_WORD(INFO_ARG_6));
       if (remaining > 0) {
-        (void)format_ds1(g_fmt_ptr_a_maybe, (uint16_t)remaining);
+        (void)format_ds1(g_fmt_int, (uint16_t)remaining);
         text = DS_TEXT_BUFFER_OFF;
       } else {
         text = string_text(STR_NONE);
@@ -1544,7 +1544,7 @@ uint32_t layout_resource_info(uint16_t hdc, uint16_t width, uint16_t draw)
       break;
     }
     case 7:
-      (void)format_ds1(g_fmt_ptr_a_maybe, INFO_WORD(INFO_ARG_6));
+      (void)format_ds1(g_fmt_int, INFO_WORD(INFO_ARG_6));
       text = DS_TEXT_BUFFER_OFF;
       break;
     default:
@@ -1574,9 +1574,9 @@ uint32_t layout_resource_info(uint16_t hdc, uint16_t width, uint16_t draw)
 #define TOOLTIP_X_AT (-6)   /* the text cursor x and y and the widest x, advanced by the text helper */
 #define TOOLTIP_Y_AT (-4)
 #define TOOLTIP_MAX_X_AT (-2)
-#define TOOLTIP_X BP_LOCAL(int16_t, TOOLTIP_X_AT)
-#define TOOLTIP_Y BP_LOCAL(int16_t, TOOLTIP_Y_AT)
-#define TOOLTIP_MAX_X BP_LOCAL(int16_t, TOOLTIP_MAX_X_AT)
+#define TOOLTIP_X BP_LOCAL(int16_ua, TOOLTIP_X_AT)
+#define TOOLTIP_Y BP_LOCAL(int16_ua, TOOLTIP_Y_AT)
+#define TOOLTIP_MAX_X BP_LOCAL(int16_ua, TOOLTIP_MAX_X_AT)
 
 /* layout_text_tooltip: 24:0x2738 (Ghidra FUN_10b8_2738), 106 bytes. ENTER 0xa,0; PUSH SI. FAR CDECL (hdc, width, draw);
  * AX = widest x + 4, DX = y + one line + 2. The pop-up of a plain text (descriptor kind 10): wraps the
