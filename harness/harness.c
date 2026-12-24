@@ -328,6 +328,15 @@ void harness_log_set_regs(size_t idx, const uint16_t regs[HARNESS_LOG_NREGS]) {
       if (!(m & bit[i])) e->regs[i] = 0;
     if (m & 0x100) e->regs[3] = (uint16_t)(regs[3] & 0xFF), e->regs[0] = (uint16_t)(regs[0] & 0xFF00);
     else if (!(m & 1)) e->regs[0] = (uint16_t)(regs[0] & 0xFF00);
+  } else if (e->ordinal == 91 && strcmp(e->module, "KERNEL") == 0) {
+    memset(e->regs, 0, sizeof e->regs); /* InitTask has no inputs: the registers are what the loader left */
+  } else if (e->ordinal == 1 && strcmp(e->module, "WIN87EM") == 0) {
+    /* __fpMath: BX is the operation. 0 (install) and 3 (error handler) have an argument in DX:AX, 0 also gets the environment
+     * in SI and the PSP in ES, and 2 (remove) and 11 (is it there) have none. The other registers are what the caller left. */
+    enum { INSTALL = 0, REMOVE = 2, IS_THERE = 11 };
+    e->regs[2] = e->regs[5] = e->regs[6] = 0;
+    if (regs[1] != INSTALL) e->regs[4] = e->regs[7] = 0;
+    if (regs[1] == REMOVE || regs[1] == IS_THERE) e->regs[0] = e->regs[3] = 0;
   }
 }
 
@@ -550,6 +559,28 @@ uint16_t harness_fpsw(void) {
 }
 void harness_set_fpsw(uint16_t v) {
   if (g_uc) uc_reg_write(g_uc, UC_X86_REG_FPSW, &v);
+}
+void harness_fpu_load(const void *values, unsigned n) {
+  const Fp80 *v = values;
+  uint16_t top = (uint16_t)((8 - n) & 7), tag = 0;
+  uint16_t sw = (uint16_t)((harness_fpsw() & ~0x3800u) | (unsigned)(top << 11));
+  if (!g_uc) return;
+  for (unsigned i = n; i < 8; i++) tag = (uint16_t)(tag | (3u << (2 * ((top + i) & 7)))); /* 3 = empty */
+  uc_reg_write(g_uc, UC_X86_REG_FPSW, &sw);
+  uc_reg_write(g_uc, UC_X86_REG_FPTAG, &tag);
+  for (unsigned i = 0; i < n; i++) uc_reg_write(g_uc, UC_X86_REG_ST0 + (int)i, &v[i]);
+}
+unsigned harness_fpu_save(void *values) {
+  Fp80 *v = values;
+  uint16_t sw = harness_fpsw(), tag = 0xFFFF;
+  unsigned n = 0, top = (sw >> 11) & 7u;
+  if (!g_uc) return 0;
+  uc_reg_read(g_uc, UC_X86_REG_FPTAG, &tag);
+  while (n < 8 && ((tag >> (2 * ((top + n) & 7))) & 3) != 3) {
+    uc_reg_read(g_uc, UC_X86_REG_ST0 + (int)n, &v[n]);
+    n++;
+  }
+  return n;
 }
 void harness_stop_emu(void) {
   if (g_uc) uc_emu_stop(g_uc);
@@ -1127,6 +1158,16 @@ static int apply_sites(const NeFile *f, const ImpKey *keys, size_t nkeys) {
   return 0;
 }
 
+enum { CODE_COPIES = 64 };
+static uint8_t *g_code_copy[CODE_COPIES]; /* the code segments as they were loaded */
+
+bool harness_code_changed(uint16_t sel, uint16_t off) {
+  enum { ENTRY_BYTES = 5 };
+  unsigned n = sel >> 3;
+  if ((sel & 7) != 0 || n >= CODE_COPIES || !g_code_copy[n] || off + (uint32_t)ENTRY_BYTES > desc_limit(sel) + 1) return false;
+  return memcmp(LIN(MK_FP(sel, off)), g_code_copy[n] + off, ENTRY_BYTES) != 0;
+}
+
 int harness_load(const char *exe_path) {
   FILE *fp;
   long len;
@@ -1190,6 +1231,12 @@ int harness_load(const char *exe_path) {
   if (f.hdr.auto_data_seg != MEM_SEL_DGROUP >> 3) {
     fail("auto data segment is not segment 35");
     goto done;
+  }
+  for (size_t n = 1; n <= f.n_segs && n < CODE_COPIES; n++) {
+    uint32_t size = desc_limit((uint16_t)(n << 3)) + 1;
+    free(g_code_copy[n]);
+    g_code_copy[n] = f.segs[n - 1].flags & 1 ? NULL : malloc(size);
+    if (g_code_copy[n]) memcpy(g_code_copy[n], LIN(MK_FP((uint16_t)(n << 3), 0)), size);
   }
   rc = 0;
 done:

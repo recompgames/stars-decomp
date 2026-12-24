@@ -1135,7 +1135,7 @@ L079e:
   (void)CALL(queue_production, 1, 1, 2, 1);
   L16(-0xa) = 1;
 L07cc:
-  (void)CALL_ORIG(28, 0x41d4, FAR_CDECL, 1, drd16(0x014c));
+  CALL(race_growth_rate, drd16(0x014c));
   (void)CALL(planet_resources_per_year, L16(-0x1e), L16(-0x1c), drd16(0x014c));
   if ((drd8(0x4544) & 2) != 0) goto L08a5;
   if (CALL16(random_below, 3) != 0) goto L08a5;

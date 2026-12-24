@@ -1,4 +1,4 @@
-/* Decompiled code segment 14, reading and writing the game files (docs/FILE_FORMATS.md). The original's functions are 14:0x0000 to 14:0x538c.
+/* Decompiled code segment 14, reading and writing the game files (docs/FILE_FORMATS.md). The original's functions are 14:0x0000 to 14:0x71a4.
  * Proven equal to the original machine code by tests/scenarios/test_seg14.c. */
 #include <stdbool.h>
 #include <stddef.h>
@@ -54,14 +54,11 @@ static uint8_t with_bits(uint8_t flags, uint8_t mask, bool set) { return (uint8_
 /* A design in a file, up to its name: a byte with the length of the packed text, or 0 and then the plain text. */
 struct DesignHead { uint8_t version, flags, hull, picture; uint16_t mass_or_strength; uint8_t slot_count; };
 struct FullDesign { struct DesignHead head; uint16_t turn_designed; uint32_t total_built, total_remaining; struct DesignSlot slots[]; };
-/* The recording of a battle: this, a BattleToken for each stack, and then what they did, step by step. */
-struct BattleRecord { uint16_t id; uint8_t unknown_02, token_count; uint16_t players /* a bit for each that took part */, size, planet_id; uint8_t unknown_0A[4]; };
-/* A step, followed by 8 bytes for each hit, as file versions before 2.80 have it and as it is now. */
-struct OldBattleStep { uint16_t head; uint8_t second, hit_count, first; };
-struct BattleStep { uint16_t head, hit_count; uint8_t first, second; };
+/* A BattleStep, followed by its hits, as file versions before 2.80 have it. */
+struct OldBattleStep { uint8_t stack, square, target, hit_count, round_and_moves; };
 #pragma pack(pop)
 _Static_assert(sizeof(struct DesignHead) == 7 && offsetof(struct FullDesign, slots) == 17, "14:0x0000");
-_Static_assert(sizeof(struct BattleRecord) == 14 && sizeof(struct BattleStep) == 6, "14:0x27d4");
+_Static_assert(sizeof(struct OldBattleStep) == 5, "14:0x27d4");
 
 /* read_design: put a ship or starbase design from a file in its place among the designs of a player.
  * Tag: 14:0x0000 FUN_1068_0000, FAR CDECL (record: far pointer, designs: far pointer to the player's 16 ship or 10 starbase designs); no result.
@@ -91,7 +88,7 @@ void read_design(uint32_t record, uint32_t designs)
     design->total_built = full->total_built;
     design->total_remaining = full->total_remaining;
     text = record + offsetof(struct FullDesign, slots);
-    CALL(far_memmove, ARG32(bp_far(DESIGN_AT + (int16_t)offsetof(struct ShipDesign, slots))), ARG32(text), slots_size);
+    CALL(crt_far_memmove, ARG32(bp_far(DESIGN_AT + (int16_t)offsetof(struct ShipDesign, slots))), ARG32(text), slots_size);
     text += slots_size;
   } else {
     design->mass = head->mass_or_strength;
@@ -106,7 +103,7 @@ void read_design(uint32_t record, uint32_t designs)
     strcpy((void *)design->name, LIN(text));
   } else {
     BP_LOCAL(uint16_t, SIZE_AT) = NAME_SIZE;
-    CALL(far_memmove, ARG32(bp_far(PACKED_AT)), ARG32(text), length);
+    CALL(crt_far_memmove, ARG32(bp_far(PACKED_AT)), ARG32(text), length);
     CALL(unpack_text, ARG32(bp_far(PACKED_AT)), length, ARG32(bp_far(DESIGN_AT + (int16_t)offsetof(struct ShipDesign, name))), bp_near(SIZE_AT));
   }
   uint16_t number = (design->flags >> NUMBER_SHIFT) & NUMBER_MASK;
@@ -148,11 +145,11 @@ void read_player(uint16_t row, uint16_t record)
   memset(player, 0, sizeof *player);
   if ((from->record_flags & PLAYER_RECORD_LONG_MASK) == PLAYER_RECORD_LONG_MASK) {
     uint16_t length = from->relations[0]; /* in the file a byte with their number comes first */
-    CALL(near_memmove, row, record, relations);
-    CALL(near_memmove, row + relations, record + relations + 1, length);
+    CALL(crt_memmove, row, record, relations);
+    CALL(crt_memmove, row + relations, record + relations + 1, length);
     at = (uint16_t)(relations + 1 + length);
   } else {
-    CALL(near_memmove, row, record, SHORT_RECORD);
+    CALL(crt_memmove, row, record, SHORT_RECORD);
   }
   uint16_t behind = read_player_name((uint16_t)(row + offsetof(struct Player, name)), (uint16_t)(record + at), SIZE_AT);
   if ((g_file_version & VERSION_MASK) < FIRST_WITH_PLURAL) {
@@ -419,7 +416,7 @@ uint16_t read_fleet(uint32_t fleet_at)
   FRAME_ENTER_REGS(FRAME, 2);
   struct Fleet *fleet = FAR_AT(struct Fleet, fleet_at);
   memset(fleet, 0, sizeof *fleet);
-  CALL(far_memmove, ARG32(fleet_at), ARG32(block_far()), HEAD_SIZE);
+  CALL(crt_far_memmove, ARG32(fleet_at), ARG32(block_far()), HEAD_SIZE);
   uint16_t at = DS_BLOCK_DATA + HEAD_SIZE, mask = NEAR_AT(uint16_ua, at);
   at = read_ship_counts(fleet, mask, (uint16_t)(at + sizeof mask));
   if (fleet->version >= WITH_CARGO) {
@@ -470,16 +467,16 @@ void read_battle_plan(uint32_t record, uint32_t plan_at, uint16_t number)
   enum { FRAME = 70, NAME_AT = -70, PACKED_AT = -36, SIZE_AT = -2, HEAD_SIZE = offsetof(struct BattlePlan, name), OWNER_MASK = 15, NUMBER_SHIFT = 4 };
   FRAME_ENTER_REGS(FRAME, 2);
   struct BattlePlan *plan = FAR_AT(struct BattlePlan, plan_at);
-  CALL(far_memmove, ARG32(plan_at), ARG32(record), HEAD_SIZE);
+  CALL(crt_far_memmove, ARG32(plan_at), ARG32(record), HEAD_SIZE);
   uint16_t length = *FAR_AT(uint8_t, record + HEAD_SIZE);
   uint32_t text = record + HEAD_SIZE + 1;
   if (length == 0) {
     strcpy((void *)plan->name, LIN(text));
   } else {
     BP_LOCAL(uint16_t, SIZE_AT) = NAME_SIZE;
-    CALL(far_memmove, ARG32(bp_far(PACKED_AT)), ARG32(text), NAME_SIZE);
+    CALL(crt_far_memmove, ARG32(bp_far(PACKED_AT)), ARG32(text), NAME_SIZE);
     CALL(unpack_text, ARG32(bp_far(PACKED_AT)), length, ARG32(bp_far(NAME_AT)), bp_near(SIZE_AT));
-    CALL(far_memmove, ARG32(plan_at + HEAD_SIZE), ARG32(bp_far(NAME_AT)), BP_LOCAL(uint16_t, SIZE_AT));
+    CALL(crt_far_memmove, ARG32(plan_at + HEAD_SIZE), ARG32(bp_far(NAME_AT)), BP_LOCAL(uint16_t, SIZE_AT));
   }
   plan->owner_and_number = (uint8_t)((plan->owner_and_number & OWNER_MASK) | number << NUMBER_SHIFT);
   FRAME_LEAVE();
@@ -494,7 +491,7 @@ static void convert_steps(uint32_t battle)
   uint16_t at = (uint16_t)(FP_OFF(battle) + sizeof *record + record->token_count * sizeof(struct BattleToken));
   while (at < end) {
     struct OldBattleStep old = *FAR_REC(struct OldBattleStep, FP_SEG(battle), at);
-    *FAR_REC(struct BattleStep, FP_SEG(battle), at) = (struct BattleStep){old.head, old.hit_count, old.first, old.second};
+    *FAR_REC(struct BattleStep, FP_SEG(battle), at) = (struct BattleStep){old.stack, old.square, old.hit_count, old.round_and_moves, old.target};
     at = (uint16_t)(at + sizeof(struct BattleStep) + old.hit_count * HIT_SIZE);
   }
 }
@@ -659,11 +656,11 @@ static void keep_score(uint16_t player, uint32_t score_at)
     if (n == count) g_score_history_counts[player]++;
   } else if (count >= MOST_YEARS) {
     uint32_t oldest = g_score_history[player];
-    if (n > 1) CALL(far_memmove, ARG32(oldest), ARG32(further(oldest, sizeof *score)), (n - 1) * sizeof *score);
+    if (n > 1) CALL(crt_far_memmove, ARG32(oldest), ARG32(further(oldest, sizeof *score)), (n - 1) * sizeof *score);
     if (n > 0) n--;
   } else {
     uint32_t place = further(g_score_history[player], (uint16_t)(n * sizeof *score));
-    CALL(far_memmove, ARG32(further(place, sizeof *score)), ARG32(place), (count - n) * sizeof *score);
+    CALL(crt_far_memmove, ARG32(further(place, sizeof *score)), ARG32(place), (count - n) * sizeof *score);
     g_score_history_counts[player]++;
   }
   struct ScoreRecord *kept = score_of_year(player, (uint16_t)n);
@@ -684,7 +681,7 @@ static bool read_notes(void)
   }
   for (uint32_t at = NEAR_AT(uint32_ua, DS_NOTES); block_type() == BLK_NOTES;) {
     uint16_t size = block_size();
-    CALL(far_memmove, ARG32(at), ARG32(block_far()), size);
+    CALL(crt_far_memmove, ARG32(at), ARG32(block_far()), size);
     at = further(at, size);
     CALL(read_block);
   }
@@ -789,7 +786,7 @@ static void keep_battle(void)
       g_battles_end = next;
     }
   }
-  CALL(far_memmove, ARG32(g_battles_end), ARG32(block_far()), block_size());
+  CALL(crt_far_memmove, ARG32(g_battles_end), ARG32(block_far()), block_size());
   g_battles_end = further(g_battles_end, block_size());
 }
 static void read_battles(void)
@@ -820,7 +817,7 @@ static void read_players(const struct Loading *load)
   }
   if (!load->is_host) {
     g_player_password = player_row(load->player)->password;
-  } else if (block_type() == BLK_36) {
+  } else if (block_type() == BLK_PASSWORD) {
     g_player_password = NEAR_AT(uint32_ua, DS_BLOCK_DATA);
     CALL(read_block);
   } else {
@@ -839,7 +836,7 @@ static void read_queue(uint32_t planet_at)
     planet->queue = 0;
   }
   if (planet->queue == 0) planet->queue = CALL(typed_array_alloc, sizeof(struct ProdItem), count + SPARE, HEAP_LISTS);
-  CALL(far_memmove, ARG32(planet->queue + sizeof(struct ProdQueueHdr)), ARG32(block_far()), block_size());
+  CALL(crt_far_memmove, ARG32(planet->queue + sizeof(struct ProdQueueHdr)), ARG32(block_far()), block_size());
   FAR_AT(struct ProdQueueHdr, planet->queue)->count = (uint8_t)count;
   CALL(read_block);
 }
@@ -857,7 +854,7 @@ static uint16_t find_planet_place(struct Loading *load, uint16_t n, uint16_t *kn
     set_planets(CALL(heap_realloc, ARG32(planets()), load->planet_room * sizeof(struct Planet), HEAP_PLANETS));
   }
   if ((int16_t)load->known_planets > (int16_t)n)
-    CALL(far_memmove, ARG32(planet_far((uint16_t)(n + 1))), ARG32(planet_far(n)), (load->known_planets - n) * sizeof(struct Planet));
+    CALL(crt_far_memmove, ARG32(planet_far((uint16_t)(n + 1))), ARG32(planet_far(n)), (load->known_planets - n) * sizeof(struct Planet));
   load->known_planets++;
   return n;
 }
@@ -999,7 +996,7 @@ static uint16_t find_object_place(uint16_t n)
     set_map_objects(CALL(heap_realloc, ARG32(map_objects()), g_map_object_capacity * sizeof(struct MapObject), HEAP_MAP_OBJECTS));
   }
   if ((int16_t)n < (int16_t)g_map_object_count) {
-    CALL(far_memmove, ARG32(object_far((uint16_t)(n + 1))), ARG32(object_far(n)), (g_map_object_count - n) * sizeof(struct MapObject));
+    CALL(crt_far_memmove, ARG32(object_far((uint16_t)(n + 1))), ARG32(object_far(n)), (g_map_object_count - n) * sizeof(struct MapObject));
     memset(LIN(object_far(n)), 0, sizeof(struct MapObject));
   }
   g_map_object_count++;
@@ -1086,8 +1083,8 @@ static enum YearResult read_year(struct Loading *load)
 static bool begin_next_year(struct Loading *load)
 {
   enum { DATA_BEHIND_THE_END = 550 };
-  uint32_t position = CALL(file_position, g_batch_file_handle_maybe);
-  if (position == CALL(file_length, g_batch_file_handle_maybe)) return false;
+  uint32_t position = CALL(crt_tell, g_batch_file_handle_maybe);
+  if (position == CALL(crt_filelength, g_batch_file_handle_maybe)) return false;
   CALL(read_block);
   if (block_type() != BLK_FILE_HEADER) {
     CALL(show_message, DATA_BEHIND_THE_END, SHOWN_AS_ERROR);
@@ -1213,10 +1210,10 @@ static void remember_file(uint16_t name, uint16_t extension)
   strcpy((void *)path, LINN(name));
   strcat((void *)path, LINN(DS_DOT));
   strcat((void *)path, LINN(extension));
-  if (CALL16(compare_far_ignoring_case, ARG32(bp_far(PATH_AT)), ARG32(recent_file(0))) == 0) return;
+  if (CALL16(crt_far_stricmp, ARG32(bp_far(PATH_AT)), ARG32(recent_file(0))) == 0) return;
   uint16_t n = 1;
   while (n < RECENT_FILES - 1) {
-    if (CALL16(compare_far_ignoring_case, ARG32(bp_far(PATH_AT)), ARG32(recent_file(n))) == 0) break;
+    if (CALL16(crt_far_stricmp, ARG32(bp_far(PATH_AT)), ARG32(recent_file(n))) == 0) break;
     n++;
   }
   for (; n >= 1; n--) strcpy(LIN(recent_file(n)), LIN(recent_file((uint16_t)(n - 1))));
@@ -1252,7 +1249,7 @@ uint16_t load_game(uint16_t name, uint16_t extension)
   if (CALL16(open_player_file, UNIVERSE_FILE, NO_PLAYER, OPEN_READ) == 0) return give_up();
   if (!read_universe()) return refuse_file(BAD_UNIVERSE);
 
-  if (!load.is_host) load.player = (uint16_t)(CALL16(parse_number, extension + 1) - 1);
+  if (!load.is_host) load.player = (uint16_t)(CALL16(crt_atoi, extension + 1) - 1);
   CALL(clear_message_store);
   memset(LINN(DS_PLAYERS), 0, (uint16_t)(g_player_count * sizeof(struct Player)));
   CALL(heap_reset, HEAP_DESIGNS);
@@ -1281,7 +1278,7 @@ uint16_t load_game(uint16_t name, uint16_t extension)
   CALL(close_read_file);
   tell_years(&load);
 
-  if (CALL16(compare_start_ignoring_case, extension, DS_HST, HST_LENGTH) != 0) {
+  if (CALL16(crt_strnicmp, extension, DS_HST, HST_LENGTH) != 0) {
     enum { TUTORIAL_GAME = 8 };
     if (!is_computer(load.player)) {
       warn_of_packets(load.player);
@@ -1381,7 +1378,7 @@ static void forget_tables(void)
   g_battle_report_sorted = 0;
   g_other_fleet_report_sorted = 0;
   memset(g_score_history, 0, MAX_PLAYERS * sizeof(uint32_t));
-  g_DAT_1110_0dc4 = 0;
+  g_battles_of_turn = 0;
   g_battles = 0;
   g_battles_end = 0;
   g_ui_flags_b_maybe &= FLAGS_B_KEPT;
@@ -1430,10 +1427,10 @@ static void forget_selection(void)
 
 /* close_game: forget the game that is loaded, after asking whether to save the turn, and close the windows that belong to it.
  * Tag: 14:0x2992 FUN_1068_2992, FAR CDECL (); no result. */
-/* lint: leaf-frame-ok the original has no BP frame, only PUSH DI, which push16 and drop_words stand for */
 DECOMP(14, 0x2992, close_game, FAR_CDECL)
 void close_game(void)
 {
+  /* lint: leaf-frame-ok the original has no BP frame, only PUSH DI, which push16 and drop_words stand for */
   enum { EDITING_COMMENT = 1, NO_ORDER = 0xffff, FLAG_C_0 = 1, FLAG_B_0 = 1 };
   push16(rt_entry_di);
   if ((g_ui_flags_b_maybe & EDITING_COMMENT) != 0) CALL(store_edited_comment, 0);
@@ -1484,7 +1481,7 @@ uint16_t is_serial_number(uint32_t number)
 
 /* ---- Files and their blocks ------------------------------------------------------------------------------------------------------------------- */
 
-enum { NO_FILE = 0xffff, ORDERS_FILE = 1, CREATE_FILE = 4114, BAD_FILE = 3, CANNOT_OPEN = 4 };
+enum { NO_FILE = 0xffff, ORDERS_FILE = 1, CREATE_FILE = 4114, BAD_FILE = 3, CANNOT_OPEN = 4, CANNOT_WRITE = 22 };
 /* Or'ed to the kind of a file, for open_player_file. A turn file can hold several years; its end block tells the last one. */
 enum { LAST_YEAR = 8192, FROM_THE_START = 4096, KIND_BITS = 255 };
 /* FileHeader.flags. Game flags 9 to 11 go into the top three. */
@@ -1513,7 +1510,7 @@ void note_write_protection(uint16_t kind, uint16_t player)
   enum { FOR_WRITING = 2, WRITE_PROTECTED = 32 };
   FRAME_ENTER(0);
   CALL(make_file_name, kind, player);
-  bool is_protected = CALL16(check_file_access, DS_TEXT_BUFFER, FOR_WRITING) != 0;
+  bool is_protected = CALL16(crt_access, DS_TEXT_BUFFER, FOR_WRITING) != 0;
   g_ui_flags_c_maybe = with_bits(g_ui_flags_c_maybe, WRITE_PROTECTED, is_protected);
   FRAME_LEAVE();
 }
@@ -1527,9 +1524,10 @@ static void take_game_flags(uint16_t file_flags)
 }
 
 /* Whether the block just read is the header of a file that this version can read, else the error. */
+enum { NOT_A_GAME_FILE = 13, FROM_OTHER_GAME = 29, FROM_NEWER_VERSION = 698, FROM_OLDER_VERSION = 1220 };
 static uint16_t header_error(void)
 {
-  enum { MAJOR_SHIFT = 12, MAJOR = 2, OLDEST = 1568, NEWEST = 2624, NOT_A_GAME_FILE = 13, FROM_NEWER_VERSION = 698, FROM_OLDER_VERSION = 1220 };
+  enum { MAJOR_SHIFT = 12, MAJOR = 2, OLDEST = 1568, NEWEST = 2624 };
   if (block_type() != BLK_FILE_HEADER) return NOT_A_GAME_FILE;
   uint16_t major = file_header()->version >> MAJOR_SHIFT, minor = file_header()->version & VERSION_MASK;
   if (major == MAJOR && minor >= OLDEST && minor < NEWEST) return 0;
@@ -1541,14 +1539,14 @@ enum { USE_FILE = 0, REFUSE_FILE = 0xffff };
 
 static uint16_t check_header(struct FileHeader *header, uint16_t kind, uint16_t player, bool last_year)
 {
-  enum { OUT_OF_DATE = 28, FROM_OTHER_GAME = 29, HOST_FILE_IN_USE = 21, IN_USE_ACCEPTED = 8, ALSO_NOT_SUBMITTED = 4, NOT_SUBMITTED = 128, TUTORIAL_GAME = 8,
+  enum { OUT_OF_DATE = 28, HOST_FILE_IN_USE = 21, IN_USE_ACCEPTED = 8, ALSO_NOT_SUBMITTED = 4, NOT_SUBMITTED = 128, TUTORIAL_GAME = 8,
          FLAGS_COMPARED = 7, GAME_FLAGS_SHIFT = 1, YES_OR_NO = MB_TASKMODAL | MB_ICONQUESTION | MB_YESNO, END_SIZE = 4 };
   if (player_of_file(header->player_salt) != (int16_t)player) return BAD_FILE;
   if (g_game_id == 0) return USE_FILE;
   if (header->game_id != g_game_id) return FROM_OTHER_GAME;
   if (kind == HISTORY_FILE) return USE_FILE;
   if (last_year && (header->flags & FILE_HAS_YEARS) != 0) {
-    CALL(seek_file, g_batch_file_handle_maybe, ARG32((uint32_t)-END_SIZE), FROM_END);
+    CALL(crt_lseek, g_batch_file_handle_maybe, ARG32((uint32_t)-END_SIZE), FROM_END);
     CALL(read_block);
     if (block_type() != BLK_END && block_size() != sizeof(uint16_t)) return REFUSE_FILE;
     header->turn = block_word(0);
@@ -1605,7 +1603,7 @@ uint16_t open_player_file(uint16_t kind, uint16_t player, uint16_t mode)
       verdict = check_header(header, kind, player, last_year);
       if (verdict == USE_FILE) {
         if (from_the_start) {
-          CALL(seek_file, g_batch_file_handle_maybe, ARG32(0), FROM_START);
+          CALL(crt_lseek, g_batch_file_handle_maybe, ARG32(0), FROM_START);
           CALL(read_block);
         }
         g_catch_buffer = catcher;
@@ -1680,19 +1678,26 @@ uint16_t file_has_mark(uint16_t kind, uint16_t player, uint16_t mark)
   return answer;
 }
 
+/* The header of a file, at DS_BLOCK_DATA, starts the cipher for the blocks behind it. */
+static void start_cipher_of_file(void)
+{
+  enum { SALT_SHIFT = 5 };
+  const struct FileHeader *header = file_header();
+  uint16_t salt = (uint16_t)((int16_t)header->player_salt >> SALT_SHIFT), mark = header->flags >> FILE_BIT_12_SHIFT & 1;
+  CALL(start_cipher, ARG32(header->game_id), salt, header->turn, player_of_file(header->player_salt), mark);
+}
+
 /* read_block: read the next block of the open file, its header to g_block_header_word and its body to DS_BLOCK_DATA, and decipher it.
  * Tag: 14:0x305a FUN_1068_305a, FAR CDECL (); no result. It has no frame.
  * The header of a file is not ciphered; it starts the cipher for the blocks behind it. */
 DECOMP(14, 0x305a, read_block, FAR_CDECL)
 void read_block(void)
 {
-  enum { DS_BLOCK_HEADER = 10512, SALT_SHIFT = 5 };
+  enum { DS_BLOCK_HEADER = 10512 };
   CALL(read_file, ARG32(ds_far(DS_BLOCK_HEADER)), sizeof(struct BlockHeader));
   if (block_size() != 0) CALL(read_file, ARG32(block_far()), block_size());
   if (block_type() == BLK_FILE_HEADER) {
-    const struct FileHeader *header = file_header();
-    uint16_t salt = (uint16_t)((int16_t)header->player_salt >> SALT_SHIFT), mark = header->flags >> FILE_BIT_12_SHIFT & 1;
-    CALL(start_cipher, ARG32(header->game_id), salt, header->turn, player_of_file(header->player_salt), mark);
+    start_cipher_of_file();
   } else if (block_type() != BLK_END) {
     CALL(cipher_bytes, DS_BLOCK_DATA, block_size());
   }
@@ -1703,7 +1708,7 @@ void read_block(void)
 DECOMP(14, 0x30d8, is_bad_file_error, FAR_CDECL)
 uint16_t is_bad_file_error(uint16_t error)
 {
-  enum { CANNOT_WRITE = 22, OUT_OF_DATE = 28, FROM_OTHER_GAME = 29 };
+  enum { OUT_OF_DATE = 28 };
   return error <= BAD_GAME || error == CANNOT_WRITE || error == OUT_OF_DATE || error == FROM_OTHER_GAME;
 }
 
@@ -1727,7 +1732,7 @@ void open_file_to_read(uint16_t name, uint16_t mode)
     if (!give_up_now && until == 0) until = now + WAIT_AT_MOST;
     if (give_up_now || now >= until) {
       if (!quiet) CALL(report_file_error, CANNOT_OPEN);
-      CALL(throw_error, g_catch_buffer, NO_FILE);
+      CALL(crt_longjmp, g_catch_buffer, NO_FILE);
       break;
     }
     now += WAIT;
@@ -1738,10 +1743,10 @@ void open_file_to_read(uint16_t name, uint16_t mode)
 
 /* close_read_file: close the open file, if there is one.
  * Tag: 14:0x31c2 FUN_1068_31c2, FAR CDECL (); no result. */
-/* lint: leaf-frame-ok the original has no frame and pushes nothing */
 DECOMP(14, 0x31c2, close_read_file, FAR_CDECL)
 void close_read_file(void)
 {
+  /* lint: leaf-frame-ok the original has no frame and pushes nothing */
   if (g_batch_file_handle_maybe == NO_FILE) return;
   _lclose((HFILE16)g_batch_file_handle_maybe);
   g_batch_file_handle_maybe = NO_FILE;
@@ -1758,7 +1763,7 @@ void read_file(uint32_t to, uint16_t size)
     g_file_in_memory = further(g_file_in_memory, size);
   } else if (size != 0 && _lread((HFILE16)g_batch_file_handle_maybe, to, size) != size) {
     CALL(report_file_error, BAD_FILE);
-    CALL(throw_error, g_catch_buffer, NO_FILE);
+    CALL(crt_longjmp, g_catch_buffer, NO_FILE);
   }
   FRAME_LEAVE();
 }
@@ -1837,13 +1842,13 @@ void write_player(uint16_t row, uint16_t buffer)
   struct Player *player = &NEAR_AT(struct Player, row);
   if (buffer == 0) buffer = bp_near(BUFFER_AT);
   if ((player->turn_flags & OUT_OF_THE_GAME) != 0) player->record_flags |= PLAYER_RECORD_LONG_MASK;
-  CALL(near_memmove, buffer, row, sizeof *player);
+  CALL(crt_memmove, buffer, row, sizeof *player);
   uint16_t at = (uint16_t)(buffer + SHORT_RECORD);
   if ((player->record_flags & PLAYER_RECORD_LONG_MASK) == PLAYER_RECORD_LONG_MASK) {
     uint16_t count = MAX_PLAYERS;
     while (count > 0 && player->relations[count - 1] == 0) count--;
     at = put_byte((uint8_t)count, (uint16_t)(buffer + RELATIONS_AT));
-    CALL(near_memmove, at, row + RELATIONS_AT, count);
+    CALL(crt_memmove, at, row + RELATIONS_AT, count);
     at = (uint16_t)(at + count);
   }
   at = put_name(ds_far((uint16_t)(row + offsetof(struct Player, name))), at, SIZE_AT);
@@ -1871,7 +1876,7 @@ void write_design(uint32_t design_at, uint16_t end)
     record->total_built = design->total_built;
     record->total_remaining = design->total_remaining;
     at = (uint16_t)(bp_near(RECORD_AT) + offsetof(struct FullDesign, slots));
-    CALL(far_memmove, ARG32(ds_far(at)), ARG32(design_at + offsetof(struct ShipDesign, slots)), slots_size);
+    CALL(crt_far_memmove, ARG32(ds_far(at)), ARG32(design_at + offsetof(struct ShipDesign, slots)), slots_size);
     at = (uint16_t)(at + slots_size);
   }
   uint32_t named = design->version == FORM_WITH_ALL ? design_at : CALL(kind4000_400_record, design->hull);
@@ -1879,7 +1884,7 @@ void write_design(uint32_t design_at, uint16_t end)
   at = put_name(bp_far(NAME_AT), at, SIZE_AT);
   uint16_t size = (uint16_t)(at - bp_near(RECORD_AT));
   if (end != 0) {
-    CALL(near_memmove, NEAR_AT(uint16_ua, end), bp_near(RECORD_AT), size);
+    CALL(crt_memmove, NEAR_AT(uint16_ua, end), bp_near(RECORD_AT), size);
     NEAR_AT(uint16_ua, end) = (uint16_t)(NEAR_AT(uint16_ua, end) + size);
   } else {
     CALL(write_block, BLK_DESIGN, size, ARG32(bp_far(RECORD_AT)));
@@ -1936,7 +1941,7 @@ static uint16_t put_own_part(uint32_t planet_at, struct PlanetHead *head, uint16
   if ((planet->installations_2 & INSTALLATIONS_BIT_22) != 0) head->contents |= FILE_BIT_12;
   if (has_installations(planet)) {
     head->contents |= FILE_INSTALLATIONS;
-    CALL(far_memmove, ARG32(ds_far(at)), ARG32(planet_at + offsetof(struct Planet, installations)), INSTALLATIONS_SIZE);
+    CALL(crt_far_memmove, ARG32(ds_far(at)), ARG32(planet_at + offsetof(struct Planet, installations)), INSTALLATIONS_SIZE);
     at = (uint16_t)(at + INSTALLATIONS_SIZE);
   }
   if (planet->owner == OWNER_NONE) return at;
@@ -2034,7 +2039,7 @@ void write_fleet(uint32_t fleet_at)
   FRAME_ENTER_REGS(FRAME, 2);
   const struct Fleet *fleet = FAR_AT(struct Fleet, fleet_at);
   uint16_t start = bp_near(RECORD_AT);
-  CALL(far_memmove, ARG32(bp_far(RECORD_AT)), ARG32(fleet_at), HEAD_SIZE);
+  CALL(crt_far_memmove, ARG32(bp_far(RECORD_AT)), ARG32(fleet_at), HEAD_SIZE);
   uint16_t at = put_ship_counts(fleet, &NEAR_AT(struct Fleet, start), (uint16_t)(start + HEAD_SIZE));
   if (fleet->version >= WITH_CARGO) at = put_fleet_cargo(fleet, at);
   if (fleet->version < FORM_WITH_ALL) {
@@ -2068,15 +2073,15 @@ void write_fleet_name(uint32_t name)
 }
 
 /* write_battle_plan: write the record of a battle plan, or log it as an order.
- * Tag: 14:0x50d6 FUN_1068_50d6, FAR CDECL (plan: far pointer, as_order); no result. A plan with its default name goes without it. */
+ * Tag: 14:0x50d6 FUN_1068_50d6, FAR CDECL (plan: far pointer, as_order); no result. A deleted plan goes without its name. */
 DECOMP(14, 0x50d6, write_battle_plan, FAR_CDECL)
 void write_battle_plan(uint32_t plan_at, uint16_t as_order)
 {
   enum { FRAME = 72, RECORD_AT = -72, NAME_AT = -36, SIZE_AT = -4, HEAD_SIZE = offsetof(struct BattlePlan, name), SHORT_SIZE = offsetof(struct BattlePlan, targets) };
   FRAME_ENTER_REGS(FRAME, 2);
   uint16_t size = SHORT_SIZE;
-  CALL(far_memmove, ARG32(bp_far(RECORD_AT)), ARG32(plan_at), HEAD_SIZE);
-  if ((FAR_AT(struct BattlePlan, plan_at)->flags & BATTLE_PLAN_FLAG_DEFAULT_NAME) == 0) {
+  CALL(crt_far_memmove, ARG32(bp_far(RECORD_AT)), ARG32(plan_at), HEAD_SIZE);
+  if ((FAR_AT(struct BattlePlan, plan_at)->flags & BATTLE_PLAN_FLAG_DELETED) == 0) {
     strcpy(LINN(bp_near(NAME_AT)), LIN(further(plan_at, HEAD_SIZE)));
     size = (uint16_t)(put_name(bp_far(NAME_AT), bp_near(RECORD_AT + HEAD_SIZE), SIZE_AT) - bp_near(RECORD_AT));
   }
@@ -2091,13 +2096,15 @@ void write_battle_plan(uint32_t plan_at, uint16_t as_order)
 enum { GOES_INTO_FILE = 1, DESIGN_KNOWN = 3 /* the least version of a design that was seen */ };
 
 /* The owner of something that is seen: the player's record goes into the file as well, with the names only. */
-static void show_player(uint16_t player)
+static void show_names(struct Player *row)
 {
   enum { NAMES_ONLY = 3 };
-  struct Player *row = player_row(player);
-  if ((row->status_flags & PLAYER_STATUS_BIT_0) != 0) return;
   row->status_flags |= PLAYER_STATUS_BIT_0;
   row->record_flags = (uint8_t)((row->record_flags & ~PLAYER_RECORD_LONG_MASK) | NAMES_ONLY);
+}
+static void show_player(uint16_t player)
+{
+  if ((player_row(player)->status_flags & PLAYER_STATUS_BIT_0) == 0) show_names(player_row(player));
 }
 /* Puts a starbase design into the file. Answers whether it was not in it yet. */
 static bool show_starbase_design(uint16_t owner, struct ShipDesign *design)
@@ -2324,7 +2331,7 @@ static void add_chase(uint16_t player, uint32_t hunter_at, uint32_t prey_at)
   if (FAR_AT(struct WaypointListHdr, hunter->waypoints)->capacity <= (int16_t)(hunter->waypoint_count + 1))
     hunter->waypoints = CALL(typed_array_resize, ARG32(hunter->waypoints), hunter->waypoint_count + 2);
   uint32_t second_at = further(hunter->waypoints, sizeof(struct WaypointListHdr) + sizeof(struct Waypoint)), third_at = further(second_at, sizeof(struct Waypoint));
-  if ((int16_t)hunter->waypoint_count > 1) CALL(far_memmove, ARG32(third_at), ARG32(second_at), (hunter->waypoint_count - 1) * sizeof(struct Waypoint));
+  if ((int16_t)hunter->waypoint_count > 1) CALL(crt_far_memmove, ARG32(third_at), ARG32(second_at), (hunter->waypoint_count - 1) * sizeof(struct Waypoint));
   struct Waypoint *here = FLEET_WAYPOINT(hunter->waypoints, 0), *second = FAR_AT(struct Waypoint, second_at), *third = FAR_AT(struct Waypoint, third_at);
   bool is_alone = hunter->waypoint_count == 1;
   if (is_alone) {
@@ -2369,10 +2376,11 @@ static void patrol(uint16_t player, uint32_t fleet_at)
   if (prey != 0 && best != 0 && square((int16_t)range) >= best) add_chase(player, fleet_at, prey);
 }
 
+/* The marks of what goes into the file that is written next: in packet_target, trader_motion and wormhole_state. A minefield has seen_by_mask. */
+enum { PACKET_SEEN = 1 << 15, TRADER_SEEN = 1 << 4, WORMHOLE_SEEN = 1 << 13 };
 /* Whether the player whose file it is sees something on the map. */
 static bool sees_object(uint16_t player, const struct MapObject *object)
 {
-  enum { PACKET_SEEN = 1 << 15, TRADER_SEEN = 1 << 4, WORMHOLE_SEEN = 1 << 13 };
   switch (map_object_kind(object->owner_kind_bits)) {
     case MAPOBJ_KIND_MINEFIELD: return (object->seen_by_mask & (1 << player)) != 0;
     case MAPOBJ_KIND_PACKET: return (object->packet_target & PACKET_SEEN) != 0;
@@ -2578,7 +2586,7 @@ uint16_t write_game_file(uint16_t name, uint16_t player, uint16_t add_year)
                                                     CALL16(create_player_file, player == NO_PLAYER ? HOST_FILE : TURN_FILE, player, 0) != 0)) {
     CALL(write_battles, player);
     write_players(player);
-    if (player == NO_PLAYER && g_player_password != 0) CALL(write_block, BLK_36, sizeof g_player_password, ARG32(ds_far(DS_PASSWORD)));
+    if (player == NO_PLAYER && g_player_password != 0) CALL(write_block, BLK_PASSWORD, sizeof g_player_password, ARG32(ds_far(DS_PASSWORD)));
     CALL(write_player_messages, player);
     write_planets();
     write_designs(DS_SHIP_DESIGNS, SHIP_DESIGNS_PER_PLAYER);
@@ -2621,9 +2629,9 @@ void make_file_name(uint16_t kind, uint16_t player)
 {
   enum { FRAME = 4, DS_BASE_FORMAT = 2508, DS_XY = 2512, DS_HST = 2515, DS_PLAYER_FORMAT = 2519 };
   FRAME_ENTER_REGS(FRAME, 2);
-  uint16_t dot = CALL16(find_last_character, DS_GAME_FILE_NAME, '.');
+  uint16_t dot = CALL16(crt_strrchr, DS_GAME_FILE_NAME, '.');
   if (dot != 0) {
-    uint16_t slash = CALL16(find_last_character, DS_GAME_FILE_NAME, '\\');
+    uint16_t slash = CALL16(crt_strrchr, DS_GAME_FILE_NAME, '\\');
     if (slash < dot) NEAR_AT(uint8_t, dot) = 0;
   }
   push32(ds_far(DS_GAME_FILE_NAME));
@@ -2662,4 +2670,629 @@ uint16_t create_player_file(uint16_t kind, uint16_t player, uint16_t name)
   g_catch_buffer = catcher;
   FRAME_LEAVE();
   return answer;
+}
+
+/* write_file_header: write the header block of a file of the game.
+ * Tag: 14:0x53f8 FUN_1068_53f8, FAR CDECL (player or -1, kind, a third argument that is not used); no result.
+ * The player number is hidden behind a random salt, which is also a part of the key of the cipher. */
+DECOMP(14, 0x53f8, write_file_header, FAR_CDECL)
+void write_file_header(uint16_t player, uint16_t kind, uint16_t unused)
+{
+  enum { FRAME = 16, HEADER_AT = -16, DS_SIGNATURE = 2524, VERSION_2_81_10 = 10794, SALTS = 2000, SALT_SHIFT = 5, GAME_FLAGS_SHIFT = 12, GAME_FLAGS = 7 << FILE_GAME_FLAGS_SHIFT,
+         ORDERS_DONE = 16, HOST_FILE_OPEN = 8, FILE_BIT_11 = 2048 };
+  (void)unused;
+  FRAME_ENTER_REGS(FRAME, 2);
+  struct FileHeader *header = &BP_LOCAL(struct FileHeader, HEADER_AT);
+  header->signature = NEAR_AT(uint32_ua, DS_SIGNATURE);
+  header->game_id = g_game_id;
+  header->version = VERSION_2_81_10;
+  header->turn = g_current_turn;
+  uint16_t salt = CALL16(random_below, SALTS);
+  salt = (uint16_t)(salt + GetTickCount());
+  header->player_salt = (uint16_t)(salt << SALT_SHIFT | (player & FILEHDR_PLAYER_MASK));
+  uint16_t flags = (uint16_t)((NEAR_AT(struct GameHeader, DS_GAME_HEADER).flags_81 << GAME_FLAGS_SHIFT & GAME_FLAGS) | (kind & KIND_BITS));
+  if ((g_ui_flags_a_maybe & ORDERS_DONE) != 0) flags |= FILE_SUBMITTED_MARK;
+  if ((g_ui_flags_a_maybe & HOST_FILE_OPEN) != 0) flags |= FILE_IN_USE;
+  if (kind == HOST_FILE && (g_ui_flags_c_maybe & 1) != 0) flags |= FILE_BIT_11;
+  header->flags = flags;
+  CALL(write_block, BLK_FILE_HEADER, sizeof *header, ARG32(bp_far(HEADER_AT)));
+  FRAME_LEAVE();
+}
+
+/* Gives a mark of a file header a value, 0 or 1. Answers whether it had another one. */
+static bool set_file_mark(struct FileHeader *header, uint16_t mark, uint16_t value)
+{
+  if ((header->flags & mark) / mark == value) return false;
+  header->flags = (uint16_t)((header->flags & ~mark) | ((value & 1) != 0 ? mark : 0));
+  return true;
+}
+
+/* Makes a player of the open file a computer player, or a human one, in the player's record. Only a computer player of kind 7 can become human. The
+ * password is turned over, so that nobody knows it while the computer plays. The rest of the file keeps its cipher. */
+enum ComputerMark { COMPUTER_MARK_KEPT, COMPUTER_MARK_CHANGED, COMPUTER_MARK_REFUSED };
+static enum ComputerMark change_computer_mark(uint16_t player, uint16_t value, int16_t seed_a_at, int16_t seed_b_at)
+{
+  enum { FROM_HERE = 1, HUMAN_MADE_COMPUTER = PLAYER_AI_KIND_MASK };
+  do {
+    CALL(get_cipher_seeds, bp_near(seed_a_at), bp_near(seed_b_at));
+    CALL(read_block);
+  } while (block_type() != BLK_PLAYER || (int8_t)block_byte(0) != (int16_t)player);
+  struct Player *row = &NEAR_AT(struct Player, DS_BLOCK_DATA);
+  bool is_computer_now = (row->status_flags & PLAYER_STATUS_COMPUTER) != 0;
+  if (is_computer_now == value) return COMPUTER_MARK_KEPT;
+  if (is_computer_now) {
+    if ((row->status_flags & PLAYER_AI_KIND_MASK) != HUMAN_MADE_COMPUTER) return COMPUTER_MARK_REFUSED;
+    row->status_flags &= (uint8_t)~PLAYER_STATUS_COMPUTER;
+  } else {
+    row->status_flags |= HUMAN_MADE_COMPUTER | PLAYER_STATUS_COMPUTER;
+  }
+  row->password = ~row->password;
+  int16_t back = (int16_t)-(int16_t)(block_size() + sizeof(struct BlockHeader));
+  CALL(crt_lseek, g_batch_file_handle_maybe, ARG32((uint32_t)(int32_t)back), FROM_HERE);
+  CALL(set_cipher_seeds, ARG32(BP_LOCAL(uint32_ua, seed_a_at)), ARG32(BP_LOCAL(uint32_ua, seed_b_at)));
+  CALL(write_block, BLK_PLAYER, block_size(), ARG32(block_far()));
+  return COMPUTER_MARK_CHANGED;
+}
+
+/* change_file_mark: change a mark of a file on the disk.
+ * Tag: 14:0x54ea FUN_1068_54ea, FAR CDECL (kind, with LAST_YEAR to keep the file open at its end; player or -1; mark: 1 = in use, 2 = submitted, 4 = several
+ * years, 8 = the player is a computer player; value: 0 or 1); AX = 1 when the file has the mark now.
+ * A file that cannot be opened is no error that is shown. Without a game nothing is changed. Where 14:0x2caa says that a file of version 2.82 is too old, this
+ * says that it is too new. */
+DECOMP(14, 0x54ea, change_file_mark, FAR_CDECL)
+uint16_t change_file_mark(uint16_t kind, uint16_t player, uint16_t mark, uint16_t value)
+{
+  enum { FRAME = 54, CATCH_AT = -52, HEADER_AT = -34, SEED_A_AT = -16, SEED_B_AT = -12, IN_USE = 1, SUBMITTED = 2, HAS_YEARS = 4, IS_COMPUTER = 8,
+         READ_AND_WRITE = 18, VERSION_2_82 = 10816, REVISION_BITS = 31 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  uint16_t quiet = g_computer_turns_running, answer = 0;
+  volatile uint16_t error = 0;
+  CALL(make_file_name, kind & KIND_BITS, player);
+  uint16_t catcher = g_catch_buffer;
+  g_catch_buffer = bp_near(CATCH_AT);
+  if (CATCH_ERRORS(g_catch_buffer)) {
+    g_computer_turns_running = quiet;
+    if (error != 0) CALL(report_file_error, error);
+    CALL(close_read_file);
+    g_catch_buffer = catcher;
+    FRAME_LEAVE();
+    return 0;
+  }
+  g_computer_turns_running = 1;
+  CALL(open_file_to_read, DS_TEXT_BUFFER, READ_AND_WRITE);
+  g_computer_turns_running = quiet;
+  error = BAD_FILE;
+  CALL(read_block);
+  struct FileHeader *header = &BP_LOCAL(struct FileHeader, HEADER_AT);
+  uint16_t refusal = header_error();
+  if (refusal == FROM_OLDER_VERSION && (file_header()->version & ~REVISION_BITS) == VERSION_2_82) refusal = FROM_NEWER_VERSION;
+  if (refusal == 0) {
+    *header = *file_header();
+    if (g_game_id != 0 && header->game_id != g_game_id) refusal = FROM_OTHER_GAME;
+  }
+  if (refusal != 0) {
+    CALL(report_file_error, refusal);
+  } else if (g_game_id != 0) {
+    bool is_new = false, is_refused = false;
+    switch (mark) {
+      case IN_USE: is_new = set_file_mark(header, FILE_IN_USE, value); break;
+      case SUBMITTED: is_new = set_file_mark(header, FILE_SUBMITTED_MARK, value); break;
+      case HAS_YEARS: is_new = set_file_mark(header, FILE_HAS_YEARS, value); break;
+      case IS_COMPUTER: {
+        enum ComputerMark change = change_computer_mark(player, value, SEED_A_AT, SEED_B_AT);
+        is_refused = change == COMPUTER_MARK_REFUSED;
+        is_new = change == COMPUTER_MARK_CHANGED && kind == TURN_FILE;
+        if (is_new) header->flags &= (uint16_t)~FILE_SUBMITTED_MARK;
+        break;
+      }
+      default: break;
+    }
+    if (is_new) {
+      CALL(crt_lseek, g_batch_file_handle_maybe, ARG32(0), FROM_START);
+      CALL(write_block, BLK_FILE_HEADER, sizeof *header, ARG32(bp_far(HEADER_AT)));
+    }
+    answer = !is_refused;
+  }
+  if ((kind & LAST_YEAR) != 0 && answer != 0) CALL(crt_lseek, g_batch_file_handle_maybe, ARG32(0), FROM_END);
+  else CALL(close_read_file);
+  g_catch_buffer = catcher;
+  FRAME_LEAVE();
+  return answer;
+}
+
+/* write_block: write a block to the open file, ciphered. Its body goes through DS_BLOCK_DATA.
+ * Tag: 14:0x579a FUN_1068_579a, FAR CDECL (type, size, body: far pointer); no result: a failure throws.
+ * The header of a file and the end are not ciphered; the header starts the cipher for the blocks behind it. */
+DECOMP(14, 0x579a, write_block, FAR_CDECL)
+void write_block(uint16_t type, uint16_t size, uint32_t body)
+{
+  enum { FRAME = 2, HEADER_AT = -2 };
+  FRAME_ENTER_REGS(FRAME, 1);
+  if (size != 0) memmove(LINN(DS_BLOCK_DATA), LIN(body), size);
+  if (type == BLK_FILE_HEADER) start_cipher_of_file();
+  else if (type != BLK_END) CALL(cipher_bytes, DS_BLOCK_DATA, size);
+  BP_LOCAL(uint16_t, HEADER_AT) = (uint16_t)(type << BLOCK_TYPE_SHIFT | (size & BLOCK_SIZE_MASK));
+  CALL(write_file, ARG32(bp_far(HEADER_AT)), sizeof(struct BlockHeader));
+  CALL(write_file, ARG32(block_far()), size);
+  FRAME_LEAVE();
+}
+
+/* write_file: write to the open file.
+ * Tag: 14:0x5836 FUN_1068_5836, FAR CDECL (from: far pointer, size); no result: a failure is shown and throws. */
+DECOMP(14, 0x5836, write_file, FAR_CDECL)
+void write_file(uint32_t from, uint16_t size)
+{
+  FRAME_ENTER_REGS(0, 1);
+  if (size != 0 && _lwrite((HFILE16)g_batch_file_handle_maybe, from, size) != size) {
+    CALL(show_message, CANNOT_WRITE, SHOWN_AS_ERROR);
+    CALL(crt_longjmp, g_catch_buffer, NO_FILE);
+  }
+  FRAME_LEAVE();
+}
+
+/* ---- What goes into a player's file ------------------------------------------------------------------------------------------------------------ */
+
+static uint16_t bit_of_player(uint16_t player) { return player == NO_PLAYER ? 0 : (uint16_t)(1 << player); }
+static uint16_t primary_trait(uint16_t player) { return CALL16(race_attribute, row_of(player), RACE_ATTR_PRIMARY_TRAIT); }
+static void count_design(struct Player *row, uint16_t tables)
+{
+  if (tables == DS_SHIP_DESIGNS) row->design_count++;
+  else row->fleet_and_sb_counts = (uint16_t)(row->fleet_and_sb_counts + (1 << PLAYER_SB_COUNT_SHIFT));
+}
+
+/* mark_what_player_sees: mark everything that goes into the turn file of a player, and count it in the players' rows. The writers go by these marks.
+ * Tag: 14:0x5872 FUN_1068_5872, FAR CDECL (player, or -1 for the host's file, which has everything); no result. */
+DECOMP(14, 0x5872, mark_what_player_sees, FAR_CDECL)
+void mark_what_player_sees(uint16_t player)
+{
+  FRAME_ENTER_REGS(0, 1);
+  CALL(mark_own_things, player);
+  if (player == NO_PLAYER) {
+    player_row(0)->planet_count = g_planet_count_in_game;
+  } else {
+    CALL(set_progress, PROGRESS_STEP);
+    CALL(mark_what_fleets_see, player);
+    CALL(set_progress, PROGRESS_STEP);
+    CALL(mark_what_planets_see, player);
+    CALL(set_progress, PROGRESS_STEP);
+    CALL(mark_what_trait_shows, player);
+    CALL(mark_known_designs, player);
+  }
+  FRAME_LEAVE();
+}
+
+/* The designs of a player: all go into the player's own file and the host's (`whole`), and none into another one so far. The ships are counted anew. */
+static void mark_own_designs(uint16_t owner, uint16_t tables, uint16_t count, bool whole)
+{
+  for (uint16_t n = 0; n < count; n++) {
+    struct ShipDesign *design = FAR_AT(struct ShipDesign, design_far(tables, owner, n));
+    if (whole && (design->flags & DESIGN_FLAG_FREE) == 0) {
+      design->flags |= GOES_INTO_FILE;
+      design->version = FORM_WITH_ALL;
+      design->total_remaining = 0;
+      count_design(player_row(owner), tables);
+    } else {
+      design->flags &= (uint8_t)~GOES_INTO_FILE;
+    }
+  }
+}
+static void mark_own_player(uint16_t player, uint16_t n)
+{
+  enum { OUT_OF_THE_GAME = 1 };
+  struct Player *row = player_row(n);
+  bool whole = player == NO_PLAYER || n == player;
+  if (whole || (row->turn_flags & OUT_OF_THE_GAME) != 0) {
+    row->record_flags |= PLAYER_RECORD_LONG_MASK;
+    row->status_flags |= PLAYER_STATUS_BIT_0;
+  } else {
+    row->status_flags &= (uint8_t)~PLAYER_STATUS_BIT_0;
+  }
+  row->fleet_and_sb_counts = 0;
+  row->design_count = 0;
+  mark_own_designs(n, DS_SHIP_DESIGNS, SHIP_DESIGNS_PER_PLAYER, whole);
+  mark_own_designs(n, DS_SB_DESIGNS, STARBASE_DESIGNS_PER_PLAYER, whole);
+}
+static void mark_own_planet(uint16_t player, struct Planet *planet)
+{
+  if (player != NO_PLAYER && planet->owner != player) {
+    planet->flags &= (uint8_t)~GOES_INTO_FILE;
+    return;
+  }
+  planet->flags |= GOES_INTO_FILE;
+  planet->info_level = FORM_WITH_ALL;
+  if (player != NO_PLAYER) player_row(player)->planet_count++;
+  if ((planet->flags & PLANET_FLAG_HAS_STARBASE) != 0)
+    FAR_AT(struct ShipDesign, design_far(DS_SB_DESIGNS, planet->owner, planet->starbase & PLANET_STARBASE_DESIGN_MASK))->total_remaining++;
+}
+/* A fleet at a planet tells about it: more with a scanner, and all with one that looks into planets or when it is mining an unowned one. */
+static uint16_t what_visitor_learns(uint32_t fleet_at, const struct Planet *planet, int16_t powers_at)
+{
+  enum { NO_SCANNER_LEVEL = 1, SCANNER_LEVEL = 3, CARGO_LEVEL = 4, SEES_CARGO_OF_PLANETS = 2, FLEET_AT_PLANET = 32 };
+  const struct Fleet *fleet = FAR_AT(struct Fleet, fleet_at);
+  uint16_t level = CALLS(fleet_ratings_maybe, ARG32(fleet_at), 0, 0, bp_near(powers_at)) < 0 ? NO_SCANNER_LEVEL : SCANNER_LEVEL;
+  if (BP_LOCAL(int16_t, powers_at) >= SEES_CARGO_OF_PLANETS) level = CARGO_LEVEL;
+  if ((fleet->flags & FLEET_AT_PLANET) == 0 || planet->owner != OWNER_NONE) return level;
+  if ((FLEET_WAYPOINT(fleet->waypoints, 0)->flags & WAYPOINT_TASK_MASK) != WAYPOINT_TASK_REMOTE_MINING) return level;
+  return (int32_t)CALL(fleet_mining_rate, ARG32(fleet_at)) > 0 ? CARGO_LEVEL : level;
+}
+static void mark_own_fleet(uint16_t player, uint32_t fleet_at, int16_t powers_at)
+{
+  enum { SEEN_THIS_TURN = 1 << 20 };
+  struct Fleet *fleet = FAR_AT(struct Fleet, fleet_at);
+  fleet->state_flags &= ~(uint32_t)SEEN_THIS_TURN;
+  fleet->flags &= (uint8_t)~FLEET_FLAG_ORDERED;
+  if ((player != NO_PLAYER && fleet->owner != player) || (fleet->flags & FLEET_FLAG_EMPTY) != 0) {
+    fleet->flags &= (uint8_t)~GOES_INTO_FILE;
+    return;
+  }
+  fleet->flags |= GOES_INTO_FILE;
+  fleet->version = FORM_WITH_ALL;
+  count_fleet(fleet->owner);
+  for (uint16_t n = 0; n < FLEET_DESIGN_SLOTS; n++) {
+    if (fleet->ship_count[n] == 0) continue;
+    struct ShipDesign *design = FAR_AT(struct ShipDesign, design_far(DS_SHIP_DESIGNS, fleet->owner, n));
+    design->total_remaining += (uint32_t)(int32_t)fleet_ships(fleet, n);
+  }
+  if (player == NO_PLAYER || fleet->planet_id == FLEET_IN_DEEP_SPACE) return;
+  uint32_t planet = planet_far(fleet->planet_id);
+  uint16_t level = what_visitor_learns(fleet_at, FAR_AT(struct Planet, planet), powers_at);
+  CALL(show_planet_to_player, ARG32(planet), player, level);
+}
+/* The host sees all; a player so far the traders, the minefields seen before and, with the packet trait, every packet. */
+static void mark_own_object(uint16_t player, bool sees_packets, struct MapObject *object)
+{
+  uint16_t owner = map_object_owner(object->owner_kind_bits);
+  switch (map_object_kind(object->owner_kind_bits)) {
+    case MAPOBJ_KIND_PACKET:
+      object->packet_target = (uint16_t)((object->packet_target & ~PACKET_SEEN) | (sees_packets ? PACKET_SEEN : 0));
+      if (sees_packets) show_player(owner);
+      break;
+    case MAPOBJ_KIND_WORMHOLE:
+      object->wormhole_state = (uint16_t)((object->wormhole_state & ~WORMHOLE_SEEN) | (player == NO_PLAYER ? WORMHOLE_SEEN : 0));
+      break;
+    case MAPOBJ_KIND_TRADER: object->trader_motion |= TRADER_SEEN; break;
+    case MAPOBJ_KIND_MINEFIELD:
+      if ((object->seen_by_mask & bit_of_player(player)) != 0) show_player(owner);
+      break;
+    default: break;
+  }
+}
+
+/* mark_own_things: take the marks of the last file away and mark what the player owns, with the planets that the player's fleets are at.
+ * Tag: 14:0x58e4 FUN_1068_58e4, FAR CDECL (player, or -1 for the host's file, which gets everything); no result.
+ * Without the ratings kept in the designs 7:0x31a2 adds to the word for the scanner's powers, and that was never cleared: a selector of the planet loop is
+ * still in it, so every planet with a visitor is shown with its cargo. In the same way 14:0x5d44 finds the segment of the starbase designs in its word when
+ * 14:0x5872 calls it after this.
+ * For the host the planets are not counted; 14:0x5872 puts their number in the first row. */
+DECOMP(14, 0x58e4, mark_own_things, FAR_CDECL)
+void mark_own_things(uint16_t player)
+{
+  enum { FRAME = 32, POWERS_AT = -6, STARBASE_TABLE_SEGMENT_AT = -28 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  bool sees_packets = primary_trait(player) == PRIMARY_TRAIT_PACKET_PHYSICS || player == NO_PLAYER;
+  for (uint16_t n = 0; (int16_t)n < (int16_t)g_player_count; n++) player_row(n)->planet_count = 0;
+  for (uint16_t n = 0; (int16_t)n < (int16_t)g_player_count; n++) mark_own_player(player, n);
+  if (player != NO_PLAYER) BP_LOCAL(uint16_t, STARBASE_TABLE_SEGMENT_AT) = FP_SEG(*designs_of(DS_SB_DESIGNS, player));
+  for (uint16_t n = 0; n < g_planet_count; n++) mark_own_planet(player, FAR_AT(struct Planet, planet_far(n)));
+  BP_LOCAL(uint16_t, POWERS_AT) = g_planet_table_segment_maybe;
+  for (uint16_t n = 0; (int16_t)n < (int16_t)g_fleet_count && fleet_table_entry(n) != 0; n++) mark_own_fleet(player, fleet_table_entry(n), POWERS_AT);
+  for (uint16_t n = 0; n < g_map_object_count; n++) mark_own_object(player, sees_packets, FAR_AT(struct MapObject, object_far(n)));
+  FRAME_LEAVE();
+}
+
+/* Something that scans, and what it reaches. Distances are compared squared. The inner range is that of a scanner that looks into planets. */
+struct Sight {
+  uint16_t player;
+  uint32_t place; /* x in the low word, y in the high word */
+  int16_t range;
+  int32_t range_squared, inner_squared;
+  uint16_t cloak_left;    /* the percentage that is left of the cloak of a fleet */
+  bool sees_fleet_cargo;  /* of the fleets at the same place */
+  bool finds_large_fields; /* a minefield is seen from inside it */
+};
+enum { PERCENT = 100, NO_LIMIT = 10000 /* the range of a stargate, or a starbase that can be seen from the whole of a range */ };
+
+static int32_t squared(int16_t value) { return square(value); }
+static struct Sight new_sight(uint16_t player, uint32_t place, int16_t range, int16_t inner)
+{
+  return (struct Sight){.player = player, .place = place, .range = range, .range_squared = squared(range), .inner_squared = squared(inner), .cloak_left = PERCENT};
+}
+static int32_t distance_squared(const struct Sight *sight, uint32_t place)
+{
+  return add32(squared(abs16(diff16((uint16_t)sight->place, (uint16_t)place))), squared(abs16(diff16((uint16_t)(sight->place >> 16), (uint16_t)(place >> 16)))));
+}
+/* A range that did not fit in 16 bits is negative, and nothing is in it. */
+static bool is_in_range(const struct Sight *sight, uint32_t place) { return sight->range >= 0 && distance_squared(sight, place) <= sight->range_squared; }
+
+/* A cloak of n percent makes the range n percent shorter. */
+static int32_t behind_cloak(int32_t range_squared, int16_t cloak)
+{
+  int32_t left = (int16_t)(PERCENT - cloak);
+  return idiv32(mul32(idiv32(mul32(left, range_squared), PERCENT), left), PERCENT);
+}
+static bool sees_fleet(const struct Sight *sight, uint32_t fleet_at)
+{
+  const struct Fleet *fleet = FAR_AT(struct Fleet, fleet_at);
+  bool in_orbit = fleet->planet_id != FLEET_IN_DEEP_SPACE;
+  int32_t distance = distance_squared(sight, fleet->xy);
+  if (!is_in_range(sight, fleet->xy) || (in_orbit && distance > sight->inner_squared)) return false;
+  int16_t cloak = CALLS(fleet_cloak_percent, ARG32(fleet_at));
+  if (sight->cloak_left != PERCENT) cloak = idiv16((int16_t)(sight->cloak_left * cloak), PERCENT);
+  if (cloak == 0) return true;
+  return behind_cloak(sight->range_squared, cloak) >= distance && (!in_orbit || behind_cloak(sight->inner_squared, cloak) >= distance);
+}
+static void show_fleets_in_sight(const struct Sight *sight)
+{
+  enum { SEEN = 3, WITH_CARGO = 4 };
+  for (uint16_t n = 0; (int16_t)n < (int16_t)g_fleet_count && fleet_table_entry(n) != 0; n++) {
+    uint32_t fleet_at = fleet_table_entry(n);
+    const struct Fleet *fleet = FAR_AT(struct Fleet, fleet_at);
+    if ((fleet->flags & FLEET_FLAG_EMPTY) != 0) continue;
+    if (sight->sees_fleet_cargo && fleet->xy == sight->place && ((fleet->flags & GOES_INTO_FILE) == 0 || fleet->version < WITH_CARGO))
+      CALL(show_fleet_to_player, ARG32(fleet_at), WITH_CARGO);
+    if ((fleet->flags & GOES_INTO_FILE) == 0 && sees_fleet(sight, fleet_at)) CALL(show_fleet_to_player, ARG32(fleet_at), SEEN);
+  }
+}
+
+/* Minefields and wormholes are cloaked: a quarter of the range (a sixteenth of its square) finds them, or the inner range, or the whole range once they have
+ * been found. */
+static bool sees_cloaked_object(const struct Sight *sight, uint16_t found_by, int32_t distance)
+{
+  enum { QUARTER_SQUARED_SHIFT = 4 };
+  return (found_by & bit_of_player(sight->player)) != 0 || distance <= sight->inner_squared || distance <= sight->range_squared >> QUARTER_SQUARED_SHIFT;
+}
+static bool sees_minefield(const struct Sight *sight, const struct MapObject *field)
+{
+  int32_t distance = distance_squared(sight, field->xy);
+  if (is_in_range(sight, field->xy)) return sees_cloaked_object(sight, field->known_to_mask, distance) || (sight->finds_large_fields && field->mine_count >= distance);
+  return sight->finds_large_fields && (distance <= sight->inner_squared || field->mine_count >= distance);
+}
+static void show_objects_in_sight(const struct Sight *sight)
+{
+  uint16_t player_bit = bit_of_player(sight->player);
+  if (sight->player == NO_PLAYER) return;
+  for (uint16_t n = 0; n < g_map_object_count; n++) {
+    struct MapObject *object = FAR_AT(struct MapObject, object_far(n));
+    uint16_t kind = map_object_kind(object->owner_kind_bits), owner = map_object_owner(object->owner_kind_bits);
+    if (kind > MAPOBJ_KIND_TRADER || sees_object(sight->player, object)) continue;
+    if (kind == MAPOBJ_KIND_MINEFIELD) {
+      if (!sees_minefield(sight, object)) continue;
+      object->known_to_mask |= player_bit;
+      object->seen_by_mask |= player_bit;
+      show_player(owner);
+    } else if (!is_in_range(sight, object->xy)) {
+      continue;
+    } else if (kind == MAPOBJ_KIND_PACKET) {
+      object->packet_target |= PACKET_SEEN;
+      show_player(owner);
+    } else if (kind == MAPOBJ_KIND_TRADER) {
+      object->trader_motion |= TRADER_SEEN;
+    } else if (sees_cloaked_object(sight, object->seen_mask, distance_squared(sight, object->xy))) {
+      object->seen_mask |= player_bit;
+      object->wormhole_state |= WORMHOLE_SEEN;
+    }
+  }
+}
+
+/* The dword at +0x87 of a starbase design is the part of the squared range, in ten-thousandths, from which the starbase can be seen. */
+static bool sees_starbase(const struct Sight *sight, const struct Planet *planet)
+{
+  const struct ShipDesign *design = FAR_AT(struct ShipDesign, design_far(DS_SB_DESIGNS, planet->owner, planet->starbase & PLANET_STARBASE_DESIGN_MASK));
+  int32_t visible = (int32_t)design->rating;
+  return visible >= NO_LIMIT || idiv32(mul32(visible, sight->range_squared), NO_LIMIT) >= distance_squared(sight, planet_position(planet->id));
+}
+enum { PLANET_WITHOUT_STARBASE = 2, PLANET_SEEN = 3 };
+static bool is_planet_shown(const struct Planet *planet) { return (planet->flags & GOES_INTO_FILE) != 0 && planet->info_level >= PLANET_SEEN; }
+/* A planet is seen without its starbase when that is cloaked. */
+static void show_planets_in_sight(const struct Sight *sight)
+{
+  for (uint16_t n = 0; n < g_planet_count; n++) {
+    const struct Planet *planet = FAR_AT(struct Planet, planet_far(n));
+    if (is_planet_shown(planet) || !is_in_range(sight, planet_position(planet->id))) continue;
+    bool has_starbase = (planet->flags & PLANET_FLAG_HAS_STARBASE) != 0 && planet->owner != OWNER_NONE;
+    CALL(show_planet_to_player, ARG32(planet_far(n)), sight->player, has_starbase && !sees_starbase(sight, planet) ? PLANET_WITHOUT_STARBASE : PLANET_SEEN);
+  }
+}
+
+/* A fleet of somebody else is only seen here when it is at a planet of the player. */
+static void show_visitor(uint16_t player, uint32_t fleet_at)
+{
+  enum { SEEN = 3 };
+  const struct Fleet *fleet = FAR_AT(struct Fleet, fleet_at);
+  if ((fleet->flags & GOES_INTO_FILE) != 0 || fleet->planet_id == FLEET_IN_DEEP_SPACE) return;
+  if (FAR_AT(struct Planet, planet_far(fleet->planet_id))->owner == player) CALL(show_fleet_to_player, ARG32(fleet_at), SEEN);
+}
+
+/* mark_what_fleets_see: mark the fleets, things on the map and planets that the scanners of a player's fleets reach.
+ * Tag: 14:0x5d44 FUN_1068_5d44, FAR CDECL (player); no result.
+ * A minefield is also seen by a fleet inside it that has no scanner. The word for the scanner's powers is not cleared first, which matters when the ratings
+ * are not kept in the designs (see 14:0x58e4). */
+DECOMP(14, 0x5d44, mark_what_fleets_see, FAR_CDECL)
+void mark_what_fleets_see(uint16_t player)
+{
+  enum { FRAME = 64, INNER_AT = -26, POWERS_AT = -28, CLOAK_LEFT_AT = -30, SEES_FLEET_CARGO = 1, SEES_PLANET_CARGO = 2, FLEET_FOUGHT = 16, WITH_CARGO = 4 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  for (uint16_t n = 0; (int16_t)n < (int16_t)g_fleet_count && fleet_table_entry(n) != 0; n++) {
+    uint32_t fleet_at = fleet_table_entry(n);
+    const struct Fleet *fleet = FAR_AT(struct Fleet, fleet_at);
+    if ((fleet->flags & FLEET_FLAG_EMPTY) != 0) continue;
+    if (fleet->owner != player) {
+      show_visitor(player, fleet_at);
+      continue;
+    }
+    bool in_orbit = fleet->planet_id != FLEET_IN_DEEP_SPACE;
+    if ((fleet->flags & FLEET_FOUGHT) != 0 && in_orbit) CALL(show_planet_to_player, ARG32(planet_far(fleet->planet_id)), player, PLANET_SEEN);
+    int16_t range = CALLS(fleet_ratings_maybe, ARG32(fleet_at), bp_near(INNER_AT), bp_near(CLOAK_LEFT_AT), bp_near(POWERS_AT));
+    int16_t inner = BP_LOCAL(int16_t, INNER_AT);
+    uint16_t powers = BP_LOCAL(uint16_t, POWERS_AT);
+    struct Sight sight = new_sight(player, fleet->xy, range < 0 ? 0 : range, inner);
+    sight.cloak_left = BP_LOCAL(uint16_t, CLOAK_LEFT_AT);
+    sight.sees_fleet_cargo = (powers & SEES_FLEET_CARGO) != 0;
+    sight.finds_large_fields = true;
+    show_fleets_in_sight(&sight);
+    show_objects_in_sight(&sight);
+    if ((powers & SEES_PLANET_CARGO) != 0 && in_orbit) CALL(show_planet_to_player, ARG32(planet_far(fleet->planet_id)), player, WITH_CARGO);
+    if (inner <= 0) continue;
+    sight = new_sight(player, fleet->xy, inner, inner);
+    show_planets_in_sight(&sight);
+  }
+  FRAME_LEAVE();
+}
+
+static struct Sight sight_of_planet(uint16_t player, uint16_t n, int16_t inner_at)
+{
+  int16_t range = CALLS(planet_scanner_range, ARG32(planet_far(n)), bp_near(inner_at));
+  return new_sight(player, planet_position(FAR_AT(struct Planet, planet_far(n))->id), range, BP_LOCAL(int16_t, inner_at));
+}
+static bool is_planet_of(uint16_t player, uint16_t n) { return FAR_AT(struct Planet, planet_far(n))->owner == player; }
+static void show_step(uint16_t player)
+{
+  if (player != NO_PLAYER) CALL(set_progress, PROGRESS_STEP);
+}
+/* The Interstellar Traveler's stargates look at the planets with a stargate that they reach. */
+static void show_planets_with_gates(const struct Sight *sight)
+{
+  for (uint16_t n = 0; n < g_planet_count; n++) {
+    const struct Planet *planet = FAR_AT(struct Planet, planet_far(n));
+    if (is_planet_shown(planet) || (planet->flags & PLANET_FLAG_HAS_STARBASE) == 0) continue;
+    if (CALL16(stargate_range, ARG32(planet_far(n)), 0, 0) == 0) continue;
+    if (sight->range < NO_LIMIT && (!is_in_range(sight, planet_position(planet->id)) || !sees_starbase(sight, planet))) continue;
+    CALL(show_planet_to_player, ARG32(planet_far(n)), sight->player, PLANET_SEEN);
+  }
+}
+/* The reach of the stargate of each starbase design. Answers whether there is one. */
+static bool find_gates(uint16_t player, int16_t *reach)
+{
+  bool has_gates = false;
+  for (uint16_t n = 0; n < STARBASE_DESIGNS_PER_PLAYER; n++) {
+    if ((FAR_AT(struct ShipDesign, design_far(DS_SB_DESIGNS, player, n))->flags & DESIGN_FLAG_FREE) != 0) continue;
+    reach[n] = CALLS(stargate_range, ARG32(0), player, n);
+    if (reach[n] > 0) has_gates = true;
+  }
+  return has_gates;
+}
+
+/* mark_what_planets_see: mark the fleets, things on the map and planets that the scanners of a player's planets reach.
+ * Tag: 14:0x6340 FUN_1068_6340, FAR CDECL (player); no result. */
+DECOMP(14, 0x6340, mark_what_planets_see, FAR_CDECL)
+void mark_what_planets_see(uint16_t player)
+{
+  enum { FRAME = 106, INNER_AT = -34 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  int16_t reach[PLANET_STARBASE_DESIGN_MASK + 1] = {0};
+  bool has_gates = primary_trait(player) == PRIMARY_TRAIT_INTERSTELLAR_TRAVELER && find_gates(player, reach);
+  show_step(player);
+  for (uint16_t n = 0; n < g_planet_count; n++) {
+    if (!is_planet_of(player, n)) continue;
+    struct Sight sight = sight_of_planet(player, n, INNER_AT);
+    show_fleets_in_sight(&sight);
+  }
+  show_step(player);
+  for (uint16_t n = 0; n < g_planet_count; n++) {
+    if (!is_planet_of(player, n)) continue;
+    struct Sight sight = sight_of_planet(player, n, INNER_AT);
+    show_objects_in_sight(&sight);
+  }
+  show_step(player);
+  for (uint16_t n = 0; n < g_planet_count; n++) {
+    if (!is_planet_of(player, n)) continue;
+    struct Sight sight = sight_of_planet(player, n, INNER_AT);
+    const struct Planet *planet = FAR_AT(struct Planet, planet_far(n));
+    int16_t range = reach[planet->starbase & PLANET_STARBASE_DESIGN_MASK];
+    if (!has_gates || (planet->flags & PLANET_FLAG_HAS_STARBASE) == 0 || range <= 0) continue;
+    sight = new_sight(player, sight.place, range, range);
+    show_planets_with_gates(&sight);
+  }
+  show_step(player);
+  for (uint16_t n = 0; n < g_planet_count; n++) {
+    if (!is_planet_of(player, n)) continue;
+    struct Sight sight = sight_of_planet(player, n, INNER_AT);
+    int16_t inner = BP_LOCAL(int16_t, INNER_AT);
+    if (inner <= 0) continue;
+    sight = new_sight(player, sight.place, inner, inner);
+    show_planets_in_sight(&sight);
+  }
+  FRAME_LEAVE();
+}
+
+/* A packet of the Packet Physics race scans as far as its warp squared, into planets too. */
+static void show_what_packets_see(uint16_t player)
+{
+  enum { BYTE_BITS = 8 };
+  for (uint16_t n = 0; n < g_map_object_count; n++) {
+    struct MapObject *packet = FAR_AT(struct MapObject, object_far(n));
+    if (map_object_kind(packet->owner_kind_bits) != MAPOBJ_KIND_PACKET || map_object_owner(packet->owner_kind_bits) != player) continue;
+    if ((packet->packet_target >> BYTE_BITS & MAPOBJ_PACKET_WARP_MASK) == 0) continue; /* salvage */
+    packet->packet_target |= PACKET_SEEN;
+    int16_t warp = (int16_t)MAPOBJ_PACKET_WARP(packet->packet_target >> BYTE_BITS), range = (int16_t)(warp * warp);
+    struct Sight sight = new_sight(player, packet->xy, range, range);
+    show_fleets_in_sight(&sight);
+    show_objects_in_sight(&sight);
+    show_planets_in_sight(&sight);
+  }
+}
+/* The minefields of the Space Demolition race see the fleets in them; the cloak is the chance to stay unseen. */
+static void show_what_minefields_see(uint16_t player)
+{
+  enum { SEEN = 3 };
+  for (uint16_t n = 0; n < g_map_object_count; n++) {
+    const struct MapObject *field = FAR_AT(struct MapObject, object_far(n));
+    if (map_object_kind(field->owner_kind_bits) != MAPOBJ_KIND_MINEFIELD || map_object_owner(field->owner_kind_bits) != player) continue;
+    struct Sight sight = new_sight(player, field->xy, 0, 0);
+    for (uint16_t k = 0; (int16_t)k < (int16_t)g_fleet_count && fleet_table_entry(k) != 0; k++) {
+      uint32_t fleet_at = fleet_table_entry(k);
+      const struct Fleet *fleet = FAR_AT(struct Fleet, fleet_at);
+      if ((fleet->flags & (GOES_INTO_FILE | FLEET_FLAG_EMPTY)) != 0 || fleet->planet_id != FLEET_IN_DEEP_SPACE) continue;
+      if (distance_squared(&sight, fleet->xy) > field->mine_count) continue;
+      int16_t cloak = CALLS(fleet_cloak_percent, ARG32(fleet_at));
+      if (cloak != 0 && CALLS(random_below, PERCENT) < cloak) continue;
+      CALL(show_fleet_to_player, ARG32(fleet_at), SEEN);
+    }
+  }
+}
+
+/* mark_what_trait_shows: mark what the packets of a Packet Physics race or the minefields of a Space Demolition race see.
+ * Tag: 14:0x6bc0 FUN_1068_6bc0, FAR CDECL (player); no result. */
+DECOMP(14, 0x6bc0, mark_what_trait_shows, FAR_CDECL)
+void mark_what_trait_shows(uint16_t player)
+{
+  enum { FRAME = 58 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  uint16_t trait = primary_trait(player);
+  if (trait == PRIMARY_TRAIT_PACKET_PHYSICS) show_what_packets_see(player);
+  else if (trait == PRIMARY_TRAIT_SPACE_DEMOLITION) show_what_minefields_see(player);
+  FRAME_LEAVE();
+}
+
+/* The designs of another player: those seen in a battle go into the file with all that is known, those of the ships and starbases in sight up to `version`. */
+static void mark_designs_of(uint16_t owner, uint16_t tables, uint16_t count, uint16_t player, uint8_t version)
+{
+  for (uint16_t n = 0; n < count; n++) {
+    struct ShipDesign *design = FAR_AT(struct ShipDesign, design_far(tables, owner, n));
+    bool is_known = (design->seen_by_players & bit_of_player(player)) != 0;
+    if (!is_known && (design->flags & GOES_INTO_FILE) == 0) continue;
+    design->flags |= GOES_INTO_FILE;
+    design->version = is_known ? FORM_WITH_ALL : version;
+    show_names(player_row(owner));
+    count_design(player_row(owner), tables);
+  }
+}
+
+/* mark_known_designs: mark the designs of the other players that the player knows, and count them.
+ * Tag: 14:0x71a4 FUN_1068_71a4, FAR CDECL (player); no result. A War Monger knows every design at sight. */
+DECOMP(14, 0x71a4, mark_known_designs, FAR_CDECL)
+void mark_known_designs(uint16_t player)
+{
+  enum { FRAME = 18 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  uint8_t version = primary_trait(player) == PRIMARY_TRAIT_WAR_MONGER ? FORM_WITH_ALL : DESIGN_KNOWN;
+  for (uint16_t n = 0; (int16_t)n < (int16_t)g_player_count; n++) {
+    if (n == player) continue;
+    struct Player *row = player_row(n);
+    row->design_count = 0;
+    mark_designs_of(n, DS_SHIP_DESIGNS, SHIP_DESIGNS_PER_PLAYER, player, version);
+    row->fleet_and_sb_counts &= PLAYER_FLEET_COUNT_MASK;
+    mark_designs_of(n, DS_SB_DESIGNS, STARBASE_DESIGNS_PER_PLAYER, player, version);
+  }
+  FRAME_LEAVE();
 }

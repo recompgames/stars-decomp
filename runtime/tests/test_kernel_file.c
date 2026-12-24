@@ -351,7 +351,7 @@ static void test_dos_dirs(void) { /* 39h, 3Ah, 3Bh */
   r = path_call(0x3B, 0, "C:\\NOSUCH");
   dos_err(&r, 3);
   r = path_call(0x3A, 0, "C:\\STARS\\NEWDIR");
-  dos_err(&r, 5); /* current directory */
+  dos_err(&r, 16);/* current directory */
   r = path_call(0x3B, 0, "..");
   dos_ok(&r);
   r = path_call(0x3A, 0, "NEWDIR");

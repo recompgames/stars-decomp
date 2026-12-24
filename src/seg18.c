@@ -1226,7 +1226,7 @@ void queue_production(uint16_t item, uint16_t quantity, uint16_t item_class, uin
     uint16_t at = position == QUEUE_FRONT ? 0 : queue->count;
     if (position == QUEUE_FRONT) {
       uint32_t first = g_production_list + sizeof(struct ProdQueueHdr);
-      CALL(far_memmove, ARG32(first + sizeof(uint32_t)), ARG32(first), (uint16_t)(queue->count * sizeof(uint32_t)));
+      CALL(crt_far_memmove, ARG32(first + sizeof(uint32_t)), ARG32(first), (uint16_t)(queue->count * sizeof(uint32_t)));
     }
     PROD_QUEUE_ENTRY(g_production_list, at) = prod_entry(item, quantity, item_class);
     queue->count++;
@@ -1659,7 +1659,7 @@ void build_mines_first(void)
       struct ProdQueueHdr *queue = FAR_AT(struct ProdQueueHdr, g_list_data_ptr_maybe);
       queue->count--;
       uint32_t front = g_list_data_ptr_maybe + sizeof(struct ProdQueueHdr);
-      CALL(far_memmove, ARG32(front), ARG32(front + sizeof(uint32_t)), (uint16_t)(queue->count * sizeof(uint32_t)));
+      CALL(crt_far_memmove, ARG32(front), ARG32(front + sizeof(uint32_t)), (uint16_t)(queue->count * sizeof(uint32_t)));
     }
   }
   FRAME_LEAVE();

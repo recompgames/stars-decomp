@@ -5,7 +5,7 @@ usage: gen_registry.py [--src DIR] [--csv FILE] [-o OUT]
        defaults: src/  docs/functions.csv  build/registry.c
 
 Each decompiled function in src/*.c is preceded by a line
-    DECOMP(seg, 0xOFF, name, CONV)        CONV: FAR_PASCAL FAR_CDECL NEAR_PASCAL NEAR_CDECL REGISTER
+    DECOMP(seg, 0xOFF, name, CONV)        CONV: FAR_PASCAL FAR_CDECL NEAR_PASCAL NEAR_CDECL REGISTER NEAR_REGISTER
 and is then defined as an ordinary (non-static, non-inline) C function whose parameters and return
 type are the fixed-width int8_t/uint8_t/int16_t/uint16_t/int32_t/uint32_t/bool (far pointers are
 uint32_t). Plain char/short/int/long/unsigned are rejected: they have no fixed size or signedness. The generator parses that definition to emit an adapter that reads the
@@ -22,7 +22,7 @@ import re
 import sys
 from pathlib import Path
 
-CONVS = ("FAR_PASCAL", "FAR_CDECL", "NEAR_PASCAL", "NEAR_CDECL", "REGISTER")
+CONVS = ("FAR_PASCAL", "FAR_CDECL", "NEAR_PASCAL", "NEAR_CDECL", "REGISTER", "NEAR_REGISTER")
 DECOMP_RE = re.compile(
     r"^\s*DECOMP\(\s*(\d+)\s*,\s*(0[xX][0-9a-fA-F]+|\d+)\s*,\s*(\w+)\s*,\s*(\w+)\s*\)\s*;?\s*$")
 # Only fixed-width types: a Win16 int is 16 bits and long is 32, but the host's are not, and plain
@@ -116,7 +116,7 @@ def proto_type(ret):
 def adapter(entry):
     seg, off, name, conv, ret, params, where = entry
     aname = f"dt_ad_{seg}_{off:04x}"
-    if conv == "REGISTER":
+    if conv in ("REGISTER", "NEAR_REGISTER"):
         if len(params) > 1 or (params and not re.fullmatch(r"Regs16\s*\*\s*\w*", params[0])):
             raise GenError(f"{where}: a REGISTER function must take (Regs16 *r)")
         # The adapter's register-file parameter is called "regs" (see generate()).

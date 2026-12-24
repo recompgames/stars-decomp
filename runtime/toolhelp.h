@@ -14,5 +14,7 @@
  * milliseconds since 1980-01-01 00:00:00, modulo 2^32 like GetTickCount. In standard mode
  * and with no VM switch, Windows reports the same value in both (Wine does the same). */
 uint16_t TimerCount(FARPTR lpTimerInfo);
+/* Test hook: when set, it runs before the clock is read, so that a loop that waits for the clock can end (the runtime clock stands still). */
+extern void (*toolhelp_timer_hook)(void);
 
 #endif /* STARS_RUNTIME_TOOLHELP_H */

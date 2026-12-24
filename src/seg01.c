@@ -483,7 +483,7 @@ void fn_01_0d90(void)
     } else {
       dwr16(0x2520, (uint16_t)((int16_t)(int8_t)drd8(0x5867) - 0x42));
     }
-    if ((drd16(0x251a) & 0x01e0) != 0) dwr16(0x251e, (uint16_t)CALL_ORIG(34, 0x037a, FAR_CDECL, 1, 0x5868));
+    if ((drd16(0x251a) & 0x01e0) != 0) dwr16(0x251e, CALL16(crt_atoi, 0x5868));
   }
   dwr16(0x2528, ini_int(0xc8, 0));
   /* "GameID": up to 10 hexadecimal digits into the dword DS:0x2522 (other characters count as 0) */
@@ -593,15 +593,15 @@ void fn_01_0d90(void)
   if ((drd8(0x0796) & 0xf) > 7) dwr16(0x0796, (uint16_t)((drd16(0x0796) & 0xfff7) | 7));
   dwr16(0x15c2, ini_int(0xc0, 1));
   /* "HistoryInfo": the date as a day number (31 * (12 * year + month) + day) against the stored one */
-  (void)CALL_ORIG(34, 0x0450, FAR_CDECL, 1, 0x5866);
+  CALL(crt_strdate, 0x5866);
   dwr8(0x586b, 0);
   dwr8(0x5868, 0);
   {
-    uint16_t a = (uint16_t)CALL_ORIG(34, 0x037a, FAR_CDECL, 1, 0x586c);
+    uint16_t a = CALL16(crt_atoi, 0x586c);
     uint16_t si = (uint16_t)((uint16_t)(a + a + a) << 2);
-    si = (uint16_t)(si + (uint16_t)CALL_ORIG(34, 0x037a, FAR_CDECL, 1, 0x5866));
+    si = (uint16_t)(si + CALL16(crt_atoi, 0x5866));
     si = (uint16_t)(si * 0x1f);
-    si = (uint16_t)(si + (uint16_t)CALL_ORIG(34, 0x037a, FAR_CDECL, 1, 0x5869));
+    si = (uint16_t)(si + CALL16(crt_atoi, 0x5869));
     ax = ini_int(0xbf, -1);
     dwr16(0x27f4, ax);
     if (si < ax) {

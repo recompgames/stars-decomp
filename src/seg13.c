@@ -530,7 +530,7 @@ setbit:
   else dwr16(0x055e, (uint16_t)(drd16(0x055e) & (uint16_t)~mask));
 tail:
   if (item != 6) InvalidateRect(drd16(0x0150), 0, 1);
-  if ((drd8(0x0791) & 8) != 0) (void)CALL_ORIG(31, 0x61b0, FAR_CDECL, 0);
+  if ((drd8(0x0791) & 8) != 0) CALL(next_tutorial_step);
 out:
   FRAME_LEAVE();
 }

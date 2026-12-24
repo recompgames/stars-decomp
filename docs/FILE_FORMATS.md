@@ -120,21 +120,22 @@ Block types with a name in `src/stars.h` (`BLK_*`). Sizes are body sizes.
 | 26 | BLK_DESIGN | `struct ShipDesign` | 14:0x342a | 14:0x0000 |
 | 28 | BLK_PROD_QUEUE | `struct ProdItem` array, count << 2 bytes | 14:0x35b0 | 14:0x0508 |
 | 30 | BLK_BATTLE_PLAN | `struct BattlePlan`, 0x24 | 14:0x50d6 | 14:0x271a |
-| 36 | BLK_36 | 4 bytes from DS:0x31c | 14:0x35b0 | 14:0x0508 |
+| 36 | BLK_PASSWORD | the key of the password, 4 bytes from DS:0x31c | 14:0x35b0 | 14:0x0508 |
 | 40 | BLK_MESSAGE_OUT | message record | 6:0x8308, 9:0x7d1e | 9:0x78a0 |
 | 43 | BLK_MAP_OBJECT | `struct MapObject`, 0x12; preceded by a 2-byte count block | 14:0x35b0 | 14:0x0508 |
 | 45 | BLK_SCORE | `struct ScoreRecord`, 0x18 bytes, one per player, from DS:0x177a (record index = low 5 bits of word 0) | 14:0x35b0, 9:0x80da | 14:0x0508 |
 
-Block types seen in the code that `src/stars.h` has no name for:
+More about some of the block types (names in `src/stars.h`):
 
 | Type | Where | What the code does with it |
 |------|-------|----------------------------|
-| 9 | 9:0x7d1e writes (size 0x11), 9:0x78a0 reads | orders-file header: orders byte count (DS:0x970), DS:0x872, 11 bytes from DS:0x564c (2 dwords, a word, a byte); these account for 15 of the 0x11 bytes, the other 2 are not set by visible code (local stack field); 9:0x78a0 also copies 0x10 bytes per player into DS:0x980 |
-| 31, 39 | 14:0x0508 reads (types 0x7c and 0x9c at byte-high) | bodies copied verbatim into a heap at DS:0xdbc; 39 appears to continue the previous 31; 14:0x27d4 walks a record as a token count at +3, then that many `struct BattleToken` (0x1D bytes each) from +0x0E (the battle ship stacks, read by 30:0x5234) |
-| 32 | 9:0x80da writes (size 4), 14:0x0508 reads | .h file first block: planet count, then a 12-bit count from Player word DS:0x5a68; reader sizes the planet array from the sum, capped at 1000 |
-| 33 | 9:0x80da writes DS:0xab2 bytes from DS:0x5508 | .h file: opaque blob, reader copies it to DS:0x5508 if it fits in DS:0xab2 |
-| 15 | 9:0x80da writes (via 14:0x4926) | planet variant for kind byte below 3; read path not traced |
-| 41 | 9:0x80da writes | not read in the traced loader |
+| 9 BLK_ORDERS_INFO | 9:0x7d1e writes (size 0x11), 9:0x78a0 reads | orders-file header: orders byte count (DS:0x970), DS:0x872, 11 bytes from DS:0x564c (2 dwords, a word, a byte); these account for 15 of the 0x11 bytes, the other 2 are not set by visible code (local stack field); 9:0x78a0 also copies 0x10 bytes per player into DS:0x980 |
+| 31 BLK_BATTLE, 39 BLK_BATTLE_MORE | 14:0x0508 reads (types 0x7c and 0x9c at byte-high) | bodies copied verbatim into a heap at DS:0xdbc; 39 continues the previous 31; 14:0x27d4 walks a record as a token count at +3, then that many `struct BattleToken` (0x1D bytes each) from +0x0E (the battle ship stacks, read by 30:0x5234) |
+| 32 BLK_HISTORY | 9:0x80da writes (size 4), 14:0x0508 reads | .h file first block: planet count, then a 12-bit count from Player word DS:0x5a68; reader sizes the planet array from the sum, capped at 1000 |
+| 33 BLK_MESSAGE_FILTER | 9:0x80da writes DS:0xab2 bytes from DS:0x5508 | .h file: opaque blob, reader copies it to DS:0x5508 if it fits in DS:0xab2 |
+| 15 BLK_PLANET_OLD | 9:0x80da writes (via 14:0x4926) | planet of which less than level 3 is known |
+| 41 BLK_NOTES | 9:0x80da writes | the table at DS:0x1604 that a computer player keeps, in pieces of at most 1023 bytes |
+| 22 BLK_IGNORED_22 | 14:0x0508 reads over it | no writer found; the loader skips it between the map objects and the battle plans |
 
 ## 6. .hst and .m (host and player turn files)
 

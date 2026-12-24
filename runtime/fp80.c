@@ -4,6 +4,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+Fp80 fp80_stack[8];
+unsigned fp80_stack_count;
+
 static uint16_t g_cw = FP80_CW_DEFAULT;
 static uint16_t g_exc;
 static Fp80TrapFn g_trap;

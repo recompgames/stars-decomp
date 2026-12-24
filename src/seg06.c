@@ -119,7 +119,7 @@ static inline uint16_t call6_1(uint16_t off, uint16_t a0) {
 }
 /* 34:0x0c98, the C runtime's far memory copy (dst, src, count), not decompiled. */
 static inline void fmemcpy(uint32_t dst, uint32_t src, uint16_t n) {
-  (void)CALL(far_memmove, (uint16_t)dst, (uint16_t)(dst >> 16), (uint16_t)src,
+  (void)CALL(crt_far_memmove, (uint16_t)dst, (uint16_t)(dst >> 16), (uint16_t)src,
                   (uint16_t)(src >> 16), n);
 }
 /* Bit (v & 7) of the byte DS:0x5508 + (v SAR 3): the filter bit of a message id. */
@@ -654,7 +654,7 @@ void write_player_messages(uint16_t player)
       L16(-8) = end;
       do {
         if ((int16_t)(uint16_t)(di + 0x14) >= 0x400) {
-          (void)CALL_ORIG(14, 0x579a, FAR_CDECL, 4, 0x0c, di, bpoff(-0x408), rt_ss);
+          CALL(write_block, 0x0c, di, bpoff(-0x408), rt_ss);
           di = 0;
         }
         uint16_t seg = L16(-2);
@@ -668,7 +668,7 @@ void write_player_messages(uint16_t player)
       } while (si < L16(-8));
     }
   }
-  if (di != 0) (void)CALL_ORIG(14, 0x579a, FAR_CDECL, 4, 0x0c, di, bpoff(-0x408), rt_ss);
+  if (di != 0) CALL(write_block, 0x0c, di, bpoff(-0x408), rt_ss);
   {
     uint16_t si = drd16(0x0ac0);
     L16(-2) = drd16(0x0ac2);
@@ -685,7 +685,7 @@ void write_player_messages(uint16_t player)
       if (wr) {
         int16_t v = (int16_t)rd16(seg, (uint16_t)(si + 0x0a));
         uint16_t a = (uint16_t)(v < 0 ? (uint16_t)(0u - (uint16_t)v) : (uint16_t)v);
-        (void)CALL_ORIG(14, 0x579a, FAR_CDECL, 4, 0x28, (uint16_t)(a + 0x0c), si, seg);
+        CALL(write_block, 0x28, (uint16_t)(a + 0x0c), si, seg);
       }
       seg = L16(-2);
       uint32_t nx = rd32(seg, si);
@@ -2264,7 +2264,7 @@ L0a0a:
 L0a27:
   if ((drd8(0x0791) & 8) == 0) goto L0e59;
   dwr8(0x53f0, (uint8_t)(drd8(0x53f0) | 4));
-  (void)CALL_ORIG(31, 0x61b0, FAR_CDECL, 0);
+  CALL(next_tutorial_step);
   goto L0e59;
 
 L0a50: /* goto */
@@ -2309,7 +2309,7 @@ L0a50: /* goto */
     case 6:
       (void)CALL(select_at_place, 0x4156);
       if ((drd8(0x0791) & 0x10) == 0) goto L0ae3;
-      (void)CALL_ORIG(29, 0x0000, FAR_CDECL, 1, drd16(0x4160));
+      CALL(open_battle_viewer, drd16(0x4160));
       goto L0a27;
     case 7:
       (void)PostMessage(drd16(0x2806), 0x0111, 0x07de, 0);
@@ -2426,7 +2426,7 @@ L0dea: /* toggle the filter of the shown message */
     (void)call6(0x8960, a, 2);
   }
   CALL(set_game_changed, 1);
-  if ((drd8(0x0791) & 8) != 0) (void)CALL_ORIG(31, 0x61b0, FAR_CDECL, 0);
+  if ((drd8(0x0791) & 8) != 0) CALL(next_tutorial_step);
 L0e41:
   InvalidateRect(drd16(0x0158), 0, 1);
   (void)call6_1(0x6a68, hwnd);

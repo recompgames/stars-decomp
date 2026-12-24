@@ -39,6 +39,8 @@ _Static_assert(sizeof(struct PushButton) == 24, "24 bytes at 8:0x9aea");
 enum {
   PUSH_NOT_STARTED = 1, PUSH_DOWN = 2, PUSH_INVERTED = 4 /* drawn up when it is down */, PUSH_OWN_DC = 8, PUSH_STAYS = 16 /* keeps its look at the end */
 };
+/* For set_progress (8:0xb90e), instead of a number: one or four more. */
+enum { PROGRESS_STEP = -927, PROGRESS_STEP_4 = -926 };
 enum { BUTTON_UP = 0, BUTTON_DOWN = 1, BUTTON_LEFT = 2, BUTTON_RIGHT = 3, BUTTON_DIRECTION = 3,
        BUTTON_DISABLED = 4, BUTTON_NO_ARROW = 8, BUTTON_BAR = 16 /* a line at the tip of the arrow */, BUTTON_NO_SHAFT = 32, BUTTON_NO_FRAME = 64, BUTTON_FLAT = 128 };
 
@@ -55,6 +57,14 @@ static inline int16_t print_long(uint32_t out, uint16_t format, uint32_t value) 
   drop_words(2);
   return length;
 }
+/* The start of the LOGFONT that CreateFontIndirect takes. */
+struct FontRequest {
+  int16_ua height, width, escapement, orientation, weight;
+  uint8_t styles[8];
+  uint8_t face[32];
+};
+_Static_assert(sizeof(struct FontRequest) == LOGFONT16_SIZE, "a LOGFONT");
+enum { DS_FACE_NAME = 1770 /* the font of the game */ };
 /* The width in pixels of a text in DGROUP. */
 static inline int16_t text_width(uint16_t hdc, uint16_t text, uint16_t length) { return (int16_t)GetTextExtent(hdc, ds_far(text), (int16_t)length); }
 

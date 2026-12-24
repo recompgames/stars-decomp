@@ -280,7 +280,7 @@ uint16_t ZIPORDERDLG(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lPar
   }
   case 0x0110: /* WM_INITDIALOG */
     zip_init(hwnd);
-    if ((drd8(0x0791) & 8) != 0) (void)CALL_ORIG(31, 0x61b0, FAR_CDECL, 0);
+    if ((drd8(0x0791) & 8) != 0) CALL(next_tutorial_step);
     ret = 1;
     break;
   case 0x0111: { /* WM_COMMAND */
@@ -294,7 +294,7 @@ uint16_t ZIPORDERDLG(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lPar
       dwr16(0x18ae, 0);
       CALL(window_place, hwnd, 0x18aa, 0);
       (void)EndDialog(hwnd, id == 1 ? 1 : 0);
-      if ((drd8(0x0791) & 8) != 0) (void)CALL_ORIG(31, 0x61b0, FAR_CDECL, 0);
+      if ((drd8(0x0791) & 8) != 0) CALL(next_tutorial_step);
       ret = 1;
     } else if (id == 0x816 || id == 0x41b) {
       zip_rename(hwnd, id);
@@ -1406,7 +1406,7 @@ uint16_t MERGEFLEETSDLG(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t l
       uint16_t selected = (drd16(0x27f2) == 2 || rd16(FP_SEG(fleet), FP_OFF(fleet)) == drd16(0x4b8c)) ? 1 : 0;
       (void)SendMessage(GetDlgItem(hwnd, 0x51), 0x0406, selected, (uint32_t)(int32_t)(int16_t)i);
     }
-    if ((drd8(0x0791) & 8) != 0) (void)CALL_ORIG(31, 0x61b0, FAR_CDECL, 0);
+    if ((drd8(0x0791) & 8) != 0) CALL(next_tutorial_step);
     ret = 1;
   } else if (msg == 0x0111) { /* WM_COMMAND */
     if (wParam == 1 || wParam == 2) {
@@ -1414,7 +1414,7 @@ uint16_t MERGEFLEETSDLG(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t l
         if (SendMessage(GetDlgItem(hwnd, 0x51), 0x0408, i, 0) == 0) dwr16((uint16_t)(drd16(0x53a0) + 2 * i), 0xffff);
       }
       bool done = false;
-      if (wParam == 1 && (drd8(0x0791) & 8) != 0 && (uint16_t)CALL_ORIG(31, 0xab72, FAR_CDECL, 0) == 0) done = true;
+      if (wParam == 1 && (drd8(0x0791) & 8) != 0 && CALL16(tutorial_allows_merge) == 0) done = true;
       if (!done) {
         CALL(window_place, hwnd, 0x18b6, 0);
         (void)EndDialog(hwnd, wParam == 1 ? 1 : 0);

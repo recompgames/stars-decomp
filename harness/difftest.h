@@ -74,6 +74,8 @@ DtResult difftest_fuzz_run(uint16_t seg, uint16_t off, int conv, int nargs, unsi
 /* Recording variants used by the macros: print failures to stderr, add to the
  * summary, return the status. */
 DtStatus difftest_diff(uint16_t seg, uint16_t off, int conv, const uint16_t *args, int nargs);
+/* The same for a REGISTER or NEAR_REGISTER function that starts from the registers in. */
+DtStatus difftest_diff_regs(uint16_t seg, uint16_t off, int conv, const Regs16 *in);
 DtStatus difftest_fuzz(uint16_t seg, uint16_t off, int conv, int nargs, unsigned iterations,
                        uint32_t seed);
 
@@ -92,6 +94,7 @@ int difftest_recorded_status(uint16_t seg, uint16_t off);
 /* Coverage of the ORIGINAL function so far, in percent (-1 when unknown). */
 double difftest_coverage(uint16_t seg, uint16_t off);
 
+/* For REGISTER and NEAR_REGISTER functions the words are the input registers AX, BX, CX, DX, SI, DI. */
 #define DIFF(seg, off, conv, ...)                                           \
   ({                                                                        \
     const uint16_t dt_a_[] = {0, __VA_ARGS__};                              \

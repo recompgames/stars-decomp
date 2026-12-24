@@ -925,7 +925,7 @@ void ai5_turn(uint16_t turn_arg)
           QUEUE_CHANGED = 1;
           if (g_current_turn < 5) break;
           const uint32_t pop = PL(planet)->surface_cargo[3];
-          const int16_t rate = (int16_t)CALL_ORIG(28, 0x41d4, FAR_CDECL, 1, g_current_player);
+          const int16_t rate = CALLS(race_growth_rate, g_current_player);
           const uint32_t product = (uint32_t)(int32_t)rate * pop;
           if (!((int32_t)product <= 0x8fc || (int16_t)RATING_GAIN <= 0x23 || (int16_t)PLAYER_LEVEL <= 0)) {
             STAT_7A = (uint16_t)(STAT_7A + 1);

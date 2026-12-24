@@ -1,6 +1,6 @@
-/* Stand-ins for the C runtime functions of segment 34 (not decompiled, and the x87 stack cannot
- * cross CALL_ORIG). Each game segment that calls one of them includes this header, so
- * the stand-in is written once. They move into a src/seg34.c when segment 34 is decompiled.
+/* The math functions of the C runtime library (segment 34) as C on Fp80 values: the x87 stack cannot cross
+ * CALL_ORIG, so each game segment that calls one of them includes this header. The entries of segment 34 itself
+ * (src/seg34.c, crt_CIsqrt and so on) run the same C, and their DIFF compares it with the original.
  *
  * crt_sqrt_34_0d68 replaces the segment 34 CRT sqrt, 34:0x0D68 (mov dx,0x1AAE; jmp 34:0x1C34):
  * the operand is ST(0) and the result replaces it. Callers: 27 call sites in segments 5, 7, 8, 9,

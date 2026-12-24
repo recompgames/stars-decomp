@@ -280,11 +280,11 @@ static inline int16_t planet_habitability(uint16_t off, uint16_t seg, uint16_t p
 }
 /* 9:0x48cc: the population (dword) the planet supports for the player. */
 /* 25:0x185e / 25:0x2ed6: draw the picture and the details of a ship design into the rectangle at the near pointer. */
-static inline void draw_design_picture(uint16_t hwnd, uint16_t hdc, uint16_t rect) { (void)CALL_ORIG(25, 0x185e, FAR_CDECL, 4, hwnd, hdc, rect, 0xffff); }
-static inline void draw_design_details(uint16_t hwnd, uint16_t hdc, uint16_t rect) { (void)CALL_ORIG(25, 0x2ed6, FAR_CDECL, 4, hwnd, hdc, 0xffff, rect); }
+static inline void draw_design_picture(uint16_t hwnd, uint16_t hdc, uint16_t rect) { CALL(draw_design_layout, hwnd, hdc, rect, 0xffff); }
+static inline void draw_design_details(uint16_t hwnd, uint16_t hdc, uint16_t rect) { CALL(draw_design_numbers, hwnd, hdc, 0xffff, rect); }
 /* 25:0x450c: prepares the design panel for the record DS:0x53e6. 31:0x61b0: refreshes the main window. */
-static inline void prepare_design_panel(void) { (void)CALL_ORIG(25, 0x450c, FAR_CDECL, 0); }
-static inline void refresh_main_window(void) { (void)CALL_ORIG(31, 0x61b0, FAR_CDECL, 0); }
+static inline void prepare_design_panel(void) { CALL(place_design_slots); }
+static inline void refresh_main_window(void) { CALL(next_tutorial_step); }
 
 /* The functions of this segment and of segment 27 that mirror a frame, reached through rt_call_far. */
 enum {
@@ -355,7 +355,7 @@ uint32_t POPUPWNDPROC(uint16_t hwnd, uint16_t msg, uint16_t wparam, uint32_t lpa
       INFO_WORD(INFO_KIND) = 0;
       ReleaseCapture();
       if ((g_ui_flags_b_maybe & UI_FLAG_POPUP_REFRESH) != 0) {
-        g_frame_flags_b_maybe = (uint8_t)(g_frame_flags_b_maybe | FRAME_FLAG_REPAINT);
+        g_tutorial_flags_high = (uint8_t)(g_tutorial_flags_high | FRAME_FLAG_REPAINT);
         refresh_main_window();
       }
     }

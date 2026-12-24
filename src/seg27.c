@@ -102,9 +102,9 @@ static inline uint32_t cs_dword(uint16_t off) {
 /* ---- the DGROUP data of the research and tech-browser screens ---------------------------------------
  * globals.h has no name for these words (they are g_DAT_...): the names below are provisional, the
  * evidence is the code of this segment. */
-#define g_research_percent_edit_maybe g_DAT_1110_0d0a    /* the research percent being edited: RESEARCHDLG loads it from the player's byte, research_dialog_click moves it by 1 or 10, OK stores it back */
+#define g_research_percent_edit_maybe g_research_percent_edited    /* the research percent being edited: RESEARCHDLG loads it from the player's byte, research_dialog_click moves it by 1 or 10, OK stores it back */
 #define g_research_info_top_maybe g_DAT_1110_0d10        /* y of the first "resources" line the panel draws (-1: not drawn); clicks and the cursor test the band below it */
-#define g_tech_panel_locked_maybe g_DAT_1110_0c7e        /* BROWSERWNDPROC hands the mouse to DefWindowProc while it is non-zero */
+#define g_tech_panel_locked_maybe g_designer_window        /* BROWSERWNDPROC hands the mouse to DefWindowProc while it is non-zero */
 #define g_research_radio_width_maybe g_DAT_1110_2660     /* the widest of the six field names + 0x40: the width of the radio buttons */
 #define g_research_label_width_maybe g_DAT_1110_2672     /* the widest of the six labels of strings 0x4c to 0x51, then + the width of string 0x37e + 0x30 */
 #define g_research_label_width_copy_maybe g_DAT_1110_53de /* the first value of g_research_label_width_maybe: the x offset of the second text column */
@@ -643,7 +643,7 @@ static void research_dialog_init(uint16_t hwnd)
   }
   const uint16_t budget_args[2] = {g_research_percent_edit_maybe, (uint16_t)((int16_t)g_research_percent_edit_maybe < 0 ? 0xffff : 0)};
   g_research_budget_maybe = rt_call_far((uint32_t)FN_research_budget_at_percent, FAR_CDECL, budget_args, 2);
-  if ((g_ui_flags_b_maybe & 8) != 0) (void)CALL_ORIG(31, 0x61b0, FAR_CDECL, 0);
+  if ((g_ui_flags_b_maybe & 8) != 0) CALL(next_tutorial_step);
 }
 
 /* RESEARCHDLG's WM_COMMAND (and, when the cursor is over nothing of interest, WM_SETCURSOR: the
@@ -678,14 +678,14 @@ static uint16_t research_dialog_command(uint16_t hwnd, uint16_t id, uint32_t lPa
       (void)CALL(log_order, LOG_RESEARCH, 2, (uint16_t)(rt_bp - 0xa));
       changed = 1;
       if ((g_ui_flags_b_maybe & 8) != 0 && g_current_player == 0) {
-        g_frame_flags_a_maybe |= 4;
-        (void)CALL_ORIG(31, 0x61b0, FAR_CDECL, 0);
+        g_tutorial_flags |= 4;
+        CALL(next_tutorial_step);
       }
     }
     CALL(window_place, hwnd, DS_RESEARCH_DLG_POS, 0);
     (void)EndDialog(hwnd, (int16_t)changed);
     g_research_percent_edit_maybe = 0xffff;
-    if ((g_ui_flags_b_maybe & 8) != 0) (void)CALL_ORIG(31, 0x61b0, FAR_CDECL, 0);
+    if ((g_ui_flags_b_maybe & 8) != 0) CALL(next_tutorial_step);
     return 1;
   }
   if (id == CMD_RESEARCH_HELP) {
@@ -1154,7 +1154,7 @@ static uint16_t browser_dialog_command(uint16_t hwnd, uint16_t id, uint16_t noti
   if (id == CMD_RESEARCH_CLOSE) {
     browser_forget_dialog(hwnd);
     (void)EndDialog(hwnd, 1);
-    if ((g_ui_flags_b_maybe & 8) != 0) (void)CALL_ORIG(31, 0x61b0, FAR_CDECL, 0);
+    if ((g_ui_flags_b_maybe & 8) != 0) CALL(next_tutorial_step);
     return 1;
   }
   if (id == CMD_BROWSER_KIND_COMBO) {
@@ -1350,7 +1350,7 @@ uint16_t BROWSERDLG(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lPara
         (void)SendMessage(combo, CB_ADDSTRING, 0, ds_far(text));
       }
       (void)SendMessage(combo, CB_SETCURSEL, 0, 0);
-      if ((g_ui_flags_b_maybe & 8) != 0) (void)CALL_ORIG(31, 0x61b0, FAR_CDECL, 0);
+      if ((g_ui_flags_b_maybe & 8) != 0) CALL(next_tutorial_step);
       result = 1;
       break;
     }
@@ -1395,7 +1395,7 @@ enum {
 #define g_pen_default_maybe g_pen_dark_red                      /* the pen selected back after a curve of the planetary chart */
 #define g_font_note_small_maybe g_font_arial_7pt                 /* note text under the stats, line height 14 or less */
 #define g_font_note_large_maybe g_font_arial_6pt                 /* ... and above 14 (DS:0x293a) */
-#define g_palette_bitmaps_maybe g_DAT_1110_2808                  /* DS:0x2808: the picture bitmaps of the items, a word per sheet */
+#define g_palette_bitmaps_maybe g_part_bitmaps                  /* DS:0x2808: the picture bitmaps of the items, a word per sheet */
 enum {
   DS_COST_COLORS = 0x0418, /* six COLORREF dwords: blue, green, yellow, white, red, black: the colours of the cost rows */
   DS_COST_LABELS = 0x0464  /* six near pointers to the cost labels: Ironium Boranium Germanium Colonists Fuel Resources */

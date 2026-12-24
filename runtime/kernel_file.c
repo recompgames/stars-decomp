@@ -181,7 +181,7 @@ static int dta_store(FARPTR d, const VfsSearch *s, const VfsEnt *e) {
 }
 
 static void dos_find(KDosRegs *r, int first) {
-  VfsSearch s;
+  VfsSearch s = {0}; /* the bytes of the pattern after its end go into the DTA too */
   VfsEnt e;
   FARPTR d = dta();
   int err;

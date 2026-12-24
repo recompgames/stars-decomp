@@ -2,7 +2,7 @@
  *
  * DECOMP(seg, 0xOFF, name, CONV) precedes each decompiled function in the src directory (C files).
  * It expands to nothing; tools/gen_registry.py reads it. seg is the NE segment
- * number (1-35). CONV is one of the DtConv names below.
+ * number (1-35). CONV is one of the DtConv names below: REGISTER functions return far, NEAR_REGISTER functions near.
  *
  * Frame mirroring: a decompiled function whose locals have their address taken
  * reproduces the original stack frame, so a pointer to a local handed to an API
@@ -26,7 +26,7 @@
 
 #include "runtime/mem.h"
 
-typedef enum DtConv { FAR_PASCAL, FAR_CDECL, NEAR_PASCAL, NEAR_CDECL, REGISTER } DtConv;
+typedef enum DtConv { FAR_PASCAL, FAR_CDECL, NEAR_PASCAL, NEAR_CDECL, REGISTER, NEAR_REGISTER } DtConv;
 
 #define DECOMP(seg, off, name, conv)
 
@@ -67,7 +67,7 @@ uint32_t rt_call_far(uint32_t fn, int conv, const uint16_t *args, int nargs);
  * when the point is set, and true when an error is thrown (34:0x0825) to it later; the function then goes on from
  * here, as in the original. Use it only as the condition of an if, because it holds a setjmp. A C local that
  * changes after it and is read after an error must be volatile. FRAME_LEAVE forgets the points of its frame. */
-#define CATCH_ERRORS(buffer) (CALL16(catch_errors, (buffer)) != 0 || setjmp(*rt_catch_point(buffer)) != 0)
+#define CATCH_ERRORS(buffer) (CALL16(crt_setjmp, (buffer)) != 0 || setjmp(*rt_catch_point(buffer)) != 0)
 jmp_buf *rt_catch_point(uint16_t buffer);
 /* Go back to the C function that set this catch point. Returns only when no C function did. */
 void rt_throw(uint16_t buffer);

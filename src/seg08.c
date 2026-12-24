@@ -313,7 +313,7 @@ void copy_game_file(uint16_t from, uint16_t to)
       FRAME_LEAVE();
       return;
     }
-    int32_t left = (int32_t)CALL(file_length, g_batch_file_handle_maybe);
+    int32_t left = (int32_t)CALL(crt_filelength, g_batch_file_handle_maybe);
     bool good = true;
     while (left > CHUNK && good) {
       CALL(read_file, ARG32(bp_far(BUFFER_AT)), CHUNK);
@@ -559,14 +559,6 @@ void draw_text_right(uint16_t dc, int16_t right, int16_t y, uint16_t text, uint1
   FRAME_LEAVE();
 }
 
-/* The start of the LOGFONT that CreateFontIndirect takes. */
-struct FontRequest {
-  int16_ua height, width, escapement, orientation, weight;
-  uint8_t styles[8];
-  uint8_t face[32];
-};
-_Static_assert(sizeof(struct FontRequest) == LOGFONT16_SIZE, "a LOGFONT");
-enum { DS_FACE_NAME = 0x6ea };
 static uint16_t at_least(int16_t amount, int16_t least) { return (uint16_t)(amount < least ? least : amount); }
 
 /* draw_text_diagonal: draw a text from the lower left to the upper right corner of a rectangle, in the largest font that fits.
@@ -1094,7 +1086,7 @@ uint16_t packed_code(uint16_t character)
   if (c >= 'Q' && c <= 'Z') return (uint16_t)((c - 'Q') << 4 | 12);
   if (c >= '0' && c <= '5') return (uint16_t)((c - '0' + 10) << 4 | 12);
   if (c >= '6' && c <= '9') return (uint16_t)((c - '6') << 4 | 13);
-  uint16_t sign = CALL16(find_character, DS_PACKED_SIGNS, c);
+  uint16_t sign = CALL16(crt_strchr, DS_PACKED_SIGNS, c);
   return sign != 0 ? (uint16_t)((sign - DS_PACKED_SIGNS + FIRST_SIGN) << 4 | CODE_SIGNS) : (uint16_t)(c << 4 | CODE_ANY);
 }
 
@@ -1692,7 +1684,7 @@ int32_t identify_computer(void)
     BP_LOCAL(uint8_t, PATTERN_AT) = (uint8_t)('A' + FIRST_DRIVE + drive);
     uint32_t label = NO_LABEL;
     uint16_t stamp = NO_STAMP;
-    if (GetDriveType((uint16_t)(FIRST_DRIVE + drive)) == FIXED_DISK && CALL16(find_first_file, bp_near(PATTERN_AT), VOLUME_LABEL, bp_near(FOUND_AT)) == 0) {
+    if (GetDriveType((uint16_t)(FIRST_DRIVE + drive)) == FIXED_DISK && CALL16(crt_dos_findfirst, bp_near(PATTERN_AT), VOLUME_LABEL, bp_near(FOUND_AT)) == 0) {
       const uint8_t *name = &BP_LOCAL(uint8_t, FOUND_NAME_AT);
       uint16_t time = BP_LOCAL(uint16_ua, FOUND_TIME_AT), date = BP_LOCAL(uint16_ua, FOUND_DATE_AT);
       label = 0;
@@ -1707,7 +1699,7 @@ int32_t identify_computer(void)
   uint8_t sizes = 0;
   for (int16_t drive = 0; drive < 2; drive++) {
     sizes <<= 4;
-    if (GetDriveType((uint16_t)(FIRST_DRIVE + drive)) != FIXED_DISK || CALL16(get_disk_free, FIRST_DRIVE + drive + 1, bp_near(SPACE_AT)) != 0) continue;
+    if (GetDriveType((uint16_t)(FIRST_DRIVE + drive)) != FIXED_DISK || CALL16(crt_dos_getdiskfree, FIRST_DRIVE + drive + 1, bp_near(SPACE_AT)) != 0) continue;
     const uint16_ua *space = &BP_LOCAL(uint16_ua, SPACE_AT); /* clusters, free clusters, sectors of a cluster, bytes of a sector */
     int32_t steps = idiv32(mul32((int32_t)((uint32_t)space[3] * space[0]) / SECTOR, space[2]), SECTORS_PER_STEP);
     sizes += (steps > MOST_STEPS ? MOST_STEPS : steps) & 15;
@@ -1719,7 +1711,7 @@ int32_t identify_computer(void)
 
 /* ---- the progress window of a turn generation ---- */
 
-enum { PROGRESS_DONE = 1000, PROGRESS_STEP = -927, PROGRESS_STEP_4 = -926, UI_SHOW_NUMBERS = 4 };
+enum { PROGRESS_DONE = 1000, UI_SHOW_NUMBERS = 4 };
 
 /* draw_progress: draw the bar of the progress window.
  * Tag: 8:0xba82 FUN_1038_ba82, FAR CDECL (dc or 0 for one of its own, edge: draw it too, number: shown instead of the progress, without the bar, when

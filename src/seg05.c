@@ -1486,7 +1486,7 @@ static void panel_object(uint16_t hdc, uint16_t rect)
   uint16_t pl = U16((rd8(mseg, U16(mo + 1)) & 0x1e) >> 1);
   uint16_t ret28 = CALL16(race_attribute, U16(pl * 0xc0 + 0x5a64), 0xe);
   uint16_t f = (ret28 == 5) ? 1 : 4;
-  uint16_t cnt = CALL16(fn_33_01a0, rd16(mseg, U16(mo + 2)), rd16(mseg, U16(mo + 4)), rd16(mseg, U16(mo + 6)),
+  uint16_t cnt = CALL16(count_planets_within, rd16(mseg, U16(mo + 2)), rd16(mseg, U16(mo + 4)), rd16(mseg, U16(mo + 6)),
                                                           rd16(mseg, U16(mo + 8)));
   int32_t v = (int32_t)(int16_t)U16((uint16_t)((int32_t)(int16_t)cnt * (int32_t)f) + 2);          /* [BP-0xC] */
   if (v > 0x32) v = 0x32;

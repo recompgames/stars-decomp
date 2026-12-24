@@ -150,7 +150,7 @@ static void test_dirs(void) {
   CHECK(strcmp(o, "C:\\STARS\\GAMES") == 0);
   CHECK_EQ(vfs_open("a.m1", VFS_READ, 0, &h), 0); /* relative to the new directory */
   vfs_close(h);
-  CHECK_EQ(vfs_rmdir("."), 5);               /* current directory */
+  CHECK_EQ(vfs_rmdir("."), 16);              /* current directory */
   CHECK_EQ(vfs_chdir("A.M1"), 3);            /* a file is not a directory */
   CHECK_EQ(vfs_chdir("..\\NOPE"), 3);
   CHECK_EQ(vfs_chdir("\\STARS"), 0);

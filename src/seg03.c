@@ -208,7 +208,7 @@ int16_t read_batch_file_name(void)
     CALL(open_file_to_read, 0x5764, 0x0020);
     uint16_t sp0 = rt_sp;
     rt_sp = (uint16_t)(sp0 - 2);                         /* PUSH 9: its slot is written by rt_call_far below ({size, 9}) */
-    uint16_t size = (uint16_t)CALL_ORIG(34, 0x03b6, FAR_CDECL, 1, drd16(0x09e2));   /* [bp-2] */
+    uint16_t size = CALL16(crt_filelength, drd16(0x09e2));   /* [bp-2] */
     rt_sp = sp0;
     const uint16_t a[2] = {size, 9};
     uint32_t p = rt_call_far((uint32_t)FN_heap_alloc, FAR_CDECL, a, 2);

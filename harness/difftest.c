@@ -1,5 +1,6 @@
 /* Differential-test driver. See harness/difftest.h. */
 #include "harness/difftest.h"
+#include "runtime/fp80.h"
 
 #include <capstone/capstone.h>
 #include <stdarg.h>
@@ -16,11 +17,13 @@
 
 static uint16_t seg_sel(uint16_t seg) { return seg < 0x100 ? (uint16_t)(seg << 3) : seg; }
 
-static bool conv_near(int conv) { return conv == NEAR_PASCAL || conv == NEAR_CDECL; }
+static bool conv_near(int conv) { return conv == NEAR_PASCAL || conv == NEAR_CDECL || conv == NEAR_REGISTER; }
+static bool conv_register(int conv) { return conv == REGISTER || conv == NEAR_REGISTER; }
 static int hconv(int conv) {
   switch (conv) {
     case FAR_CDECL: return HCONV_CDECL;
-    case NEAR_PASCAL: return HCONV_NEAR_PASCAL;
+    case NEAR_PASCAL:
+    case NEAR_REGISTER: return HCONV_NEAR_PASCAL;
     case NEAR_CDECL: return HCONV_NEAR_CDECL;
     default: return HCONV_PASCAL;
   }
@@ -33,6 +36,7 @@ static int hconv(int conv) {
 static DtEntry g_dyn[256];
 static unsigned g_n_dyn;
 static int g_mode;
+static int g_diverted; /* the functions that difftest_divert_decomp sent to C */
 
 void difftest_register(const DtEntry *e) {
   for (unsigned i = 0; i < g_n_dyn; i++) {
@@ -461,9 +465,11 @@ static DtResult run_once(const Snap *snap, uint16_t seg, uint16_t off, int conv,
   TraceCtx tc;
   Regs16 oreg, dreg;
   uint32_t oret, dret = 0;
+  Fp80 fpu_in[8], fpu_out[8], dreg_fpu[8];
+  unsigned fpu_n_in = fp80_stack_count, fpu_n_out = 0;
   uint16_t sel = seg_sel(seg), top = harness_stack_top();
   const DtEntry *e;
-  bool isreg = conv == REGISTER;
+  bool isreg = conv_register(conv);
   bool isnear = conv_near(conv);
   size_t ex_lo, ex_hi, tv_lo, tv_hi;
   char where[96];
@@ -512,7 +518,14 @@ static DtResult run_once(const Snap *snap, uint16_t seg, uint16_t off, int conv,
   g_mode = RT_MODE_ORIGINAL;
   rt_sp = 0;
   harness_set_call_sp(0);
+  /* x87 arguments (runtime/fp80.h): both runs start from the values the scenario put on fp80_stack. */
+  memcpy(fpu_in, fp80_stack, sizeof fpu_in);
+  if (fpu_n_in) harness_fpu_load(fpu_in, fpu_n_in);
   oret = harness_call(sel, off, hconv(conv), args, nargs, isreg ? &oreg : NULL);
+  if (fpu_n_in) {
+    fpu_n_out = harness_fpu_save(fpu_out);
+    harness_fpu_load(NULL, 0);
+  }
   g_mode = sv_mode;
   rt_sp = sv_rt_sp;
   harness_set_call_sp(sv_call_sp);
@@ -596,6 +609,33 @@ static DtResult run_once(const Snap *snap, uint16_t seg, uint16_t off, int conv,
   dl = log_copy();
   dirty_collect(snap, &dd);
   harness_log_clear();
+
+  /* 0. the x87 stack and control word, when the scenario gave x87 arguments */
+  if (fpu_n_in) {
+    unsigned n = fp80_stack_count;
+    fp80_stack_count = fpu_n_in;
+    memcpy(dreg_fpu, fp80_stack, sizeof dreg_fpu);
+    memcpy(fp80_stack, fpu_in, sizeof fpu_in);
+    if (n != fpu_n_out) {
+      r.status = DT_FAIL;
+      snprintf(r.msg, sizeof r.msg, "x87 stack depth differs: expected %u, actual %u", fpu_n_out, n);
+      goto cmp_done;
+    }
+    for (unsigned i = 0; i < n; i++) {
+      if (memcmp(&fpu_out[i], &dreg_fpu[i], 10) == 0) continue;
+      char eb[40], ab[40];
+      fmt_bytes(eb, sizeof eb, (const uint8_t *)&fpu_out[i], 10);
+      fmt_bytes(ab, sizeof ab, (const uint8_t *)&dreg_fpu[i], 10);
+      r.status = DT_FAIL;
+      snprintf(r.msg, sizeof r.msg, "ST(%u) differs: expected [%s] actual [%s]", i, eb, ab);
+      goto cmp_done;
+    }
+    if (harness_fpcw() != fp80_get_cw()) {
+      r.status = DT_FAIL;
+      snprintf(r.msg, sizeof r.msg, "x87 control word differs: expected 0x%04x, actual 0x%04x", harness_fpcw(), fp80_get_cw());
+      goto cmp_done;
+    }
+  }
 
   /* 1. return values */
   if (isreg) {
@@ -744,7 +784,7 @@ DtResult difftest_fuzz_run(uint16_t seg, uint16_t off, int conv, int nargs, unsi
     fprintf(stderr, "difftest: fuzz nargs %d is out of range (0..%d)\n", nargs, FUZZ_MAX_ARGS);
     abort();
   }
-  if (conv == REGISTER) {
+  if (conv_register(conv)) {
     r.status = DT_FAIL;
     snprintf(r.msg, sizeof r.msg,
              "cannot fuzz a REGISTER function: its inputs are registers, which the fuzzer does not generate "
@@ -798,7 +838,20 @@ static void record(uint16_t seg, uint16_t off, const DtResult *r) {
 }
 
 DtStatus difftest_diff(uint16_t seg, uint16_t off, int conv, const uint16_t *args, int nargs) {
-  DtResult r = difftest_run(seg, off, conv, args, nargs, NULL);
+  Regs16 in;
+  bool registers = conv_register(conv) && nargs > 0;
+  if (registers) { /* the words are AX, BX, CX, DX, SI, DI; those not given are 0 */
+    uint16_t *const to[] = {&in.ax, &in.bx, &in.cx, &in.dx, &in.si, &in.di};
+    memset(&in, 0, sizeof in);
+    for (int i = 0; i < nargs && i < (int)(sizeof to / sizeof to[0]); i++) *to[i] = args[i];
+  }
+  DtResult r = difftest_run(seg, off, conv, args, nargs, registers ? &in : NULL);
+  record(seg, off, &r);
+  return r.status;
+}
+
+DtStatus difftest_diff_regs(uint16_t seg, uint16_t off, int conv, const Regs16 *in) {
+  DtResult r = difftest_run(seg, off, conv, NULL, 0, in);
   record(seg, off, &r);
   return r.status;
 }
@@ -874,6 +927,10 @@ static uint32_t call_emulated(uint16_t sel, uint16_t off, int conv, const uint16
   return ret;
 }
 
+/* A test double stands at the entry of the function: a jump to a thunk, or other code. Both runs of a DIFF then call the
+ * double, also when the function has a C version. (The jumps of difftest_divert_decomp lead to the C version itself.) */
+static bool has_double(uint16_t sel, uint16_t off) { return g_diverted == 0 && harness_code_changed(sel, off); }
+
 uint32_t rt_call_far(uint32_t fn, int conv, const uint16_t *args, int nargs) {
   uint16_t sel = FP_SEG(fn), off = FP_OFF(fn);
   const DtEntry *e;
@@ -887,6 +944,7 @@ uint32_t rt_call_far(uint32_t fn, int conv, const uint16_t *args, int nargs) {
             e->conv);
     abort();
   }
+  if (e && e->seg < 0x100 && has_double(MEM_SEL_SEG(e->seg), off)) e = NULL;
   if (e) {
     uint16_t sv_ss = rt_ss, sv_sp = rt_sp, sv_bp = rt_bp, sp;
     uint16_t sv_si = rt_entry_si, sv_di = rt_entry_di, new_bp = rt_bp, new_si = 0, new_di = 0;
@@ -988,6 +1046,12 @@ static void divert_handler(HCall *c) {
 
 unsigned difftest_divert_calls(void) { return g_divert_calls; }
 
+/* The C runtime's start and exit functions end the program, and _setjmp and longjmp work on the stack pointer of the
+ * emulator: inside a run they stay original code. */
+static bool keeps_original(uint16_t off) {
+  return off == 0x001a || off == 0x01a3 || off == 0x01b1 || off == 0x0800 || off == 0x0825;
+}
+
 int difftest_divert_decomp(void) {
   int n = 0;
   g_divert_calls = 0;
@@ -1000,6 +1064,7 @@ int difftest_divert_decomp(void) {
     uint8_t jmp[5];
     uint8_t *code;
     if (!e || e->conv != FAR_CDECL || e->seg >= 0x100) continue;
+    if (e->seg == 34 && keeps_original(e->off)) continue;
     f = fn_find(e->seg, e->off, false);
     if (!f || f->size < 5) continue;
     th = harness_add_import("DECOMP", (uint16_t)i, e->name, HK_PASCAL, 0,
@@ -1013,5 +1078,6 @@ int difftest_divert_decomp(void) {
     memcpy(code, jmp, sizeof jmp);
     n++;
   }
+  g_diverted = n;
   return n;
 }

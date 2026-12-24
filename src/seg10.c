@@ -982,7 +982,7 @@ static void type_cargo_amount(void) {
   uint32_t action = SendMessage(g_order_combos[CARGO_COMBO], CB_GETCURSEL, 0, 0);
   bool percent = action - ORDER_FILL_TO_PERCENT <= 1;
   GetWindowText(g_hwnd_text_control_a_maybe, bp_far(TYPED_AT), TYPED_SIZE);
-  int16_t typed = CALLS(parse_number, bp_near(TYPED_AT));
+  int16_t typed = CALLS(crt_atoi, bp_near(TYPED_AT));
   int16_t value = typed < 0 ? 0 : typed;
   int16_t most = percent ? MOST_PERCENT : MOST_AMOUNT;
   if (value > most) value = most;
@@ -2815,7 +2815,7 @@ static inline uint32_t waypoint_address(uint32_t list, int16_t n) {
 /* Move the waypoints behind number n one place down. */
 static void close_waypoint_gap(const struct Fleet *fleet, int16_t n) {
   uint32_t to = waypoint_address(fleet->waypoints, n), from = waypoint_address(fleet->waypoints, (int16_t)(n + 1));
-  CALL(far_memmove, ARG32(to), ARG32(from), (uint16_t)((fleet->waypoint_count - n - 1) * sizeof(struct Waypoint)));
+  CALL(crt_far_memmove, ARG32(to), ARG32(from), (uint16_t)((fleet->waypoint_count - n - 1) * sizeof(struct Waypoint)));
 }
 static void count_one_waypoint_less(struct Fleet *fleet) {
   fleet->waypoint_count--;
@@ -3458,14 +3458,6 @@ void retarget_waypoints(uint32_t gone_far)
 
 /* ---- What a part costs ---------------------------------------------------------------------------------------------------------------------------- */
 
-#pragma pack(push, 1)
-/* A part or hull, with its record in code segment 2. */
-struct PartRef {
-  uint16_t category;
-  uint8_t item, count;
-  uint32_t record; /* far pointer to a PartRecord */
-};
-#pragma pack(pop)
 enum { COSTS = 4 }; /* the three minerals and the resources */
 enum {
   PART_BEAM_WEAPON = 16, PART_TORPEDO = 32, PART_BOMB = 64, PART_ORBITAL = 512, PART_TERRAFORMING = 8192, PART_PLANETARY = 32768, LAST_STARGATE = 6,
@@ -3499,20 +3491,20 @@ static void cut_costs(uint16_ua *costs, uint16_t shift) {
 }
 
 /* What the traits of the race change: a quarter more or less for its special parts, half the price for cheap engines. */
-static void apply_race_prices(const struct PartRef *ref, uint16_t race, uint16_ua *costs) {
+static void apply_race_prices(const struct PartQuery *ref, uint16_t race, uint16_ua *costs) {
   enum { QUARTER = 2, HALF = 1, RESOURCES = 3 };
-  bool weapon = ref->category == PART_BEAM_WEAPON || ref->category == PART_TORPEDO || ref->category == PART_BOMB;
-  bool stargate = ref->category == PART_ORBITAL && ref->item <= LAST_STARGATE;
-  if (weapon || stargate || ref->category == PART_TERRAFORMING) {
+  bool weapon = ref->part.category == PART_BEAM_WEAPON || ref->part.category == PART_TORPEDO || ref->part.category == PART_BOMB;
+  bool stargate = ref->part.category == PART_ORBITAL && ref->part.item <= LAST_STARGATE;
+  if (weapon || stargate || ref->part.category == PART_TERRAFORMING) {
     uint16_t trait = CALL16(race_attribute, race, RACE_ATTR_PRIMARY_TRAIT);
     if ((stargate && trait == PRIMARY_TRAIT_INTERSTELLAR_TRAVELER) || (weapon && trait == PRIMARY_TRAIT_WAR_MONGER)) {
       cut_costs(costs, QUARTER);
     } else if (weapon && trait == PRIMARY_TRAIT_INNER_STRENGTH) {
       for (uint16_t n = 0; n < COSTS; n++) costs[n] = (uint16_t)(costs[n] + (costs[n] >> QUARTER));
-    } else if (ref->category == PART_TERRAFORMING && trait == PRIMARY_TRAIT_CLAIM_ADJUSTER) {
+    } else if (ref->part.category == PART_TERRAFORMING && trait == PRIMARY_TRAIT_CLAIM_ADJUSTER) {
       costs[RESOURCES] >>= HALF;
     }
-  } else if (ref->category == PART_ENGINE && CALL16(race_has_trait, race, RACE_TRAIT_CHEAP_ENGINES) != 0) {
+  } else if (ref->part.category == PART_ENGINE && CALL16(race_has_trait, race, RACE_TRAIT_CHEAP_ENGINES) != 0) {
     cut_costs(costs, HALF);
   }
 }
@@ -3525,7 +3517,7 @@ static bool needs_technology(const struct PartRecord *part) {
 
 /* part_cost: what a part or hull costs a player: the prices of its record, less for technology above what it needs and changed by the traits of the race.
  * With bleeding edge technology a part costs twice as much until the player is one level above it.
- * Tag: 10:0x7a92 FUN_1048_7a92, FAR CDECL (player: -1 = the prices of the record, part: near pointer to a PartRef, costs: near pointer to four words); no
+ * Tag: 10:0x7a92 FUN_1048_7a92, FAR CDECL (player: -1 = the prices of the record, part: near pointer to a PartQuery, costs: near pointer to four words); no
  * result. Bit 6 of g_ui_flags_d says that the price is doubled. For terraforming and most planetary parts, which never get cheaper, the game decides that from
  * a local it has not set. */
 DECOMP(10, 0x7a92, part_cost, FAR_CDECL)
@@ -3533,7 +3525,7 @@ void part_cost(int16_t player, uint16_t ref_at, uint16_t costs_at)
 {
   enum { FRAME = 16, CHEAPER_AT = -6, DOUBLED = 64, NO_DOUBLING = 8, HUNDRED = 100, NO_PLAYER_GIVEN = -1 };
   FRAME_ENTER_REGS(FRAME, 2);
-  const struct PartRef *ref = &NEAR_AT(struct PartRef, ref_at);
+  const struct PartQuery *ref = &NEAR_AT(struct PartQuery, ref_at);
   const struct PartRecord *part = LIN(ref->record);
   uint16_ua *costs = &NEAR_AT(uint16_ua, costs_at);
   for (uint16_t n = 0; n < MINERAL_COUNT; n++) costs[n] = part->minerals[n];
@@ -3545,7 +3537,7 @@ void part_cost(int16_t player, uint16_t ref_at, uint16_t costs_at)
 
   uint16_t race = (uint16_t)(DS_PLAYERS + player * (int16_t)sizeof(struct Player));
   int16_ua *cheaper = &BP_LOCAL(int16_ua, CHEAPER_AT);
-  bool fixed_price = (ref->category & PART_TERRAFORMING) != 0 || ((ref->category & PART_PLANETARY) != 0 && ref->item <= LAST_FIXED_PLANETARY);
+  bool fixed_price = (ref->part.category & PART_TERRAFORMING) != 0 || ((ref->part.category & PART_PLANETARY) != 0 && ref->part.item <= LAST_FIXED_PLANETARY);
   if (!fixed_price) {
     *cheaper = levels_above(part, &NEAR_AT(struct Player, race));
     if (*cheaper >= 1) {

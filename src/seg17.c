@@ -1762,7 +1762,7 @@ L0909:
   bx = L16(-0x26);
   es = L16(-0x24);
   t13 = rd32(es, (uint16_t)(bx + 0x28));
-  { uint32_t r_ = CALL_ORIG(28, 0x41d4, FAR_CDECL, 1, drd16(0x14c)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(race_growth_rate, drd16(0x14c)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   dx = ((int16_t)ax < 0) ? 0xffff : 0;
   SET32(ax, ax_h, (((uint32_t)(dx) << 16) | (uint16_t)(ax)));
   SET32(cx, cx_h, t13);
@@ -3102,7 +3102,7 @@ L28a5:
   { uint32_t r_ = CALL(queue_production, 0x1, 0x1, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   L16(-0xa) = (uint16_t)(0x1);
 L2902:
-  { uint32_t r_ = CALL_ORIG(28, 0x41d4, FAR_CDECL, 1, drd16(0x14c)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(race_growth_rate, drd16(0x14c)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   { uint32_t r_ = CALL(planet_resources_per_year, (uint16_t)(L32(-0x2c)), (uint16_t)((L32(-0x2c)) >> 16), drd16(0x14c)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   if ((uint8_t)((uint8_t)(drd8(0x4892)) & (uint8_t)(0x2)) != 0) goto L29dd;
   { uint32_t r_ = CALL(random_below, 0x3); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }

@@ -165,8 +165,8 @@ void production_close_queue(int16_t accepted)
   }
   g_production_list = 0;
   if ((g_ui_flags_b_maybe & 8) != 0 && g_current_player == 0) {
-    g_frame_flags_b_maybe = (uint8_t)(g_frame_flags_b_maybe | 4);
-    (void)CALL_ORIG(31, 0x61b0, FAR_CDECL, 0);
+    g_tutorial_flags_high = (uint8_t)(g_tutorial_flags_high | 4);
+    CALL(next_tutorial_step);
   }
   FRAME_LEAVE();
 }
@@ -332,7 +332,7 @@ void production_open_queue(uint16_t items)
       }
     }
   }
-  if ((g_ui_flags_b_maybe & 8) != 0 && g_current_player == 0) (void)CALL_ORIG(31, 0x61b0, FAR_CDECL, 0);
+  if ((g_ui_flags_b_maybe & 8) != 0 && g_current_player == 0) CALL(next_tutorial_step);
   FRAME_LEAVE();
 }
 
@@ -723,8 +723,7 @@ void production_simulate_queue(uint32_t planet, uint32_t queue, int16_t target, 
             goto next_entry;
           }
         }
-        L16(-2) = (uint16_t)CALL_ORIG(23, 0x0756, FAR_CDECL, 9, bpoff(-0x6c), rt_ss, eoff, L16(-0xe),
-                                      (index == -1) ? 0 : bpoff(-0x18), bpoff(-0x34), L16(-0xc), bpoff(-0x14), 0);
+        L16(-2) = CALL16(work_on_production_entry, bpoff(-0x6c), rt_ss, eoff, L16(-0xe), (index == -1) ? 0 : bpoff(-0x18), bpoff(-0x34), L16(-0xc), bpoff(-0x14), 0);
         if (target == index) {
           if ((int16_t)L16(-2) > 0 && drd16(first_turn) == 0) dwr16(first_turn, L16(-0xa));
           if (L16(-0x14) == 2) {
@@ -1514,7 +1513,7 @@ void production_dialog_command(uint16_t hdlg, uint16_t id, uint16_t ctl, uint16_
       }
       if ((int16_t)n != (int16_t)di) {
         uint16_t base = (uint16_t)(list_off() + (uint16_t)(di << 2));
-        (void)CALL(far_memmove, (uint16_t)(base + 8), list_seg(), (uint16_t)(base + 4), list_seg(),
+        (void)CALL(crt_far_memmove, (uint16_t)(base + 8), list_seg(), (uint16_t)(base + 4), list_seg(),
                         (uint16_t)((uint16_t)(n - di) << 2));
       }
       wr32(list_seg(), (uint16_t)(list_off() + (uint16_t)(di << 2) + 4), entry);
@@ -1571,7 +1570,7 @@ void production_dialog_command(uint16_t hdlg, uint16_t id, uint16_t ctl, uint16_
         sel--;
       } else {
         uint16_t base = (uint16_t)(slot + list_off());
-        (void)CALL(far_memmove, (uint16_t)(base + 4), list_seg(), (uint16_t)(base + 8), list_seg(),
+        (void)CALL(crt_far_memmove, (uint16_t)(base + 4), list_seg(), (uint16_t)(base + 8), list_seg(),
                         (uint16_t)((uint16_t)(cnt - (uint16_t)sel - 1) << 2));
       }
       wr8(list_seg(), (uint16_t)(list_off() + 3), (uint8_t)(list_count() - 1));
@@ -1846,7 +1845,7 @@ uint16_t ZIPPRODDLG(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lPara
       SetWindowText(GetDlgItem(hwnd, L16(-0x2c)), dsfp(NAME_BUF));
     }
     CALL(window_place, hwnd, 0x0d04, 1);
-    if ((drd8(0x0791) & 8) != 0) (void)CALL_ORIG(31, 0x61b0, FAR_CDECL, 0);
+    if ((drd8(0x0791) & 8) != 0) CALL(next_tutorial_step);
     ret = 1;
     break;
   }
@@ -1869,7 +1868,7 @@ uint16_t ZIPPRODDLG(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lPara
       CALL(window_place, hwnd, 0x0d04, 0);
       (void)EndDialog(hwnd, id == 1 ? 1 : 0);
       dwr16(0x0d08, 0xffff);
-      if ((drd8(0x0791) & 8) != 0) (void)CALL_ORIG(31, 0x61b0, FAR_CDECL, 0);
+      if ((drd8(0x0791) & 8) != 0) CALL(next_tutorial_step);
       ret = 1;
       break;
     }

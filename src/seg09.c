@@ -941,7 +941,7 @@ static bool planet_pane_command(uint16_t control, uint16_t what)
     if (control == g_production_list_box && what == SELECTION_CHANGED) {
       CALL(draw_pane, 0, PART_PRODUCTION);
       if ((g_ui_flags_b_maybe & TUTORIAL) != 0) {
-        g_frame_flags_b_maybe |= TUTORIAL_PRODUCTION;
+        g_tutorial_flags_high |= TUTORIAL_PRODUCTION;
         CALL(next_tutorial_step);
       }
     }
@@ -2298,7 +2298,7 @@ void draw_list_item(uint32_t item_at, int16_t inset)
 enum {
   MAKING_TURNS = 2,             /* g_ui_flags_a_maybe: the host works out the next turn */
   TUTORIAL_RUNS = 8,            /* g_ui_flags_b_maybe */
-  TUTORIAL_SAW_ORDER = 4,       /* g_frame_flags_a_maybe */
+  TUTORIAL_SAW_ORDER = 4,       /* g_tutorial_flags */
   ORDERS_SAVED = 1,             /* g_command_line_flags_maybe */
   FLEET_REGROUPED = 1 << 21,    /* Fleet.state_flags: a split or a merge made this fleet what it is */
   DS_BLOCK_DATA = 0x4db2,       /* g_block_data */
@@ -2322,19 +2322,16 @@ struct NameOrder { uint16_t id, kind; uint8_t packed_length, text[33]; };
 struct OrdersInfo { uint16_t log_length; uint32_t key; uint8_t computer[11]; };
 /* A message the player wrote to others (g_own_comment_list). A length below 0 is that of a packed text. */
 struct Comment { uint32_t next; uint16_t from, to, about; int16_t length; };
-/* Colonists that a fleet dropped on a planet of somebody else (g_landings), and cargo given to a thing of another player (g_foreign_transfers). */
-struct Landing { uint16_t fleet, owner, planet, planet_is_owned; int32_t colonists; };
-struct ForeignTransfer { uint16_t from, to; uint8_t kinds; int32_t amount[CARGO_KINDS]; };
 #pragma pack(pop)
 _Static_assert(sizeof(struct CargoChange) == 24 && sizeof(struct ShipsChange) == 36 && sizeof(struct WaypointOrder) == 22, "9:0x59d2");
-_Static_assert(sizeof(struct OrdersInfo) == 17 && sizeof(struct Landing) == 12 && sizeof(struct ForeignTransfer) == 25, "9:0x78a0, 9:0x651e");
+_Static_assert(sizeof(struct OrdersInfo) == 17, "9:0x78a0, 9:0x651e");
 
 static bool making_turns(void) { return (g_ui_flags_a_maybe & MAKING_TURNS) != 0; }
 
 static void tutorial_saw_order(void)
 {
   if ((g_ui_flags_b_maybe & TUTORIAL_RUNS) == 0 || g_current_player != 0) return;
-  g_frame_flags_a_maybe |= TUTORIAL_SAW_ORDER;
+  g_tutorial_flags |= TUTORIAL_SAW_ORDER;
   CALL(next_tutorial_step);
 }
 
@@ -2577,7 +2574,7 @@ static void log_production(const struct Planet *before, const struct Planet *aft
       memcmp(LIN(before->queue + sizeof(struct ProdQueueHdr)), LIN(after->queue + sizeof(struct ProdQueueHdr)), length) == 0) return;
   if (last_order_is(LOG_PRODUCTION, PLANET_HEADER_AT) && NEAR_AT(uint16_t, DS_BLOCK_DATA) == before->id) replace_last_order();
   NEAR_AT(uint16_t, DS_BLOCK_DATA) = before->id;
-  CALL(far_memmove, ARG32(ds_far(DS_BLOCK_DATA + sizeof before->id)), ARG32(after->queue + sizeof(struct ProdQueueHdr)), length);
+  CALL(crt_far_memmove, ARG32(ds_far(DS_BLOCK_DATA + sizeof before->id)), ARG32(after->queue + sizeof(struct ProdQueueHdr)), length);
   CALL(log_order, LOG_PRODUCTION, length + sizeof before->id, DS_BLOCK_DATA);
 }
 
@@ -2821,7 +2818,7 @@ static void change_landing(int32_t back_on_board)
     landings[n].owner = fleet->owner;
     landings[n].planet = planet->id;
     landings[n].colonists = 0;
-    landings[n].planet_is_owned = (uint16_t)((landings[n].planet_is_owned & ~1) | (planet->owner != OWNER_NONE));
+    landings[n].flags = (uint16_t)((landings[n].flags & ~LANDING_MAY_SETTLE) | (planet->owner != OWNER_NONE));
     g_landing_count++;
   }
   landings[n].colonists = sub32(landings[n].colonists, back_on_board);
@@ -2927,7 +2924,7 @@ static bool delete_waypoint(const struct ValueOrder *order)
   struct Fleet *fleet = FAR_AT(struct Fleet, fleet_at);
   int16_t count = (int16_t)fleet->waypoint_count, number = (int16_t)(order->value & NUMBER_MASK), more = (order->value & TWO_WAYPOINTS) != 0;
   if (count <= 0 || number >= count || (more != 0 && count <= number + 1)) return false;
-  CALL(far_memmove, ARG32(waypoint_far(fleet, number)), ARG32(waypoint_far(fleet, (int16_t)(number + more + 1))),
+  CALL(crt_far_memmove, ARG32(waypoint_far(fleet, number)), ARG32(waypoint_far(fleet, (int16_t)(number + more + 1))),
        (count - more - number - 1) * sizeof(struct Waypoint));
   fleet->waypoint_count = (uint16_t)(fleet->waypoint_count - (more + 1));
   waypoint_list(fleet)->count = (uint8_t)(waypoint_list(fleet)->count - (more + 1));
@@ -2939,7 +2936,7 @@ static void set_waypoint(const struct Fleet *fleet, int16_t number, uint32_t ord
 {
   uint32_t waypoint = waypoint_far(fleet, number);
   if (length < FULL_WAYPOINT_ORDER) memset(LIN(waypoint), 0, sizeof(struct Waypoint));
-  CALL(far_memmove, ARG32(waypoint), ARG32(order_at + WAYPOINT_ORDER_HEAD), length - WAYPOINT_ORDER_HEAD);
+  CALL(crt_far_memmove, ARG32(waypoint), ARG32(order_at + WAYPOINT_ORDER_HEAD), length - WAYPOINT_ORDER_HEAD);
   FAR_AT(struct Waypoint, waypoint)->flags &= (uint16_t)~WAYPOINT_FLAG_2000;
 }
 
@@ -2954,7 +2951,7 @@ static bool add_waypoint(uint32_t order_at, uint16_t length)
   if (number < 0 || (int16_t)fleet->waypoint_count < number) return false;
   uint16_t capacity = waypoint_list(fleet)->capacity;
   if (capacity == fleet->waypoint_count) fleet->waypoints = CALL(typed_array_resize, ARG32(fleet->waypoints), capacity + ROOM_FOR_MORE);
-  CALL(far_memmove, ARG32(waypoint_far(fleet, (int16_t)(number + 1))), ARG32(waypoint_far(fleet, number)),
+  CALL(crt_far_memmove, ARG32(waypoint_far(fleet, (int16_t)(number + 1))), ARG32(waypoint_far(fleet, number)),
        (fleet->waypoint_count - number) * sizeof(struct Waypoint));
   set_waypoint(fleet, number, order_at, length);
   fleet->waypoint_count++;
@@ -3136,7 +3133,7 @@ static bool change_production(uint32_t order_at, uint16_t length)
   else if (FAR_AT(struct ProdQueueHdr, planet->queue)->capacity < count)
     planet->queue = CALL(typed_array_resize, ARG32(planet->queue), count + ROOM_FOR_MORE);
   keep_progress(planet->queue, FAR_AT(uint32_ua, order_at + sizeof id), (uint16_t)count);
-  CALL(far_memmove, ARG32(planet->queue + sizeof(struct ProdQueueHdr)), ARG32(order_at + sizeof id), count * sizeof(struct ProdItem));
+  CALL(crt_far_memmove, ARG32(planet->queue + sizeof(struct ProdQueueHdr)), ARG32(order_at + sizeof id), count * sizeof(struct ProdItem));
   FAR_AT(struct ProdQueueHdr, planet->queue)->count = (uint8_t)count;
   return true;
 }
@@ -3147,7 +3144,7 @@ static bool change_battle_plan(uint32_t order_at)
   enum { NUMBER_SHIFT = 4, LAST_TACTIC = 6, LAST_TARGET = 8 };
   const struct BattlePlan *order = FAR_AT(struct BattlePlan, order_at);
   uint16_t number = order->owner_and_number >> NUMBER_SHIFT;
-  bool deleted = (order->flags & BATTLE_PLAN_FLAG_DEFAULT_NAME) != 0;
+  bool deleted = (order->flags & BATTLE_PLAN_FLAG_DELETED) != 0;
   if ((order->owner_and_number & 15) != g_current_player || g_battle_plan_counts[g_current_player] < number) return deleted;
   if (deleted) {
     CALL(delete_battle_plan, number, 0);
@@ -3343,8 +3340,8 @@ static void read_log(int16_t length)
 {
   for (int16_t at = 0; at < length; at = (int16_t)(at + BLOCK_SIZE(g_block_header_word) + HEADER_SIZE)) {
     CALL(read_block);
-    CALL(far_memmove, ARG32(g_order_log + (uint16_t)at), ARG32(ds_far(DS_BLOCK_HEADER)), HEADER_SIZE);
-    CALL(far_memmove, ARG32(g_order_log + (uint16_t)at + HEADER_SIZE), ARG32(ds_far(DS_BLOCK_DATA)), BLOCK_SIZE(g_block_header_word));
+    CALL(crt_far_memmove, ARG32(g_order_log + (uint16_t)at), ARG32(ds_far(DS_BLOCK_HEADER)), HEADER_SIZE);
+    CALL(crt_far_memmove, ARG32(g_order_log + (uint16_t)at + HEADER_SIZE), ARG32(ds_far(DS_BLOCK_DATA)), BLOCK_SIZE(g_block_header_word));
   }
 }
 

@@ -2854,7 +2854,7 @@ L0c20:
   L16(-0x2a) = dx;
   (void)CALL(select_object, 1, cx);
   (void)CALL(production_open_queue, param_1);
-  ax = (uint16_t)CALL_ORIG(28, 0x41d4, FAR_CDECL, 1, drd16(0x014c));
+  ax = CALL16(race_growth_rate, drd16(0x014c));
   dx = (uint16_t)((int16_t)ax < 0 ? 0xffff : 0);
   es = L16(-0x14);
   /* the low 32 bits of the signed product: the same as the unsigned one, the sign extension of AX is a uint32_t */

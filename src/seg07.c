@@ -94,7 +94,7 @@ enum {
   STAR_SEED_HIGH = 0x000b,
   HULL_WEIGHTED_DOWN_1 = 0x19,        /* hull words that count one ship less in 7:0x27e4 */
   HULL_WEIGHTED_DOWN_2 = 0x1a,
-  DESIGN_COST_WORDS_AT = 0x2c,        /* ShipDesign bytes copied by 7:0x3b60 (inside unknown_2A) */
+  DESIGN_COST_WORDS_AT = 0x2c,        /* ShipDesign bytes copied by 7:0x3b60 (ShipDesign.minerals) */
   DESIGN_COST_EXTRA_AT = 0x2a,
   CHAR_BIAS_OTHER = 0x16,             /* 7:0x3ec2 */
   CHAR_SMALL_LIMIT = 0x20,
@@ -563,7 +563,7 @@ uint32_t ship_design_rating_maybe(uint32_t design)
     if (factor > RATING_FACTOR_MAX) factor = RATING_FACTOR_MAX;
     sum_a = (uint32_t)((int32_t)((uint32_t)factor * sum_a) / 100);
   }
-  uint16_t level = (uint16_t)CALL_ORIG(30, 0x216e, FAR_CDECL, 8, 0, 0, 0, 0, 0, 0, off, seg);
+  uint16_t level = CALL16(battle_speed, 0, 0, 0, 0, 0, 0, off, seg);
   int32_t adjust = (int32_t)(uint32_t)((uint32_t)(int32_t)(int16_t)(uint16_t)(level - 4) * sum_a) / 10;
   sum_a += (uint32_t)adjust;
   FRAME_LEAVE();
@@ -1162,8 +1162,7 @@ void link_fleets_at_same_place(void)
         if (slot != -1) {
           *(uint32_ua *)((uint8_t *)FAR_REC(struct Fleet, seg, off) + FLEET_NEXT_AT_PLACE_OFFSET) = fleet;
           if (places > slot) {
-            (void)CALL_ORIG(34, 0x05be, FAR_CDECL, 3, (uint16_t)(rt_bp + FLEET_PLACE_ARRAY_BP + 4 * (slot + 1)),
-                            (uint16_t)(rt_bp + FLEET_PLACE_ARRAY_BP + 4 * slot), (uint16_t)((uint16_t)(places - slot) << 2));
+            CALL(crt_memmove, (uint16_t)(rt_bp + FLEET_PLACE_ARRAY_BP + 4 * (slot + 1)), (uint16_t)(rt_bp + FLEET_PLACE_ARRAY_BP + 4 * slot), (uint16_t)((uint16_t)(places - slot) << 2));
           }
           FLEET_PLACE(slot) = fleet;
           places++;
@@ -1176,8 +1175,7 @@ void link_fleets_at_same_place(void)
                 const struct Fleet *cand = FAR_REC(struct Fleet, FP_SEG(candidate), FP_OFF(candidate));
                 if ((cand->flags & FLEET_FLAG_EMPTY) == 0 && *(uint32_ua *)((const uint8_t *)cand + FLEET_NEXT_AT_PLACE_OFFSET) == 0) {
                   BP_LOCAL(uint32_ua, FLEET_PLACE_KEY_BP) = cand->xy;
-                  uint16_t found = (uint16_t)CALL_ORIG(34, 0x0606, FAR_CDECL, 6, (uint16_t)(rt_bp + FLEET_PLACE_KEY_BP),
-                                                       (uint16_t)(rt_bp + FLEET_PLACE_ARRAY_BP), (uint16_t)places, 4, 0x1438, SEG_SEL(7));
+                  uint16_t found = CALL16(crt_bsearch, (uint16_t)(rt_bp + FLEET_PLACE_KEY_BP), (uint16_t)(rt_bp + FLEET_PLACE_ARRAY_BP), (uint16_t)places, 4, 0x1438, SEG_SEL(7));
                   if (found != 0) {
                     uint32_t match = *(uint32_ua *)LIN(MK_FP(rt_ss, found));
                     uint32_t following = *(uint32_ua *)((uint8_t *)FAR_REC(struct Fleet, FP_SEG(match), FP_OFF(match)) + FLEET_NEXT_AT_PLACE_OFFSET);
@@ -1608,7 +1606,7 @@ uint16_t delete_fleet(uint16_t id, uint16_t reselect_kind, uint16_t reselect_id)
   if ((int16_t)g_fleet_count != index) {
     uint16_t entry = (uint16_t)((uint16_t)(index << 2) + fleet_table_off());
     uint16_t table_seg = fleet_table_seg();
-    (void)CALL(far_memmove, entry, table_seg, (uint16_t)(entry + 4), table_seg,
+    (void)CALL(crt_far_memmove, entry, table_seg, (uint16_t)(entry + 4), table_seg,
                     (uint16_t)((uint16_t)(g_fleet_count - index) << 2));
   }
   (void)CALL(heap_free, FP_OFF(fleet), FP_SEG(fleet), 5);
@@ -1676,7 +1674,7 @@ uint32_t create_fleet(uint16_t owner, uint16_t planet_id)
   g_fleet_table = table;
   if ((int16_t)g_fleet_count != position) {
     uint16_t entry = (uint16_t)((uint16_t)(position << 2) + FP_OFF(table));
-    (void)CALL(far_memmove, (uint16_t)(entry + 4), FP_SEG(table), entry, FP_SEG(table),
+    (void)CALL(crt_far_memmove, (uint16_t)(entry + 4), FP_SEG(table), entry, FP_SEG(table),
                     (uint16_t)((uint16_t)(g_fleet_count - position) << 2));
   }
   uint32_t created = CALL(heap_alloc, sizeof(struct Fleet), 5);
@@ -2219,7 +2217,9 @@ void design_display_name(uint16_t player, uint16_t number, uint16_t out)
  * sparks of four kinds (a 3x3 square in the first colour with a plus sign in the second, painted as
  * SetBkColor + ExtTextOut(ETO_OPAQUE) and InflateRect(-1, 0) / (1, -1)), each at 8:0x8730(width) +
  * left, 8:0x8730(height) + top; 8:0x8654 ends the sequence. The star rectangle is the frame slot
- * BP-0x1A. */
+ * BP-0x1A.
+ * It gives use_random_seeds only the first seed: the second is what lies on the stack above it, the caller's SI and DI. So the
+ * places of the stars depend on what those registers held, which C cannot know when a message loop calls the window procedure. */
 DECOMP(7, 0x3cd4, paint_star_field, FAR_CDECL)
 void paint_star_field(uint16_t hdc, uint16_t rect)
 {
@@ -3560,7 +3560,7 @@ int32_t planet_population_change(uint32_t planet, uint16_t apply)
     change = (int32_t)(0 - (uint32_t)change);
   } else {
     int32_t capacity = (int32_t)CALL(planet_capacity, record->id, owner);
-    int16_t per_turn = (int16_t)CALL_ORIG(28, 0x41d4, FAR_CDECL, 1, owner);
+    int16_t per_turn = CALLS(race_growth_rate, owner);
     int32_t growth = (int32_t)(int16_t)(uint16_t)((int32_t)per_turn * (int32_t)rate);
     if ((g_ui_flags_a_maybe & UI_FLAG_HALVE_GROWTH_MAYBE) != 0 &&
         (NEAR_AT(uint8_t, (uint16_t)((uint16_t)(owner * sizeof(struct Player)) + DS_PLAYERS + 0x54)) & ROW_FLAG_HALVE_GROWTH_MAYBE) != 0)

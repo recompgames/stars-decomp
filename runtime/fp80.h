@@ -102,4 +102,10 @@ int32_t fp80_to_i32_ftol(Fp80 x);
 Fp80 fp80_fyl2x(Fp80 x, Fp80 y);
 Fp80 fp80_f2xm1(Fp80 x);
 
+/* The x87 register stack as a decompiled function sees it that takes or returns values there (the math functions of
+ * segment 34): fp80_stack[0] is ST(0). The caller sets the arguments and the count. A DIFF that starts with a count
+ * above 0 loads them into the emulated x87 for the original run, and compares the stacks at the end. */
+extern Fp80 fp80_stack[8];
+extern unsigned fp80_stack_count;
+
 #endif /* STARS_RUNTIME_FP80_H */

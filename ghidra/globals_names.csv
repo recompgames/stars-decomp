@@ -1,4 +1,6 @@
 offset,name,type,evidence
+0x000a,stack_lowest_allowed,,34:0x0eae refuses to move SP below it (the pStackTop word of the Win16 instance data)
+0x000c,stack_lowest_used,,34:0x0eae keeps the lowest SP it gave here (the pStackMin word of the instance data)
 0x0010,brush_btnface,,seg03.c 3:0x054c update_system_colors: first of the eight system-colour brush slots (COLOR_BTNFACE); seg13.c face brush
 0x0012,brush_btntext,,seg03.c 3:0x054c: colour 18 (COLOR_BTNTEXT) brush stored in DS:0x12
 0x0014,brush_btnhighlight,,seg13.c paint button: light bevel brush DS:0x14; seg03.c 3:0x054c
@@ -67,6 +69,7 @@ offset,name,type,evidence
 0x03e2,hwnd_title_child_c_maybe,,"seg04.c TITLEWNDPROC: EnableWindow(DS:0x3e2, 0)"
 0x0418,cargo_colors,,"colours of the names of the minerals, colonists and fuel; 9:0x0b9e draws the names of the minerals in them"
 0x0464,cargo_names,,"near pointers to Ironium, Boranium, Germanium, Colonists, Fuel, Resources; 9:0x0b9e"
+0x048e,environment_name_first,,"28:0x11a8 writes three of them (near pointers: Gravity, Temperature, Radiation) before the bars of the race wizard"
 0x0490,info_label_text,,seg05.c invalidate_info_areas/info_on_click: the text DS:[0x490] measured with GetTextExtent
 0x04c8,info_zoom_choice,,seg05.c info_on_click: zoom value chosen with the pop-up stored in DS:0x04C8; seg01.c ini key 0xa2
 0x055c,selection_paths_drawn,,"11:0x3b0c keeps the show argument of its last XOR drawing, so it is not drawn twice"
@@ -113,9 +116,10 @@ offset,name,type,evidence
 0x0972,last_order_at,,"9:0x6372, 9:0x643e: where the newest order of the log starts, 0xffff = none"
 0x0974,order_log_closed,,"9:0x649a sets it while the orders are carried out, 9:0x6372 then logs nothing"
 0x0980,player_key_table,,seg03.c 3:find_player_key_conflict: the table at the far pointer DS:0x980 has 16-byte entries
+0x0984,planet_scrap_resources,,"23:0x0000, 26: far pointer to a word per planet: resources recovered from ships scrapped there; they add to the resources of the year"
 0x0988,landings,,"9:0x651e: far pointer to 12-byte records of colonists dropped on planets of others (invasions), used by 23:0x1e82"
 0x098c,foreign_transfers,,"9:0x651e, 23:0x1c2c: far pointer to 25-byte records of cargo handed to things of other players"
-0x09aa,ini_value_b0_maybe,,seg01.c Misc ini key 0xb0 clamped to 1..999
+0x09aa,backup_count,,23:0x40f4 makes the folder backup or backup%d with turn % this; seg01.c Misc ini key 0xb0 clamped to 1..999
 0x09e2,batch_file_handle_maybe,,seg03.c read_batch_file_name: 34:0x03b6(DS:0x09e2) gives the size
 0x09ea,definition_rest_maybe,,"15:0x39d4: far pointer into the text of the definition file, behind the name of the game file, while the game is made; 0 = nothing left"
 0x0aac,message_buffer,,seg06.c file header: message buffer far block DS:0xaac/0xaae. Also covers the used offsets DS:0x0aae (no label of their own; pass 2 reaches them through this macro)
@@ -145,15 +149,32 @@ offset,name,type,evidence
 0x0bd0,info_descriptor_plus10,,"seg05.c info_on_click: descriptor DS:0x0BC0 field at +0x10. Game meaning unknown: info_on_click stores zone-dependent numbers here (a kind, ids, tech levels from the player row) and 24:0x091e is not decompiled yet"
 0x0bd2,info_descriptor_plus12,,"seg05.c info_on_click: descriptor DS:0x0BC0 field at +0x12. Game meaning unknown: info_on_click stores zone-dependent numbers here (a kind, ids, tech levels from the player row) and 24:0x091e is not decompiled yet"
 0x0c4a,rename_edit_reentry_guard,,seg16.c RENAMEDLG: DS:0xc4a guards the control against re-entry from its own SetWindowText
+0x0c4c,slot_categories,,25:0x460e: the category masks a slot of a hull can have; the index is the number of the picture for the empty slot
+0x0c76,design_slot_selected,,"seg25.c 25:0x39c0: the selected slot of the design, -1 = the part list, -2 = nothing"
 0x0c7c,res_handle_437,,seg01.c load_res(0x437); seg03.c 3:0x054c patches its colour at offset 0x40c to the button-face colour and release_all_resources frees it. Game meaning unknown: no other code in src/ reads the handle
+0x0c7e,designer_window,,"seg25.c SLOTDLG: the window of the ship designer, 0 when it is closed"
 0x0cd2,production_list,,seg19.c header comments: production entries are added to the list at DS:0xcd2 through 18:0x2732 and the list is committed or discarded with 26:0x0810. Also covers the used offsets DS:0x0cd4 (no label of their own; pass 2 reaches them through this macro)
 0x0cd6,production_dialog,,"26:0x0f3a stores the window of the production dialog while it is open, else 0"
 0x0cd8,production_dialog_running,,seg26.c: 1 while the production dialog runs; 11:0x4d26 then repaints instead of scrolling
+0x0d08,zip_production_name_x,,"seg26.c ZIPPRODDLG: x of the name in the dialog of the default production queues, 0xffff while the dialog is closed; 31:0x663a tests that"
+0x0d0a,research_percent_edited,,"the research percent in the open Research dialog (seg27.c), 0xffff while it is closed; 31:0x663a tests that"
 0x0d3e,tech_pending_flag_maybe,,seg06.c MESSAGEWNDPROC: set to 1 before posting command 0x100 to the main window
 0x0da0,battle_heap,,"first segment of heap 11 (DS_HEAP_HEADS[11]), which holds the recordings of the battles: 14:0x27d4 and 29:0x01c2 walk it"
 0x0dbc,battles,,far pointer to the first battle recording: 14:0x0508 allocates it from heap 11
 0x0dc0,battles_end,,"far pointer behind the last battle recording, where the end mark 0xffff goes: 14:0x0508"
-0x1434,host_name_text_maybe,,seg04.c check_game_file: player name copied to DS:0x1434 (cleared when the dword is 0)
+0x0dc4,battles_of_turn,,"30:0x58c0, 30:0x24aa: far pointer to the segment with the recordings of the battles of this turn, 0 = none"
+0x0dc8,battle_spare_block,,30:0x24aa: allocates 512 bytes and frees them; nothing else uses them
+0x0dcc,next_battle_id,,30:0x58c0 numbers the recordings of the battles with it; 22:0x0e92 starts it at 1 plus 256 times the low nibble of the turn
+0x0dce,battle_starbase_destroyed,,"30:0x5234 sets it when a starbase is destroyed, 30:0x58c0 clears it, 30:0x62bc reads it"
+0x0dd0,battle_starbase_damaged,,"30:0x5234 sets it when a starbase is damaged, 30:0x58c0 clears it, 30:0x62bc reads it"
+0x0dd6,battle_plans_x,,"30:0x049a, 8:0x97a2: where the battle plans dialog was closed"
+0x0dd8,battle_plans_y,,"30:0x049a, 8:0x97a2: where the battle plans dialog was closed"
+0x0dda,battle_plan_shown,,"30:0x049a: the number of the plan in the battle plans dialog, 0xffff = the dialog is closed"
+0x13de,random_race_names,,28:0x3b74 picks one as the name of a random race (near pointers)
+0x140e,closing_buttons,,"28:0x0336 and the other wizard pages: the ids of the buttons Cancel, Back, Next and Finish that end a page"
+0x1430,range_button_texts,,28:0x1806: near pointers to the texts of the buttons that widen and narrow a habitable range
+0x1434,race_password_text,,28:0x0336 reads the password field of the race wizard into it; 28:0x0000 hashes it
+0x1444,race_file_name,,"28:0x0000: the file name of the race, empty for stars.r1; 28:0x39d8 stores the chosen name"
 0x151e,random_seed_a,,"first generator of random_below (8:0x8730), modulus 2147483563"
 0x1522,random_seed_b,,"second generator of random_below (8:0x8730), modulus 2147483399"
 0x1526,random_states_saved,,how many pairs of seeds 8:0x0000 has put on the stack DS:0x541c
@@ -166,14 +187,20 @@ offset,name,type,evidence
 0x15aa,packed_signs,,8:0xa77e: the signs that have a code of two half bytes
 0x15b8,wrong_passwords,,8:0xb2ea counts wrong passwords and waits longer after 10 and 100
 0x15ba,progress_window,,"8:0xb96a: the window of PROGRESSGAUGEDLG, 0 = none"
-0x15c2,ini_value_c0_maybe,,seg01.c ini key 0xc0 (default 1); seg04.c save_settings writes it
+0x15bc,stack_armors,,"29:0x053e: far array of int32, the armour left in each stack of the battle that the viewer shows"
+0x15c0,battle_animated,,29:0x256a: torpedoes fly when it is set (one step forward at a playback speed below 4); cleared when they are drawn
+0x15c2,battle_playback_speed,,"29:0x084e: 0 to 4, kept in the ini file (key 0xc0, default 1): 4:save_settings"
+0x15ca,battle_window,,"29:0x084e: the window of the battle viewer, 0 when it is closed"
 0x15fe,busy_flag_maybe,,"seg17.c ai_player_turn sets 1 around the turn, seg06.c update_message_controls does nothing while it is set"
 0x1600,planet_info_array,,seg17.c info array DS:0x1600 (16 bytes a planet)
 0x1602,planet_info_array_segment,,"seg17.c: rd8(drd16(0x1602), off) reads the planet info array through the far pointer DS:0x1600/0x1602"
 0x1604,planet_flag_table,,seg21.c: far pointer DS:0x1604/0x1606 the per-planet flag table
 0x1606,planet_flag_table_segment_maybe,,seg21.c: far pointer DS:0x1604/0x1606
 0x1608,object_ptr_list,,seg21.c 21:0x123e: far pointer list DS:0x1608 (DS:0x4b62 of them) of fleet/planet records. Also covers the used offsets DS:0x160a (no label of their own; pass 2 reaches them through this macro)
+0x164c,tutorial_cached_paragraph_maybe,,31:0x6524: the paragraph that is in the buffer already; nothing seen writes it
 0x1666,planet_report_sorted,,the field +0x18 of the report record DS:0x164e: 32:0x5308 clears it when the report has to be sorted again; 9:0x2ed8
+0x168e,fleet_report_sort_column,,"the saved sort column of the fleet report (seg01.c load_sort 0xb8); 31:0x6346 sets it to 1 for the tutorial, 31:0x6436 puts it back"
+0x1690,fleet_report_sort_forward,,the saved sort direction of the fleet report (seg01.c load_sort 0xb8); 31:0x6346 sets it to 1
 0x169c,fleet_report_sorted,,"10:0x26b2: the fleet report record DS:0x1684 field +0x18, 0 when it has to be sorted again"
 0x16d2,other_fleet_report_sorted,,"the field +0x18 of the third report record DS:0x16ba (after those of the planets and the own fleets), 0 when it has to be sorted again: 14:0x2992"
 0x1708,battle_report_sorted,,"the field +0x18 of the fourth report record DS:0x16f0, 0 when it has to be sorted again: 14:0x2992"
@@ -195,10 +222,44 @@ offset,name,type,evidence
 0x18ce,hwnd_tooltip,,seg13.c TOOLTIPWNDPROC: WM_CREATE keeps the window in DS:0x18ce
 0x18d0,tooltip_timer,,seg13.c TOOLTIPWNDPROC: the timer DS:0x18d0 (0x39e when created, -1 none)
 0x18d2,tooltip_hide_tick,,seg13.c tooltip_update/TOOLTIPWNDPROC: GetTickCount() kept when the tooltip is hidden
+0x18d6,crt_stack_end,,34:0x001a: stack size of InitTask + 256; 34:0x119a subtracts it from SP
+0x18d8,crt_previous_instance,,34:0x001a: SI of InitTask
+0x18da,crt_instance,,"34:0x001a: DI of InitTask, passed to InitApp"
+0x18dc,crt_command_line,,34:0x001a: BX of InitTask (offset of the command line in the PSP)
+0x18de,crt_command_line_segment,,34:0x001a: ES of InitTask
+0x18e0,crt_show_command,,34:0x001a: DX of InitTask
+0x18ea,crt_file_info_name,,34:0x00c4: the text _C_FILE_INFO= looked for in the environment
+0x18f8,crt_divide_vector,,"34:0x00c4 saves interrupt vector 0, 34:0x0241 puts it back"
 0x18fc,fp_result,,docs/CONVENTIONS.md 34:0x0d68/34:0x0d84: the result stored as a double at DS:0x18FC; src/crt34.h
+0x1906,crt_errno,,"errno: 9 for a bad file number in 34:0x03b6, set from DOS errors by 34:0x1173"
+0x190c,crt_psp,,34:0x001a: ES of InitTask; the word at offset 0x2c is the environment
+0x190e,crt_windows_version,,34:0x001a: GetVersion with the bytes swapped
+0x1910,crt_dos_version,,34:0x001a: DOS function 0x30 with the bytes swapped
+0x1912,crt_dos_version_raw,,34:0x001a: DOS function 0x30 as it is
+0x1916,crt_dos_error,,_doserrno: 34:0x1173 stores AL of a failed DOS call
+0x1918,crt_file_count,,_nfile: limit of a file number in 34:0x027e and 34:0x03b6
+0x191c,crt_quickwin_file_count,,limit of a file number in 34:0x03b6 when crt_quickwin is set
+0x191e,crt_file_flags,,_osfile: 34:0x027e clears bit 1 (end of file)
+0x1946,crt_argument_count,,34:0x001a passes it first to 34:0x0e38
+0x1948,crt_arguments,,34:0x001a passes it second to 34:0x0e38
+0x194a,crt_environment,,34:0x001a passes it third to 34:0x0e38
+0x194c,crt_program_path,,34:0x0ee2: the buffer GetModuleFileName fills
+0x1953,crt_exit_returns,,"34:0x01e0: 1 for _cexit and _c_exit, which go back to the caller"
+0x1a56,crt_float_format_functions,,34:0x0e24 copies these five far pointers to 0x1a8c
+0x1a6e,crt_stack_overflow_handler,,34:0x0eae jumps to it unless its offset is 0xffff
+0x1a72,crt_argument_return,,34:0x0ee2 keeps its return address here
+0x1a76,crt_errno_of_dos_error,,34:0x1173: errno for the DOS errors 0 to 19
+0x1a8a,crt_check_seek,,34:0x027e: a seek before the start of a file is refused when it is not 0
+0x1a8c,crt_float_format_table,,34:0x0e24 fills it
 0x1c6a,fp_operand_a,,docs/CONVENTIONS.md 34:0x0d68: sqrt operand (pow base) stored as a double at DS:0x1C6A; src/crt34.h
 0x1c72,fp_operand_b,,docs/CONVENTIONS.md 34:0x0d84: pow exponent stored as a double at DS:0x1C72; src/crt34.h
+0x1c9a,crt_result_on_fpu,,"34:0x1c93 leaves the result in ST(0) when it is not 0, else in 0x18fc with AX = its address"
+0x1c9c,crt_quickwin,,"34:0x027e, 34:0x03b6: the standard files are windows"
 0x1e1e,fp_skip_operand_store_maybe,,docs/CONVENTIONS.md 34:0x0d68/34:0x0d84 and src/crt34.h: the operands are stored as doubles at DS:0x1C6A/0x1C72 only when DS:0x1E1E is 0
+0x1e20,crt_heap_step,,34:0x1e58 sets it to 4096 while it allocates
+0x1e7e,crt_fp_math_segment,,segment of the far pointer to WIN87EM.__fpMath at 0x1e7c; 0 without floating point
+0x1e80,crt_fp_install_argument,,34:0x00c4: DX:AX of __fpMath operation 0
+0x1e84,crt_fp_error_handler,,34:0x00c4: DX:AX of __fpMath operation 3 (34:0x1db4)
 0x2040,tenth_degrees_per_radian,,8:0x9482 multiplies an angle by it for LOGFONT.lfEscapement
 0x2048,one_half,,8:0x9482 adds it before a conversion to an integer
 0x207c,double_just_below_one,,seg33.c 33:0x01a0: the double 0.99999... at DS:0x207C so the square root rounds up. Also covers the used offsets DS:0x2080 (no label of their own; pass 2 reaches them through this macro)
@@ -222,6 +283,7 @@ offset,name,type,evidence
 0x2536,msg_text_rect_end,,"seg06.c: rectangle DS:0x2532 (left, top) and DS:0x2536 (right, bottom). Also covers the used offsets DS:0x2538 (no label of their own; pass 2 reaches them through this macro)"
 0x253a,color_btnface,,"seg03.c 3:0x054c: the COLORREF of system colour 15 (COLOR_BTNFACE) cached in DS:0x253A; WM_CTLCOLOR background. Also covers the used offsets DS:0x253b, DS:0x253c (no label of their own; pass 2 reaches them through this macro)"
 0x253e,region_tiny,,"seg01.c CreateRectRgn(0,0,10,10) stored in DS:0x253e"
+0x2540,battle_last_phase,,"29:0x0000: the number of the last phase of the battle in the viewer, from 0"
 0x2542,edit_window_proc,,the window procedure the edit field DS:0x083a had before 9:0x0000 replaced it by the game's own
 0x2546,brush_yellow,,1:0x0000 makes this brush with the colour 0x00ffff
 0x2548,planet_name_text,,8:0x8b56 unpacks a planet name here
@@ -229,7 +291,10 @@ offset,name,type,evidence
 0x255e,panel_layout_mode,,seg04.c layout_panels: mode word DS:0x255e (1 or 2: panels along the right side)
 0x2560,password_text_given,,8:0xb2ea copies the accepted password there; WinMain option /P
 0x2570,battle_plan_combo,,the BattleDD combobox 9:0x0000 creates
+0x2572,own_race_files_at,,15:0x6ab2: near pointer to the 13-byte file names of the races at DS:0x290e
+0x2574,battle_cell,,"29:0x0000: the size of a square of the battle board in pixels, 32 or 64"
 0x2583,zip_preset0_in_use,,stars.h ZipPreset.in_use at DS:0x2583 + n*0x28; seg01.c sets entry 0
+0x263e,cargo_box,,seg25.c draw_design_layout: rectangle of the cargo hold or dock in the hull layout
 0x2646,panel_header_height_maybe,,seg04.c FRAMEWNDPROC WM_CREATE: DS:0x2646 = (DS:0x267a + 12) * 2
 0x2648,pen_dark_yellow,,1:init CreatePen 0x007f7f
 0x264a,client_width,,seg04.c WM_SIZE: DS:0x264a / 0x264c = the client size
@@ -243,6 +308,7 @@ offset,name,type,evidence
 0x265a,style2_width,,"seg01.c ini Style2Width (key 0xa8, default 0x18c); seg04.c layout_panels"
 0x265c,style2_height,,"seg01.c ini Style2Height (key 0xa9, default 0x6e); seg04.c layout_panels"
 0x265e,style2_height2,,"seg01.c ini Style2Height2 (key 0xaa, default 0xc0); seg04.c layout_panels"
+0x2662,battle_end,,29:0x0000: far pointer behind the battle recording in the viewer
 0x2666,accel_table_main,,seg01.c LoadAccelerators(0x74) -> DS:0x2666; seg03.c message loop
 0x2668,combo_old_wndproc,,seg13.c 13:subclass: CallWindowProc with DS:0x2668 for the combo box
 0x266c,frame_width,,seg03.c 3:0x054c: GetSystemMetrics(0x20) (SM_CXFRAME) stored in DS:0x266c
@@ -257,10 +323,16 @@ offset,name,type,evidence
 0x2682,fake_list_proc_instance,,seg01.c procs table: MakeProcInstance of 25:0x4632 FAKELISTPROC (docs/functions.csv); freed by seg03.c release_all_resources
 0x2686,combo_height,,"the height of the closed combobox of the fleets; 9:0x0000 measures it, 9:0x2586 puts the gauges below it"
 0x2688,progress_dialog_proc,,seg01.c MakeProcInstance(8:0xb96a); 8:0xb8cc
+0x268c,battle_left_out_players,,"30:0x1ae2 clears it, 30:0x2cb4: bit (1 << player): fleets of the player had no room in the battle"
 0x268e,score_history_counts,,"9:0x80da, 32:0x1a0e: how many records each score history has"
 0x26ae,map_object_pictures,,seg01.c load_res(0x57); seg05.c paint_info_panel mode 8 (5:0x04e8) blits one 64 x 64 picture per map-object kind (index from the kind bits) with 8:0xaa4e
+0x26b6,edited_design,,seg25.c SLOTDLG: the first bytes of the ShipDesign that is being edited or stands for a bare hull
 0x2744,waiting_cargo_change,,"9:0x59d2: the first half of a cargo transfer (24 bytes: id, kind, five changes)"
 0x275c,bitmap_res_77,,seg01.c LoadBitmap(0x77); checked non-zero and deleted (seg03.c). Game meaning unknown: no code in src/ selects it
+0x2760,icon_damaged,,29:0x256a: icon drawn on a stack that was hit
+0x2762,icon_torpedo_hit,,29:0x256a: icon drawn where a torpedo hit
+0x2764,icon_ships_lost,,29:0x256a: icon drawn on a stack that lost ships
+0x2766,icons_torpedo,,29:0x256a: the four pictures of a flying torpedo
 0x276e,waiting_ships_change,,"9:0x59d2: the first half of a move of ships (36 bytes: id, kind, sixteen changes)"
 0x2792,color_brush_uses,,8:0xa4ae: users of each brush of the table
 0x27b2,fake_edit_proc_instance,,seg01.c procs table: MakeProcInstance of 10:0x674e FAKEEDITPROC (docs/functions.csv); freed by seg03.c release_all_resources
@@ -268,24 +340,35 @@ offset,name,type,evidence
 0x27be,fake_combo_proc_instance,,seg01.c procs table: MakeProcInstance of 13:0x14bc FAKECOMBOPROC; seg13.c TBWNDPROC subclasses the zoom combo box (DS:0x18be) with it
 0x27c2,password_from_ini,,seg01.c reads the Misc entry 0x76a of the ini file; 8:0xb1ec tries it first
 0x27d4,brush_dark_red,,1:init CreateSolidBrush 0x00007f
+0x27d6,loot_tech_levels,,"23:0x1e82 fills in the technology levels of the beaten player, 30:0x6112 compares them with those of the winner"
+0x27dc,loot_part_chances,,30:0x6112: the chance in percent of finding each special part; 23:0x1e82 clears it
 0x27ea,map_scroll_y,,"11:0x0000 WM_VSCROLL: the vertical scroll position of the scanner, in map units"
 0x27ec,map_scroll_x,,"11:0x0000 WM_HSCROLL: the horizontal scroll position of the scanner, in map units"
 0x27ee,color_window,,seg03.c 3:0x054c: system colour 5 (COLOR_WINDOW) cached in DS:0x27EE. Also covers the used offsets DS:0x27f0 (no label of their own; pass 2 reaches them through this macro)
 0x27f2,merge_fleet_count,,seg16.c MERGEFLEETSDLG: DS:0x27f2 fleets to choose from
 0x27f4,history_day,,seg01.c HistoryInfo: day number 31 * (12 * year + month) + day stored in DS:0x27f4; seg04.c save_settings writes it
 0x27f6,mineral_brushes,,"1:init: the brushes of the bars of the three minerals, the colonists (white) and the fuel (red); indexes are CARGO_* kinds"
+0x2800,part_list_procedure,,seg25.c SLOTDLG: the window procedure of the part list before it was replaced by FAKELISTPROC
+0x2804,cursor_drop_part,,seg25.c drag_part: the cursor when a part from a slot is dropped outside the hull
 0x2806,main_window,,seg03.c PostMessage(DS:0x2806, 0x464) starts the game; seg04.c main window handle
+0x2808,part_bitmaps,,"seg25.c draw_part: the bitmaps with the pictures of the parts, 32 in each"
 0x2870,color_btntext,,the COLORREF of COLOR_BTNTEXT; 11:0x44bc pushes the dword for SetTextColor
 0x2874,listed_designs,,10:0x319a: near pointer to the slots of the listed designs
+0x2876,battle_step,,29:0x053e: far pointer to the BattleStep that the viewer shows
+0x287a,battle_board,,"29:0x0000: the size of the battle board in pixels, 353 or 673"
+0x287c,race_wizard_page,,"28:0x0000: the page that is shown, 1 to 6"
 0x287e,small_emblems,,"10:0x2d28: bitmap with the 32 emblems of the players, 8 x 8 pixels each"
 0x2880,emblems,,"10:0x2d28: bitmap with the 32 emblems of the players, 16 x 16 pixels each"
+0x2882,shown_planet_odds,,28:0x11a8: the number in the text 1 in n planets that is on the screen
 0x2884,bitmap_msg_icons_mask,,seg06.c 6:paint: bitmap DS:0x5a54 and its mask DS:0x2884
+0x2886,battle_phase,,"29:0x053e: the number of the step that the viewer shows, -1 before the first"
 0x288a,text_width_8_chars,,seg01.c fn_01_08a4: GetTextExtent of 8 characters at DS:0x74a with font DS:0x292e
 0x288c,color_brush_colors,,8:0xa4ae: the colour of each brush of the table
 0x290c,brush_purple,,1:0x0000 makes this brush with the colour 0x7f007f
 0x290e,own_race_at,,"15:0x4928, 15:0x6ab2: near pointer to the race the player made for the new game (struct Player), the entry behind the standard races"
 0x2910,block_header_word,,stars.h BlockHeader.word read at DS:0x2910 by 14:0x305a; seg06.c load_player_messages masks type and length. Also covers the used offsets DS:0x2911 (no label of their own; pass 2 reaches them through this macro)
 0x2912,pane_buttons,,the 13 buttons of the panes in the order of the texts 0x19b to 0x1a7; 9:0x0000 creates them
+0x292c,dialog_changed,,"30:0x0000, 30:0x049a: something was changed in the open dialog that is not logged yet; the ship designer uses it as well"
 0x292e,font_arial_8pt,,seg01.c 1:0x08a4: DS:0x292e .. 0x2934 the four names at 8 pt; inventory.md face names Arial, Arial Bold
 0x2930,font_arial_bold_8pt,,seg01.c 1:0x08a4: second of the four 8 pt faces; face name 1 = Arial Bold
 0x2934,font_arial_italic_8pt,,seg01.c 1:0x08a4: the fourth of the 8 pt fonts DS:0x292e to 0x2934; 9:0x3fd8 writes automatic items with it
@@ -295,18 +378,25 @@ offset,name,type,evidence
 0x293c,pen_purple,,1:init CreatePen 0x7f007f
 0x293e,pen_yellow,,1:init CreatePen 0x00ffff
 0x2940,cursor_divider_horizontal,,seg01.c cursors table: resource 0x104; seg04.c hit_test_dividers returns it on a horizontal bar only
+0x2942,slot_places,,"seg25.c draw_design_layout: 16 rectangles, where the slots of the hull are"
 0x29c2,fake_ce_proc_instance,,seg01.c procs table: MakeProcInstance of 13:0x1508 FAKECEPROC; seg13.c TBWNDPROC subclasses the combo box child with it
 0x29c6,map_scroll_page,,11:0x0000 SB_PAGEUP and SB_PAGEDOWN move the scanner by this much
 0x29c8,tooltip_item_rect,,seg13.c 13:tooltip_update: the item rectangle DS:0x29c8
 0x29cc,tooltip_item_rect_end,,seg13.c tooltip_update: the item rectangle's right and bottom (rect + 4) kept in DS:0x29cc
+0x29d2,battle_round,,"29:0x053e: the round of the step that the viewer shows, from 0"
 0x29d4,brush_tooltip_bg,,seg13.c TOOLTIPWNDPROC WM_ERASEBKGND fills the client rectangle with DS:0x29d4
+0x29e6,battle_last_round,,"29:0x0000: the last round of the battle in the viewer, from 0"
 0x29e8,planet_name_numbers,,"the number of the name of each planet (8:0x8b56); 9:0x15fe, 9:0x1d64, 7:0x1cce"
 0x31b6,edit_old_wndproc,,seg13.c 13:subclass: CallWindowProc with DS:0x31b6 for the edit control
 0x31ba,planet_xy_table,,seg21.c: DS:0x31ba is the planet coordinate table (4 bytes per planet); seg16.c/seg19.c index
 0x4156,message_goto_arg_a_maybe,,seg06.c update_message_controls: set for the goto kinds 6 and 10; DS:0x4156 is passed to 7:0x01a0
 0x4158,message_goto_arg_b_maybe,,seg06.c update_message_controls: set for goto kind 6 with DS:0x4156
+0x415a,design_details_top,,seg25.c SLOTDLG: y of the text below the part list and the hull
 0x415c,message_goto_kind,,seg06.c goto kind of the shown message into DS:0x415c (0 none, 1 planet, 2 fleet ...)
+0x415e,cursor_carry_part,,seg25.c drag_part: the cursor when a part can be put into the slot
 0x4160,message_goto_subject,,seg06.c update_message_controls: subject (w & 0x7fff) of the shown message; MESSAGEWNDPROC passes it to 9:0x2ed8 and 10:0x26b2. Also covers the used offsets DS:0x4161 (no label of their own; pass 2 reaches them through this macro)
+0x4162,built_count_left,,seg25.c draw_design_layout: x of the box with the number of ships built and left
+0x4164,built_count_top,,seg25.c draw_design_layout: y of the box with the number of ships built and left
 0x4166,color_btnhighlight,,seg03.c 3:0x054c: system colour 20 (COLOR_BTNHIGHLIGHT) cached in DS:0x4166. Also covers the used offsets DS:0x4168 (no label of their own; pass 2 reaches them through this macro)
 0x416a,host_pending_a_maybe,,seg03.c WinMain clears 10 bytes at DS:0x416A; seg04.c HOSTMODEDIALOG tests DS:0x416c / 0x416a
 0x416c,host_pending_b_maybe,,seg03.c WinMain sets DS:0x416C = 1; seg04.c HOSTMODEDIALOG tests it with DS:0x416a
@@ -342,12 +432,14 @@ offset,name,type,evidence
 0x4a4a,battle_plan_counts,,"9:0x651e, 30:0x049a: how many battle plans each player has besides the default plan"
 0x4a5a,font_arial_10pt,,seg01.c 1:0x08a4: DS:0x4a5a, 0x4a5c names 0 and 1 at 10 pt
 0x4a5c,font_arial_bold_10pt,,seg01.c 1:0x08a4: DS:0x4a5a, 0x4a5c names 0 and 1 at 10 pt
+0x4a5e,player_marks_x,,15:0x5f54: the left side of the diamonds in the list of players of the new-game wizard
 0x4a60,ai_threshold2_0_maybe,,seg21.c 21:0x0000: DS:0x4a60 to 0x4a63 computed from the turn like DS:0x5340 to 0x5343
 0x4a61,ai_threshold2_1_maybe,,seg21.c 21:0x0000: half of DS:0x4a60
 0x4a62,ai_threshold2_2_maybe,,"seg21.c 21:0x0000: 6 + (turn - 0x64) / 0x16, at most 0xc"
 0x4a63,ai_threshold2_3_maybe,,"seg21.c 21:0x0000: min(DS:0x4a62 / 2 - 1, 3)"
 0x4a64,map_scroll_line,,11:0x0000 SB_LINEUP and SB_LINEDOWN move the scanner by this much
 0x4ac0,color_windowtext,,seg03.c 3:0x054c: system colour 8 cached in DS:0x4AC0; seg13.c tooltip text colour. Also covers the used offsets DS:0x4ac2 (no label of their own; pass 2 reaches them through this macro)
+0x4ac4,race_wizard_parent,,28:0x0000: the parent window of the pages
 0x4ac6,race_wizard_layout,,28:0x0000: near pointer to the race wizard's layout in its stack frame
 0x4ac8,cursor_info_panel,,"seg01.c cursors table, resource 0x108; seg05.c MINEWNDPROC WM_SETCURSOR shows it outside the cycle-button strip (zone 9)"
 0x4b62,object_ptr_count,,seg21.c 21:0x123e: DS:0x4b62 far pointers in the list DS:0x1608
@@ -394,11 +486,15 @@ offset,name,type,evidence
 0x4d94,cursor_open_grab,,1:init LoadCursor OpenGrabCur
 0x4d96,planet_count,,seg19.c planets (table DS:0xb6, DS:0x4d96 records of 0x38 bytes); seg33.c
 0x4d98,bitmap_map_sprites,,1:init LoadBitmap resource 0x58: the fleet arrows and trader sprites 11:0x0b46 draws
+0x4d9a,battle_tokens,,"25:0x2ed6: far pointer to BattleToken[] (29 bytes each), indexed by DS:0x565c; 29:0x0f74 and 29:0x084e do the same"
 0x4d9e,hwnd_msg_prev_button,,seg06.c WM_CREATE: four BUTTON children DS:0x4d9e..0x4da4: previous, goto, next, delete
 0x4da0,hwnd_msg_goto_button,,seg06.c WM_CREATE: buttons DS:0x4d9e..0x4da4: previous, goto, next, delete
 0x4da2,hwnd_msg_next_button,,seg06.c WM_CREATE: buttons DS:0x4d9e..0x4da4: previous, goto, next, delete
 0x4da4,hwnd_msg_delete_button,,seg06.c WM_CREATE: buttons DS:0x4d9e..0x4da4: previous, goto, next, delete
 0x4da6,tooltip_item_id,,seg13.c TOOLTIPWNDPROC: the shown id DS:0x4da6 (-1 none)
+0x4daa,playback_text_x,,29:0x1164: where the line with the playback speed is
+0x4dac,playback_text_y,,29:0x1164: see DS:0x4daa
+0x4dae,race_wizard_buttons,,28:0x17a6: the number of rectangles at g_race_wizard_layout
 0x4db0,cargo_spot_count,,10:0x4196: how many records g_cargo_spots has
 0x4db2,block_data,,14:0x305a (read_block) puts the data of a block of a game file here; 9:0x5db4 builds orders here
 0x4dba,file_header_version,uint8_t,stars.h FileHeader.version at DS:0x4db2 + 8; seg04.c check_game_file masks it with 0xfe0
@@ -416,18 +512,30 @@ offset,name,type,evidence
 0x5390,credits_pixel_offset,,seg03.c credits WM_INITDIALOG/WM_TIMER: DS:0x5390 pixel offset
 0x5394,file_text_end,,seg03.c 3:file load: the end of the loaded text in DS:0x5394/0x5396
 0x5396,file_text_end_segment_maybe,,seg03.c read_batch_file_name: the end of the loaded text is DS:0x5394 (offset) / DS:0x5396 (segment)
+0x5398,designer_width,,seg25.c open_ship_designer: the width of the client area of the ship designer
+0x539a,designer_height,,seg25.c open_ship_designer: the height of the client area of the ship designer
 0x539c,progress,,8:0xb90e: progress of a turn generation in thousandths
 0x539e,fleet_composition_list,,the FleetCompLB list box; 9:0x0000
 0x53a0,merge_fleet_indices,,seg16.c MERGEFLEETSDLG: array of fleet table indices pointed to by DS:0x53a0
+0x53a2,new_game_players,,"15:0x5f54 and 15:0x55a6: what plays each of the 16 places of a new game: bits 0-1 the kind (0 nobody, 1 standard race, 2 own race, 3 computer), then the number"
 0x53b2,cursor_divider_both,,seg01.c cursors table: resource 0x107; seg04.c hit_test_dividers returns it where the bars cross
 0x53b4,browser_dlg_proc_instance,,"seg01.c procs table: MakeProcInstance of 27:0x1604 BROWSERDLG; seg04.c frame_on_command CreateDialog(.., DS:0x53b4)"
+0x53b8,edited_battle_plan,,"30:0x049a, 30:0x038e: the BattlePlan that the dialog changes"
 0x53e0,hwnd_msg_subject_combo,,seg06.c file header: combo box MsgDD DS:0x53e0
 0x53e2,timer_proc,,seg04.c 10000 ms timer with procedure DS:0x53e2
+0x53e6,design_shown,,"seg25.c: far pointer to the design on show in the ship designer or in a pop-up, 0 = none"
 0x53ea,comment_text_buffer,,seg06.c 6:comment store: text buffer DS:0x53ea. Also covers the used offsets DS:0x53ec (no label of their own; pass 2 reaches them through this macro)
 0x53ee,brush_pattern_0616,,seg01.c pattern_brush(string 0x616); deleted by seg03.c. Game meaning unknown: no code in src/ selects it
-0x53f0,frame_flags_a_maybe,,"seg04.c FRAMEWNDPROC/frame_on_command: bit 2 tested, bits 3 toggled (the byte pair DS:0x53f0/0x53f1 is also read as a word)"
-0x53f1,frame_flags_b_maybe,,seg04.c FRAMEWNDPROC: high byte xor-ed into the word DS:0x53f0 (bit 9)
-0x53f2,frame_aux_maybe,,seg04.c FRAMEWNDPROC: cleared with the frame flags after a command
+0x53f0,tutorial_flags,,"segment 31: state of the tutorial, low byte (window shown, waiting for the next year, over, quiet, count of repeated warnings)"
+0x53f1,tutorial_flags_high,,"segment 31: state of the tutorial, high byte (the game plays, something was seen, saved settings)"
+0x53f2,tutorial_step,,"segment 31: the step of the tutorial = the number of its first paragraph, 8 paragraphs a step"
+0x53f4,tutorial_paragraph,,31:0x5cf4: the paragraph that is shown inverted: what to do now
+0x53f6,tutorial_help,,"31:0x0000, 31:0x5c1e: the help topic of what to do now"
+0x53f8,tutorial_last_warning,,"31:0x9c58: the string number of the warning given last, 0xffff = none"
+0x53fa,tutorial_saved_zoom,,31:0x6346: g_zoom_preset before the tutorial
+0x53fc,tutorial_saved_sort_column,,31:0x6346: g_fleet_report_sort_column before the tutorial
+0x53fe,tutorial_saved_view_flags,,31:0x6346: g_view_flags before the tutorial
+0x5400,tutorial_window,,"31:0x0000: the window of TUTORDLG, 0 = none"
 0x541c,random_state_stack,,"8:0x0000 saves the two random seeds here, 8:0x8654 takes them back"
 0x543c,listed_design_count,,10:0x319a: how many ship designs the transfer dialog lists when it moves ships
 0x543e,region_huge,,"seg01.c CreateRectRgn(-10,-10,2000,2000) stored in DS:0x543e"
@@ -437,8 +545,10 @@ offset,name,type,evidence
 0x5446,brush_pattern_061f,,seg01.c pattern_brush(string 0x61f); deleted by seg03.c. Game meaning unknown: no code in src/ selects it
 0x54a8,color_brushes,,"8:0xa4ae: the brushes, one for each colour"
 0x54e8,cursor_closed_grab,,11:0x5b26 sets it while a waypoint is dragged
+0x54ea,battle_square,,"29:0x084e: the selected square of the battle board, x in the low nibble and y in the high one, 0xff = none"
 0x54ec,filter_own_designs,,11:0x3638 bit per design slot: only these ships are counted when the design filter of the view is on
 0x54ee,cell_height_10pt,,seg01.c fn_01_08a4: cell_height of the font DS:0x4a5a
+0x54f0,edited_design_number,,"seg25.c SLOTDLG: the number of the design being edited, from 16 on a starbase"
 0x54f2,fleets_combo,,"the ShipDD combobox with the fleets at the place shown; 9:0x0000, 9:0x2586"
 0x54f4,app_instance,,seg03.c WinMain: DS:0x54F4 = hInstance; used as hInstance by CreateWindow in seg01/seg04
 0x54f6,screen_bits_per_pixel,,seg03.c 3:0x054c: last step DS:0x54F6 = planes * bits per pixel of the screen
@@ -446,19 +556,25 @@ offset,name,type,evidence
 0x54fa,waypoint_list,,the ShipLB list box; 9:0x0000
 0x54fc,brush_scanner_green,,1:init CreateSolidBrush 0x00ff00
 0x54fe,hwnd_msg_long_edit,,seg06.c WM_CREATE: edit control DS:0x54fe for long messages
+0x5500,battle_shown,,29:0x0000: far pointer to the BattleRecord in the viewer
 0x5504,race_wizard_view_only,,28:0x0000 stores its second argument here; not 0 = the values are shown and cannot be changed (15:0x4efe disables its controls)
+0x5506,battle_losses_at,,"near pointer to a word for each owner * 16 + design: lost ships in 13 bits, bit 15 = was hit: 30:0x5234, set by 30:0x58c0"
 0x5508,message_filter,,6:0x841c: one bit per message id: the player does not want to see it
 0x553a,fleet_count,,seg16.c /seg19.c: count DS:0x553A of the fleet pointer table DS:0xBA
 0x553c,pen_dark_green,,1:init CreatePen 0x007f00
 0x553e,message_text_buffer,,seg06.c 6:0x7778 format_message expands a message into DS:0x553e
 0x5646,definition_end,,15:0x39d4: far pointer to the end of the definition file's text
+0x564a,designer_view,,"seg25.c SLOTDLG: what the ship designer shows: 0 existing designs, 1 hulls, 2 enemy designs, 3 components, 4 a design being edited"
 0x564c,computer_id,,"8:0xb6b6: volume labels, their dates and the sizes of the hard disks C: and D:"
 0x5658,hwnd_modeless_list_maybe,,seg06.c MESSAGEWNDPROC: InvalidateRect(DS:0x5658) when the dialog DS:0x14e exists
 0x565a,player_icon_sprites,,seg01.c load_res(0x85); seg05.c paint_info_panel: 32 x 32 sprites chosen by the owner icon number (player row byte >> 3) as (icon & 7) columns by (icon >> 3) rows
+0x565c,selected_token,,"25:0x2ed6, 29:0x084e (VCRDLG): the index of the token that the battle viewer has selected, -1 = none"
 0x565e,string_text,,8:0x8df4 unpacks a string of the game here
+0x5731,backup_folder,,23:0x40f4 writes the name of the backup folder of the turn here; 22:0x0000 puts it into the paths
 0x573c,hwnd_order_button,,seg05.c header: the order button DS:0x573c
 0x573e,foreign_transfer_count,,9:0x651e: records at DS:0x98c
 0x5740,pen_scan_range,,11:0x0b46 makes it: the pen of the penetrating scanner circles
+0x5742,environment_brushes,,28:0x11a8 paints the bar of axis n with brush 2 n
 0x574e,pen_red,,1:init CreatePen 0x0000ff
 0x5750,brush_scan_range,,11:0x0b46 makes it: the brush of the penetrating scanner circles
 0x5764,game_file_name,,seg03.c DS:0x5764 is the game file name; seg01.c ini key File1 copied to it
@@ -473,14 +589,21 @@ offset,name,type,evidence
 0x5961,toolbar_sel_b_aux_maybe,,seg13.c toolbar_set_item: DS:0x5961 = 0
 0x59ce,brush_scanner_yellow,,1:init CreateSolidBrush 0x00ffff (a second yellow brush beside g_brush_yellow)
 0x59dc,text_metrics_height,,seg04.c FRAMEWNDPROC WM_CREATE: GetTextMetrics height stored in DS:0x59dc
+0x59de,design_is_new,,seg25.c SLOTDLG: 1 while a design is edited that was only just made as a copy
 0x59e0,minefield_brushes,,"1:init three pattern brushes, one per mine type (11:0x0b46)"
 0x59e6,hwnd_msg_comment_edit,,seg06.c 6:comment store: GetWindowText(DS:0x59e6, DS:0x53ea, 0x3e8)
+0x59e8,picture_back_arrow,,seg25.c draw_design_layout: rectangle of the button for the previous picture of the hull
+0x59f0,picture_next_arrow,,seg25.c draw_design_layout: rectangle of the button for the next picture of the hull
 0x59f8,pen_dark_red,,1:init CreatePen 0x00007f
+0x5a3a,battle_token_count,,"30:0x2cb4, 30:0x2c14: how many BattleTokens there are"
 0x5a3c,bitmap_count_digits,,1:init LoadBitmap resource 0xf9: the small digits of the ship counts (11:0x3414)
+0x5a3e,battle_salvage,,"30:0x173e, 30:0x183a: far pointer to the MapObject with the salvage of the battle, 0 = none yet"
 0x5a42,pen_blue,,1:init CreatePen 0xff0000
 0x5a44,tooltip_last_move_tick,,seg13.c TOOLTIPWNDPROC: DS:0x5a44 + 10000 compared with the tick to destroy the tooltip
 0x5a48,order_combos,,the three OrdDD comboboxes 9:0x0000 creates; the first holds the tasks of a waypoint
 0x5a4e,toolbar_glyph_dib,,seg01.c load_res(0xb2); seg03.c 3:0x054c patches its colour at offset 0x41c; seg13.c 13:0x05a4 toolbar_paint_button blits the glyph strip (item * 0x18 wide cells) from it
+0x5a50,designing_starbases,,"seg25.c SLOTDLG: 1 = the ship designer shows starbases, 0 = ships"
+0x5a52,own_race_count,,15:0x55a6: how many races of its own the new-game wizard has at DS:0x290e
 0x5a54,bitmap_msg_icons,,seg06.c 6:paint: bitmap DS:0x5a54 (and its mask DS:0x2884) through a memory DC
 0x5a56,credits_first_line,,seg03.c credits WM_INITDIALOG: DS:0x5A56 = -11 (first credits line)
 0x5a58,brush_scanner_red,,1:init CreateSolidBrush 0x0000ff (a second red brush beside g_brush_red)

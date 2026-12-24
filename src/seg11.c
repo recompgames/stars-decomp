@@ -2806,7 +2806,7 @@ static uint32_t insert_waypoint(void) {
   }
   uint32_t added = waypoint_at((uint16_t)(g_selected_waypoint_index_maybe + 1));
   uint16_t later = (uint16_t)(g_waypoint_count_maybe - g_selected_waypoint_index_maybe - 1);
-  if (later != 0) CALL(far_memmove, ARG32(added + SIZE), ARG32(added), (uint16_t)(later * SIZE));
+  if (later != 0) CALL(crt_far_memmove, ARG32(added + SIZE), ARG32(added), (uint16_t)(later * SIZE));
   *waypoint_far(added) = *waypoint_far(added - SIZE);
   return added;
 }
@@ -3245,13 +3245,13 @@ static int16_t find_planet_by_name(uint16_t name, bool *exact) {
   for (int16_t n = 0; n < (int16_t)g_planet_count_in_game; n++) {
     uint16_t number = (&g_planet_name_numbers)[n];
     uint16_t planet = name_below(FN_planet_name, number, 1);
-    if (CALL16(compare_ignoring_case, planet, name) == 0) {
+    if (CALL16(crt_stricmp, planet, name) == 0) {
       *exact = true;
       return n;
     }
     if (starts_with != -1) continue;
     planet = name_below(FN_planet_name, number, 2);
-    if (CALL16(compare_start_ignoring_case, planet, name, (uint16_t)strlen(LINN(name))) == 0) starts_with = n;
+    if (CALL16(crt_strnicmp, planet, name, (uint16_t)strlen(LINN(name))) == 0) starts_with = n;
   }
   return starts_with;
 }
@@ -3260,7 +3260,7 @@ static int16_t find_planet_by_name(uint16_t name, bool *exact) {
 static uint32_t find_fleet_by_number(uint16_t name) {
   enum { FLEET_WORD_LENGTH = 5, HIGHEST = 512, OWNER_SHIFT = 9 };
   uint16_t at = name;
-  if (CALL16(compare_start_ignoring_case, name, DS_FLEET_WORD, FLEET_WORD_LENGTH) == 0) at = (uint16_t)(name + FLEET_WORD_LENGTH + 1);
+  if (CALL16(crt_strnicmp, name, DS_FLEET_WORD, FLEET_WORD_LENGTH) == 0) at = (uint16_t)(name + FLEET_WORD_LENGTH + 1);
   at = skip_spaces(at);
   if (NEAR_AT(uint8_t, at) == '#') at++;
   at = skip_spaces(at);
@@ -3279,7 +3279,7 @@ static uint32_t find_fleet_by_name(uint16_t name) {
     uint32_t fleet_at = fleet_table_entry((uint16_t)n);
     if (fleet_at == 0) break;
     uint16_t text = name_below(FN_fleet_description, fleet_at_far(fleet_at)->id, 1);
-    if (CALL16(compare_ignoring_case, text, name) == 0) return fleet_at;
+    if (CALL16(crt_stricmp, text, name) == 0) return fleet_at;
   }
   return 0;
 }

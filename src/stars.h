@@ -110,7 +110,7 @@ enum {
   BLK_BATTLE = 31,      /* 14:0x0508: the recording of a battle */
   BLK_HISTORY = 32,     /* 9:0x80da: the numbers of planets and fleets; first in a history file */
   BLK_MESSAGE_FILTER = 33, /* 9:0x80da: the bits of DS:0x5508 */
-  BLK_36 = 36,          /* 14:0x35b0 writes 4 bytes from DS:0x31C; 14:0x0508 (header byte 0x90) reads them */
+  BLK_PASSWORD = 36,          /* 14:0x35b0 writes 4 bytes from DS:0x31C; 14:0x0508 (header byte 0x90) reads them */
   BLK_BATTLE_MORE = 39, /* 14:0x0508: the rest of a recording that is longer than a block */
   BLK_MESSAGE_OUT = 40, /* 6:0x8308, 9:0x7d1e write type 40 */
   BLK_NOTES = 41,       /* 9:0x80da: the table at DS:0x1604 that a computer player keeps, in pieces of 1023 bytes */
@@ -178,7 +178,7 @@ STATIC_OFFSET(struct BlockHeader, word, 0x0);
 Body of the type-8 block (BLK_FILE_HEADER), read at DS:0x4db2 by 14:0x305a / 14:0x2caa, which
 checks it against the open game; it also seeds the keystream (14:0x305a -> 8:0x89aa). */
 struct FileHeader {
-  uint8_t unknown_00[4];             /* +0x00 (4): no access found in re/decomp; kept as padding */
+  uint32_t signature;                /* +0x00 (4): 14:0x53f8 copies the four characters "J3J3" from DS:0x09dc to it */
   uint32_t game_id;                  /* +0x04 (4): 14:0x2caa: compared with GameHeader.game_id (DS:0x70) */
   uint16_t version;                  /* +0x08 (2): 14:0x2caa: (this & 0xfe0) range-checked; stored in DS:0x772 */
   uint16_t turn;                     /* +0x0A (2): 14:0x2caa: compared with GameHeader.turn (DS:0x82) */
@@ -186,7 +186,7 @@ struct FileHeader {
   uint16_t flags;                    /* +0x0E (2): 14:0x2caa: bits 0x100/0x200/0x400 tested; 14:0x305a bit 4 of the high byte seeds 8:0x89aa */
 };
 STATIC_SIZE(struct FileHeader, 0x10);
-STATIC_OFFSET(struct FileHeader, unknown_00, 0x0);
+STATIC_OFFSET(struct FileHeader, signature, 0x0);
 STATIC_OFFSET(struct FileHeader, game_id, 0x4);
 STATIC_OFFSET(struct FileHeader, version, 0x8);
 STATIC_OFFSET(struct FileHeader, turn, 0xA);
@@ -249,12 +249,11 @@ struct Player {
   int8_t tech_levels[6];             /* +0x1A (6): technology level per field (energy, weapons, propulsion, construction, electronics, biotechnology): 18:0x28fc compares them with its goals and with TECH_LEVEL_MAX */
   uint32_t tech_progress[6];         /* +0x20 (24): resources already spent on the next level of each field: 23:0x0000 */
   int8_t research_percent;           /* +0x38 (1): share of the yearly resources that goes to research: 18:0x28fc sets it (0 when every field is at the maximum); 26:0x29da takes it off the resources left for production */
-  uint8_t research_fields;           /* +0x39 (1): high nibble = the field researched now, low nibble = the field to research next: 18:0x28fc */
+  uint8_t research_fields;           /* +0x39 (1): low nibble = the field researched now, high nibble = the field to research next: 18:0x28fc */
   uint32_t research_last_year_maybe; /* +0x3A (4): 15:0x1334 clears it for a new game; the name is a guess */
-  int8_t attrs[15];                  /* +0x3E (15): PLAYER_ATTR_COUNT entries; callers in re/decomp pass indices 0-8, 10 and 14 only, never above 14 (the clamp tables DS:0x300/0x310 are 16 bytes apart); 28:0x21ee reads attrs[i]; 28:0x2200 writes it clamped to DS:0x300/0x310 tables; index 14 used at 14:0x1f0c and 14:0x35b0 (race wizard values) */
-  uint8_t unknown_4D[1];             /* +0x4D (1): no access found in re/decomp; kept as padding */
+  int8_t attrs[16];                  /* +0x3E (16): the numbers of the race wizard and other attributes (RACE_ATTR_), read by 28:0x21ee and set by 28:0x2200 within the limits of the 16-byte tables at CS:0x300 and CS:0x310; a host turn asks for all but a few of them, 15 too */
   uint32_t trait_bits;               /* +0x4E (4): 28:0x2230 tests bit n in the words at +0x4E/+0x50; 28:0x2254 sets/clears (race wizard) */
-  uint16_t cleared_52;               /* +0x52 (2): 15:0x1334 clears it for a new game; no other access found */
+  uint16_t special_parts;            /* +0x52 (2): a bit for each part that cannot be researched and was got from the Mystery Trader or a wreck: 30:0x6112, 33:0x1194; 15:0x1334 clears it */
   uint16_t turn_flags;               /* +0x54 (2): bit 0 = the player is out of the game (9:0x07e0 shows him as deceased), bit 1 = no orders to read or orders sent in (9:0x78a0, 22:0x1f18), bit 2 = his orders key is bad (22:0x1f18); 14:0x0370 keeps these three bits */
   uint8_t zip_production[26];        /* +0x56 (26): the kind, count and items of the default ZipPreset (DS:0x2584), which the host gives to new planets: 9:0x651e, 9:0x7d1e */
   uint8_t relations[16];             /* +0x70 (16): 14:0x0370 copies block[0x70] bytes from block+0x71 to +0x70 (extent up to the name at +0x80) */
@@ -281,9 +280,8 @@ STATIC_OFFSET(struct Player, research_percent, 0x38);
 STATIC_OFFSET(struct Player, research_fields, 0x39);
 STATIC_OFFSET(struct Player, research_last_year_maybe, 0x3A);
 STATIC_OFFSET(struct Player, attrs, 0x3E);
-STATIC_OFFSET(struct Player, unknown_4D, 0x4D);
 STATIC_OFFSET(struct Player, trait_bits, 0x4E);
-STATIC_OFFSET(struct Player, cleared_52, 0x52);
+STATIC_OFFSET(struct Player, special_parts, 0x52);
 STATIC_OFFSET(struct Player, turn_flags, 0x54);
 STATIC_OFFSET(struct Player, zip_production, 0x56);
 STATIC_OFFSET(struct Player, relations, 0x70);
@@ -452,9 +450,10 @@ struct ShipDesign {
   uint8_t unknown_02[6];             /* +0x02 (6): no access found in re/decomp; kept as padding */
   uint8_t name[32];                  /* +0x08 (32): 14:0x0000/14:0x342a: string copied to/from +8 (<= 0x20 bytes) */
   uint16_t mass;                     /* +0x28 (2): 16:0x1e02 multiplies the ship count by it, 16:0x13f8 picks the heaviest design by it, 16:0x0962; 14:0x0000 (old layout), 14:0x342a */
-  uint8_t unknown_2A[8];             /* +0x2A (8): no access found in re/decomp; kept as padding */
+  uint16_t resources, minerals[3];   /* +0x2A (8): what a ship costs: 30:0x4310, 30:0x5050, src/seg22.c */
   uint16_t picture;                  /* +0x32 (2): the number of its picture: 18:0x041e takes one of the four of the hull (the template gives the first) that no other design uses; 14:0x0000 compares it with block byte 3 */
-  uint8_t unknown_34[4];             /* +0x34 (4): no access found in re/decomp; kept as padding */
+  uint16_t dock_capacity;            /* +0x34 (2): of a starbase: the greatest hull mass it can build, 0 = no dock, 0xffff = any: 23:0x0e68 (the hull record has it at the same place) */
+  uint8_t unknown_36[2];             /* +0x36 (2): no access found in re/decomp; kept as padding */
   uint16_t strength;                 /* +0x38 (2): 16:0x0962 reads it as the design strength (damage is scaled by it); 14:0x0000 (version 7), 14:0x342a */
   struct DesignSlot slots[16];       /* +0x3A (64): 14:0x0000: block bytes copied here ((count << 2) bytes); 14:0x342a */
   uint8_t slot_count;                /* +0x7A (1): 14:0x0000, 14:0x342a */
@@ -471,9 +470,9 @@ STATIC_OFFSET(struct ShipDesign, hull, 0x0);
 STATIC_OFFSET(struct ShipDesign, unknown_02, 0x2);
 STATIC_OFFSET(struct ShipDesign, name, 0x8);
 STATIC_OFFSET(struct ShipDesign, mass, 0x28);
-STATIC_OFFSET(struct ShipDesign, unknown_2A, 0x2A);
+STATIC_OFFSET(struct ShipDesign, resources, 0x2A);
 STATIC_OFFSET(struct ShipDesign, picture, 0x32);
-STATIC_OFFSET(struct ShipDesign, unknown_34, 0x34);
+STATIC_OFFSET(struct ShipDesign, dock_capacity, 0x34);
 STATIC_OFFSET(struct ShipDesign, strength, 0x38);
 STATIC_OFFSET(struct ShipDesign, slots, 0x3A);
 STATIC_OFFSET(struct ShipDesign, slot_count, 0x7A);
@@ -485,6 +484,44 @@ STATIC_OFFSET(struct ShipDesign, total_remaining, 0x83);
 STATIC_OFFSET(struct ShipDesign, rating, 0x87);
 STATIC_OFFSET(struct ShipDesign, seen_by_players, 0x8B);
 
+/* HullRecord (143 bytes): a hull of the tables in code segment 2 (2:0x507c gives ships 0 to 31, 2:0x0000 starbases from 32 on). It is
+ * laid out like a ShipDesign up to the number of slots; a slot holds the categories it takes (a mask) and the most parts. */
+struct HullRecord {
+  uint16_t number;                   /* +0x00 (2) */
+  uint8_t tech[6];                   /* +0x02 (6): the technology levels it needs */
+  uint8_t name[32];                  /* +0x08 (32) */
+  uint16_t mass;                     /* +0x28 (2) */
+  uint16_t resources, minerals[3];   /* +0x2A (8) */
+  uint16_t picture;                  /* +0x32 (2): the first of its four pictures */
+  union {
+    uint16_t hold;                   /* +0x34 (2): cargo hold in kT, or the largest ship the dock builds (0xffff = any) */
+    uint16_t strength_of_part;       /* the records of the parts have the same start; here is how strong a part is: of a jammer, the percentage it jams (25:0x2d7c) */
+  };
+  uint16_t fuel;                     /* +0x36 (2) */
+  uint16_t strength;                 /* +0x38 (2) */
+  struct DesignSlot slots[16];       /* +0x3A (64) */
+  uint8_t slot_count;                /* +0x7A (1) */
+  uint16_t traits;                   /* +0x7B (2): bits 6 to 9 not 0 = no part for peaceful hulls only (25:0x1f4c); the other bits are not known */
+  uint8_t hold_end;                  /* +0x7D (1): 25:0x450c: the lower right corner of the hold in the layout, 32 pixels a step, x low nibble */
+  uint8_t hold_start;                /* +0x7E (1): its upper left corner */
+  uint8_t slot_places[16];           /* +0x7F (16): the upper left corners of the slots */
+};
+STATIC_SIZE(struct HullRecord, 0x8F);
+STATIC_OFFSET(struct HullRecord, picture, 0x32);
+STATIC_OFFSET(struct HullRecord, hold, 0x34);
+STATIC_OFFSET(struct HullRecord, slots, 0x3A);
+STATIC_OFFSET(struct HullRecord, slot_count, 0x7A);
+STATIC_OFFSET(struct HullRecord, traits, 0x7B);
+STATIC_OFFSET(struct HullRecord, slot_places, 0x7F);
+#pragma pack(push, 1)
+/* A part or hull and, once check_item_usable (2:0x50f8) has seen it, the far pointer to its record in code segment 2. */
+struct PartQuery {
+  struct DesignSlot part;
+  uint32_t record;
+};
+#pragma pack(pop)
+STATIC_SIZE(struct PartQuery, 8);
+
 /* BattlePlan: see docs/FILE_FORMATS.md section 5. */
 /* BattlePlan (36 bytes)
 Battle plan, 0x24 bytes: per player a far pointer in DS:0x59FA (16 plans = 0x240 bytes, 14:0x0508),
@@ -492,7 +529,7 @@ plan count in DS:0x4A4A[player]. 14:0x271a reads a type-30 block, 14:0x50d6 writ
 30:0x049a (BATTLEPLANSDLG) edits a copy in DS:0x53B8. */
 struct BattlePlan {
   uint8_t owner_and_number;          /* +0x00 (1): low nibble = the player (14:0x0508), high nibble = the number of the plan (14:0x271a); 30:0x049a */
-  uint8_t flags;                     /* +0x01 (1): 14:0x50d6: bit 6 = default name (name not written); 30:0x049a bits 6,7 */
+  uint8_t flags;                     /* +0x01 (1): low nibble = the tactic, bit 6 = deleted, bit 7 = dump the cargo before a battle: 30:0x049a, 30:0x173e */
   uint8_t targets;                   /* +0x02 (1): low nibble = the primary target, a test of 7:0x411a (14:0x35b0), high nibble = the secondary one: 30:0x049a */
   uint8_t attack_who;                /* +0x03 (1): low 5 bits = whom to attack: 30:0x049a shows them in a list; 15:0x0000 sets 3 in a game for one person */
   uint8_t name[32];                  /* +0x04 (32): 14:0x271a copies the string to +4; 14:0x50d6 writes it */
@@ -640,7 +677,7 @@ struct MapObject {
     };
     struct {                         /* a minefield (kind MAPOBJ_KIND_MINEFIELD) */
       int32_t mine_count;            /* +0x06 (4): the squared radius of the field: 18:0x123c, 18:0x5e0e */
-      uint16_t unknown_0A;           /* +0x0A (2): no access found for a minefield; kept as padding */
+      uint16_t known_to_mask;        /* +0x0A (2): bit (1 << player): that player hit, swept or saw the field and sees it now wherever a scanner reaches: 14:0x5d44, 14:0x6340, 22:0x30b6, 23:0x45c4 */
       uint8_t mine_type;             /* +0x0C (1): MINE_STANDARD, MINE_HEAVY, MINE_SPEED_TRAP: 18:0x12ba picks the safe warp from it, 5:0x2ab4 its name (+ 0x4DE = string id) */
       uint8_t detonating;            /* +0x0D (1): 5:0x0000 stores the check box "detonate" here; 5:0x329a tests it */
     };
@@ -658,6 +695,7 @@ struct MapObject {
   };
   union {
     uint16_t seen_by_mask;           /* +0x0E (2): 14:0x35b0 (minefields, kind 0): the object is written to a player's file when this word has bit (1 << player) set */
+    uint16_t trader_offer;           /* +0x0E (2): a mystery trader: one bit for what it has to give, 0 = research: 23:0x3932 */
     uint16_t packet_size;            /* +0x0E (2): a packet: bits 0-13 = a tenth of the most kT it holds: 10:0x3aec, 33:0x02d6 */
   };
   uint16_t turn;                     /* +0x10 (2): 14:0x0508: = GameHeader.turn (DS:0x82) after copying the block */
@@ -713,6 +751,39 @@ enum {
 /* Argument count of message id n: signed byte at cs:0x0E74 + n of code segment 6 (ids 0..0x180). */
 #define MSG_ARG_COUNT_CS6_OFFSET 0x0E74
 
+/* The recording of a battle (block types 31/39, in heap 11 from DS:0x0DBC on: 14:0x0508): this, a BattleToken for each stack, and then what they did,
+ * a BattleStep with its hits for each phase. */
+struct BattleRecord {
+  uint16_t id;                       /* +0x00 (2): 0xffff = the end of the recordings in this segment */
+  uint8_t side_count;                /* +0x02 (1): the number of players that take part: 30:0x58c0 */
+  uint8_t token_count;               /* +0x03 (1) */
+  uint16_t players;                  /* +0x04 (2): a bit for each that took part */
+  uint16_t size;                     /* +0x06 (2): bytes with the tokens and steps */
+  uint16_t planet_id;                /* +0x08 (2) */
+  uint32_ua xy;                      /* +0x0A (4): the place, as Fleet.xy: 30:0x58c0 */
+};
+STATIC_SIZE(struct BattleRecord, 14);
+/* What a stack did in one phase: it moved to a square, then it fired at a target. */
+struct BattleStep {
+  uint8_t stack;                     /* +0x00 (1): the number of the token that acts */
+  uint8_t square;                    /* +0x01 (1): where it is now: x in the low nibble, y in the high one */
+  uint16_t hit_count;                /* +0x02 (2): number of BattleHit records behind the step */
+  uint8_t round_and_moves;           /* +0x04 (1): low nibble = the round, high nibble = the moves left until the stack has disengaged: 29:0x053e */
+  uint8_t target;                    /* +0x05 (1): the number of the token it fires at */
+};
+STATIC_SIZE(struct BattleStep, 6);
+struct BattleHit {
+  uint8_t stack;                     /* +0x00 (1): the token that is hit */
+  uint8_t effects;                   /* +0x01 (1): BATTLE_HIT_* */
+  uint16_t killed;                   /* +0x02 (2): ships lost */
+  uint16_t shield_damage;            /* +0x04 (2): 13 bits, times 4 to the power of the top three bits: 29:0x053e */
+  uint16_t damage;                   /* +0x06 (2): the new BattleToken.damage */
+};
+STATIC_SIZE(struct BattleHit, 8);
+enum {
+  BATTLE_HIT_BEAM = 1, BATTLE_HIT_BLUE_BEAM = 2 /* drawn blue instead of red */, BATTLE_HIT_TORPEDO = 4, BATTLE_HIT_ALL_DEFLECTED = 64, BATTLE_HIT_SOME_DEFLECTED = 128
+};
+
 /* BattleToken (29 bytes)
 One ship stack (token) of a battle record (types 31/39, copied verbatim into the heap at DS:0xDBC by
 14:0x0508; 14:0x27d4 walks them: record byte +3 = token count, tokens from record +0x0E, stride 0x1D).
@@ -723,27 +794,48 @@ struct BattleToken {
   uint8_t owner;                     /* +0x02 (1): 30:0x5234: player; (owner * 16 + design_slot) * 2 indexes the table at DS:0x5506 */
   uint8_t kind;                      /* +0x03 (1): 30:0x5234: 1 = starbase (planet), else fleet; 14:0x27d4 reads it as the token count of the record */
   uint8_t design_slot;               /* +0x04 (1): 30:0x5234: design index within the owner */
-  uint8_t unknown_05[12];            /* +0x05 (12): no access found in re/decomp; kept as padding */
-  uint16_t fld_11;                   /* +0x11 (2): meaning not proven: only these accesses found: 30:0x5234: nonzero = a pending quantity multiplied by ship_count */
+  uint8_t square;                    /* +0x05 (1): where it stands on the board: x in the low nibble, y in the high one: 29:0x053e, 30:0x2cb4 */
+  uint8_t initiative;                /* +0x06 (1): of the hull and its battle computers: 30:0x2770 */
+  uint8_t first_initiative;          /* +0x07 (1): the lowest initiative of its weapons, 0xff = it has none: 30:0x27c4 */
+  uint8_t last_initiative;           /* +0x08 (1): the highest one */
+  uint8_t unknown_09[2];             /* +0x09 (2): no access found in re/decomp; kept as padding */
+  uint8_t jamming;                   /* +0x0B (1): percent of the torpedoes that its jammers mislead: 30:0x27c4 */
+  uint8_t computer_accuracy;         /* +0x0C (1): percent by which its battle computers better the torpedoes: 30:0x2770 */
+  uint8_t beam_power;                /* +0x0D (1): percent of the normal power of its beams, with capacitors; not set without them: 30:0x27c4 */
+  uint8_t beam_damage_taken;         /* +0x0E (1): percent of the power of a beam that its deflectors let through: 30:0x27c4 */
+  uint16_t mass;                     /* +0x0F (2): of a ship with its cargo: 30:0x216e; a starbase has 0xffff: 30:0x2cb4 */
+  uint16_t shields;                  /* +0x11 (2): of each ship, 0 = none (left): 30:0x27c4, 30:0x5234 */
   uint16_t ship_count;               /* +0x13 (2): 30:0x5234: ships of the stack, reduced as they die */
   uint16_t damage;                   /* +0x15 (2): 30:0x5234: same encoding as Fleet.damage (percent in the low 7 bits, damage << 7) */
-  uint8_t unknown_17[1];             /* +0x17 (1): no access found in re/decomp; kept as padding */
-  uint8_t fld_18;                    /* +0x18 (1): meaning not proven: only these accesses found: 30:0x5234: low nibble == 1 is cleared (moves the state in +0x1B) */
-  uint8_t unknown_19[2];             /* +0x19 (2): no access found in re/decomp; kept as padding */
-  uint16_t flags;                    /* +0x1B (2): 30:0x5234: bit 0 and bits 8-9 rewritten (mask 0xFCFF | 0xE0); role not proven */
+  uint8_t targets;                   /* +0x17 (1): as BattlePlan.targets: 30:0x15f0 */
+  uint8_t tactic_and_role;           /* +0x18 (1): low nibble = the tactic of the plan, 0 = disengage; high nibble = what it is to its enemies (TOKEN_ROLE_): 30:0x15f0 */
+  uint8_t weapon_ranges;             /* +0x19 (1): low nibble = the longest range of its weapons, high nibble = the shortest: 30:0x27c4 */
+  uint8_t speed;                     /* +0x1A (1): low nibble = its battle speed (30:0x216e) */
+  uint16_t flags;                    /* +0x1B (2): TOKEN_ bits: 30:0x27c4, 30:0x15f0, 30:0x216e, 30:0x5234 */
+};
+/* BattleToken.kind, .flags */
+enum {
+  BATTLE_TOKEN_STARBASE = 1,
+  BATTLE_TOKEN_ALIVE = 1,            /* it is still in the battle */
+  BATTLE_TOKEN_STEPS_SHIFT = 14,     /* steps left in this round: 30:0x58c0 */
+  BATTLE_TOKEN_HAS_TACHYON = 2, BATTLE_TOKEN_HAS_TORPEDOES = 4,
+  BATTLE_TOKEN_REGENERATES = 8,      /* its shields grow at the start of a round: 29:0x053e */
+  BATTLE_TOKEN_ROUND_BIT = 16,       /* cleared at the start of a round: 29:0x053e */
+  BATTLE_TOKEN_MOVES_MASK = 992, BATTLE_TOKEN_MOVES_SHIFT = 5, /* moves left until it has disengaged */
+  BATTLE_TOKEN_LUCK_MASK = 15360, BATTLE_TOKEN_LUCK_SHIFT = 10
 };
 STATIC_SIZE(struct BattleToken, 0x1D);
-STATIC_OFFSET(struct BattleToken, object_id, 0x0);
 STATIC_OFFSET(struct BattleToken, owner, 0x2);
 STATIC_OFFSET(struct BattleToken, kind, 0x3);
 STATIC_OFFSET(struct BattleToken, design_slot, 0x4);
-STATIC_OFFSET(struct BattleToken, unknown_05, 0x5);
-STATIC_OFFSET(struct BattleToken, fld_11, 0x11);
+STATIC_OFFSET(struct BattleToken, square, 0x5);
+STATIC_OFFSET(struct BattleToken, mass, 0xF);
+STATIC_OFFSET(struct BattleToken, shields, 0x11);
 STATIC_OFFSET(struct BattleToken, ship_count, 0x13);
 STATIC_OFFSET(struct BattleToken, damage, 0x15);
-STATIC_OFFSET(struct BattleToken, unknown_17, 0x17);
-STATIC_OFFSET(struct BattleToken, fld_18, 0x18);
-STATIC_OFFSET(struct BattleToken, unknown_19, 0x19);
+STATIC_OFFSET(struct BattleToken, targets, 0x17);
+STATIC_OFFSET(struct BattleToken, tactic_and_role, 0x18);
+STATIC_OFFSET(struct BattleToken, weapon_ranges, 0x19);
 STATIC_OFFSET(struct BattleToken, flags, 0x1B);
 
 /* HeapSeg (0x10 bytes): header at offset 0 of each global-memory segment that backs one of the 12
@@ -774,7 +866,7 @@ STATIC_OFFSET(struct HeapSeg, unknown_0F, 0xF);
 
 /* Player.attrs indices: 28:0x21ee(player, 14) is the race value (14:0x1f0c, 14:0x35b0, src/seg02.c). */
 enum {
-  PLAYER_ATTR_COUNT = 15,
+  PLAYER_ATTR_COUNT = 16,
   PLAYER_ATTR_RACE = 14
 };
 
@@ -857,13 +949,19 @@ enum {
 };
 enum { CARGO_IRONIUM = 0, CARGO_BORANIUM = 1, CARGO_GERMANIUM = 2, CARGO_COLONISTS = 3, CARGO_FUEL = 4, MINERAL_COUNT = 3 };
 /* Player.attrs indices (28:0x21ee): the race wizard's production settings and the primary racial trait. */
+enum {
+  RACE_ATTR_COLONISTS_PER_RESOURCE = 0 /* hundreds */, RACE_ATTR_FACTORY_OUTPUT = 1, RACE_ATTR_FACTORY_COST = 2, RACE_ATTR_FACTORIES_OPERATED = 3,
+  RACE_ATTR_MINE_OUTPUT = 4, RACE_ATTR_MINES_OPERATED = 6, RACE_ATTR_SPARE_POINTS = 7 /* what the points that are left buy */
+}; /* 28:0x1d60, 28:0x0336 */
 enum { RACE_ATTR_MINE_COST = 5, RACE_ATTR_PRIMARY_TRAIT = 14, PRIMARY_TRAIT_SUPER_STEALTH = 1, PRIMARY_TRAIT_PACKET_PHYSICS = 6, PRIMARY_TRAIT_ALTERNATE_REALITY = 8 };
 enum {
   PRIMARY_TRAIT_HYPER_EXPANSION = 0, PRIMARY_TRAIT_WAR_MONGER = 2, PRIMARY_TRAIT_CLAIM_ADJUSTER = 3, PRIMARY_TRAIT_INNER_STRENGTH = 4,
   PRIMARY_TRAIT_SPACE_DEMOLITION = 5, PRIMARY_TRAIT_INTERSTELLAR_TRAVELER = 7, PRIMARY_TRAIT_ALL_TRADES = 9
 }; /* 10:0x7a92 */
 /* Lesser racial traits (28:0x2230, race_has_trait): the bit numbers follow the order of the names from string 302 on. */
-enum { RACE_TRAIT_FUEL_EFFICIENCY = 0, RACE_TRAIT_CHEAP_ENGINES = 8, RACE_TRAIT_BLEEDING_EDGE = 12 };
+enum { RACE_TRAIT_FUEL_EFFICIENCY = 0, RACE_TRAIT_TOTAL_TERRAFORMING = 1, RACE_TRAIT_NO_ADVANCED_SCANNERS = 10, RACE_TRAIT_CHEAP_ENGINES = 8, RACE_TRAIT_BLEEDING_EDGE = 12, RACE_TRAIT_REGENERATING_SHIELDS = 13 };
+enum { RACE_TRAIT_HEAD_START = 29 /* expensive fields start at level 3 or 4: 28:0x29a4 */, RACE_ATTR_RESEARCH_COSTS = 8 /* six: 0 expensive, 1 normal, 2 cheap */ };
+enum { RACE_TRAITS = 14, RACE_TRAIT_LIGHT_FACTORIES = 31 /* the check box of the production page of the race wizard, 28:0x1b44 */ };
 
 /* PlanetInfo: the notes a computer player keeps about each planet of the universe during its turn, 0x10 bytes per planet id (far
  * array DS:0x1600, allocated and cleared by 17:0x0000 and filled by 18:0x2f12 and the functions below it). */
@@ -909,7 +1007,14 @@ struct FreightHubList {
   int16_t count;                     /* +0x02 (2): 0 to 64 */
   struct FreightHub hubs[64];        /* +0x04 */
 };
+/* Colonists that a fleet dropped on a planet of somebody else (g_landings: change_landing of src/seg09.c and 23:0x2fda), and cargo given to a thing of another player
+ * (g_foreign_transfers): both are settled when the turn is made (23:0x1e82, 23:0x1c2c). */
+struct Landing { uint16_t fleet, owner, planet, flags /* LANDING_* */; int32_t colonists; };
+struct ForeignTransfer { uint16_t from, to; uint8_t kinds /* OBJECT_* of from, and of to in the high nibble */; int32_t amount[5]; };
+enum { LANDING_MAY_SETTLE = 1 /* the planet had an owner, or the fleet has the order to colonize it */ };
 #pragma pack(pop)
+STATIC_SIZE(struct Landing, 12);
+STATIC_SIZE(struct ForeignTransfer, 25);
 STATIC_SIZE(struct FreightHub, 0x14);
 STATIC_SIZE(struct FreightHubList, 0x504);
 static inline struct FreightHubList *freight_hubs(void) { return FAR_REC(struct FreightHubList, g_planet_flag_table_segment_maybe, g_planet_flag_table); }
@@ -940,7 +1045,16 @@ static inline int16_t fleet_ships(const struct Fleet *fleet, uint16_t slot) { re
 /* ScoreRecord.id_flags (14:0x0508, 32:0x158e). */
 enum {
   SCORE_ID_MASK = 0x1F,
-  SCORE_VALID = 0x20
+  SCORE_VALID = 0x20,
+  /* The conditions of victory that the player meets: 23:0x3b78. */
+  SCORE_MET_PLANETS = 0x40, SCORE_MET_TECH = 0x80, SCORE_MET_SCORE = 0x100, SCORE_MET_SECOND_PLACE = 0x200, SCORE_MET_CAPACITY = 0x400,
+  SCORE_MET_CAPITAL_SHIPS = 0x800, SCORE_MET_HIGHEST = 0x1000, SCORE_WINNER = 0x4000, SCORE_MET_MASK = 0x3FC0
+};
+/* A condition is a byte of GameHeader.victory_conditions: bit 7 = it counts, bits 0-6 = its value in steps. */
+enum {
+  CONDITION_COUNTS = 128, CONDITION_VALUE_MASK = 127,
+  CONDITION_PLANETS = 0, CONDITION_TECH_LEVEL = 1, CONDITION_TECH_FIELDS = 2, CONDITION_SCORE = 3, CONDITION_SECOND_PLACE = 4, CONDITION_CAPACITY = 5,
+  CONDITION_CAPITAL_SHIPS = 6, CONDITION_HIGHEST_SCORE = 7, CONDITIONS_NEEDED = 8, CONDITION_YEARS = 9
 };
 
 /* MapObject.owner_kind_bits: bits 1-4 hold the owning player, bits 5-7 the kind of object. Kind 0 is
@@ -1036,6 +1150,8 @@ enum {
   PLAYER_SB_COUNT_SHIFT = 12,
   /* Player.record_flags: (flags & 7) == 7 selects the long (0x70-byte) record (14:0x0370). */
   PLAYER_RECORD_LONG_MASK = 0x07,
+  /* Player.record_flags: the upper five bits are the number of the picture of the race (28:0x0336). */
+  PLAYER_PICTURE_SHIFT = 3,
   /* FileHeader.player_salt: low 5 bits = player index (14:0x2caa). */
   FILEHDR_PLAYER_MASK = 0x1F,
   /* Fleet.flags: bit 2 = empty, bit 3 = byte-sized counts (14:0x235e). */
@@ -1044,8 +1160,8 @@ enum {
   FLEET_FLAG_ORDERED = 0x80, /* 18:0x0864: set by the computer players: the fleet has its orders for this turn */
   /* ShipDesign.flags: bit 1 = slot is free (14:0x0508 sets it on every slot at load, 14:0x0000 tests it). */
   DESIGN_FLAG_FREE = 0x02,
-  /* BattlePlan.flags: bit 6 = default name, name not written (14:0x50d6). */
-  BATTLE_PLAN_FLAG_DEFAULT_NAME = 0x40,
+  /* BattlePlan.flags: bit 6 = the plan is deleted; the order for it has no name (30:0x049a, 14:0x50d6, 9:0x651e). */
+  BATTLE_PLAN_FLAG_DELETED = 0x40,
   /* ScoreRecord.ships[i]: low 13 bits mantissa, bits 13-15 times 2 = left shift (32:0x158e). Weak
    * evidence: src/seg33.c:161 and 1024 also use & 0x1fff, but on other words (an id_kind xor, a local), so
    * they do not prove this field; the proof is the 32:0x158e decoding in the struct ScoreRecord comment. */
@@ -1076,7 +1192,7 @@ _Static_assert(PLANET_ID_MASK == 0x7FF && PLANET_FLAG_HAS_STARBASE == 2 && PLANE
                PLANET_STARBASE_DESIGN_MASK == 0xF && PLANET_ROUTE_TARGET_MASK == 0x3FF && PLAYER_FLEET_COUNT_MASK == 0xFFF &&
                PLAYER_SB_COUNT_SHIFT == 12 && PLAYER_RECORD_LONG_MASK == 7 && FILEHDR_PLAYER_MASK == 0x1F &&
                FLEET_FLAG_EMPTY == 4 && FLEET_FLAG_BYTE_COUNTS == 8 && DESIGN_FLAG_FREE == 2 &&
-               BATTLE_PLAN_FLAG_DEFAULT_NAME == 0x40 && SCORE_SHIPS_MANTISSA_MASK == 0x1FFF && SCORE_SHIPS_EXP_SHIFT == 13 &&
+               BATTLE_PLAN_FLAG_DELETED == 0x40 && SCORE_SHIPS_MANTISSA_MASK == 0x1FFF && SCORE_SHIPS_EXP_SHIFT == 13 &&
                MAPOBJ_KIND_PACKET == 0x20, "bit fields");
 
 /* Window command ids (WM_COMMAND wParam) of the main window. The menu ids come from the STARSMENU

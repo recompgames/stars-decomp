@@ -56,7 +56,6 @@ __attribute__((unused)) static inline void wr32(uint16_t seg, uint16_t off, uint
 static inline uint8_t drd8(uint16_t off) { return rd8(MEM_SEL_DGROUP, off); }
 __attribute__((unused)) static inline void dwr8(uint16_t off, uint8_t v) { wr8(MEM_SEL_DGROUP, off, v); }
 __attribute__((unused)) static inline uint16_t drd16(uint16_t off) { return rd16(MEM_SEL_DGROUP, off); }
-static inline void dwr16(uint16_t off, uint16_t v) { wr16(MEM_SEL_DGROUP, off, v); }
 static inline uint32_t drd32(uint16_t off) { return rd32(MEM_SEL_DGROUP, off); }
 
 /* Records of src/stars.h at a far address. */
@@ -263,8 +262,8 @@ void run_fleet_order_phases(uint16_t flag)
   }
   if (flag != 0) {
     /* DS:0xdcc: low byte 1, high byte = the current turn's low nibble */
-    dwr16(0x0dcc, (uint16_t)(((uint16_t)(g_current_turn & 0xf) << 8) | 1)); /* DS:0x0dcc has no name in src/globals.h */
-    (void)CALL_ORIG(30, 0x24aa, FAR_CDECL, 1, flag);
+    g_next_battle_id = (uint16_t)(((uint16_t)(g_current_turn & 0xf) << 8) | 1);
+    CALL(fight_all_battles, flag);
   }
   {
     const uint16_t a[1] = {flag};
@@ -279,13 +278,13 @@ void run_fleet_order_phases(uint16_t flag)
     const uint16_t a[1] = {(uint16_t)(flag == 0 ? 1 : 3)};
     (void)far_call(22, 0x3ec6, a, 1);
   }
-  (void)CALL_ORIG(23, 0x1e82, FAR_CDECL, 0);
-  (void)CALL_ORIG(23, 0x4c50, FAR_CDECL, 1, 0);
+  CALL(resolve_landings);
+  CALL(do_research, 0);
   {
     const uint16_t a[1] = {(uint16_t)(flag == 0 ? 2 : 4)};
     (void)far_call(22, 0x3ec6, a, 1);
   }
-  if (flag == 0) (void)CALL_ORIG(23, 0x1c2c, FAR_CDECL, 0);
+  if (flag == 0) CALL(deliver_gifts);
   FRAME_LEAVE();
 }
 /* ---- 22:0x0f6e move_map_objects: what happens to a map object in one phase ---- */
@@ -1660,8 +1659,7 @@ uint16_t fleet_hits_minefield(uint32_t fleet, uint16_t range_ptr, uint32_t minef
       }
       SALVAGE = cur == object_end ? 0 : (((uint32_t)object_seg << 16) | cur);
       const uint16_t id_owner = (uint16_t)((FLEET_COPY.id >> 9) & 0xf);
-      (void)CALL_ORIG(30, 0x183a, FAR_CDECL, 5, (uint16_t)(rt_bp - 0x46), (uint16_t)(foff + FLD(struct Fleet, cargo)), fseg, id_owner,
-                      (uint16_t)(rt_bp - 0x3a));
+      CALL(add_salvage, (uint16_t)(rt_bp - 0x46), (uint16_t)(foff + FLD(struct Fleet, cargo)), fseg, id_owner, (uint16_t)(rt_bp - 0x3a));
     }
     /* the field that did it: of the hit type, the one whose edge is nearest to the hit */
     int32_t nearest = 100000000;
@@ -1782,7 +1780,7 @@ uint16_t fleet_hits_minefield(uint32_t fleet, uint16_t range_ptr, uint32_t minef
 /* The strings and tables of the data segment that generate_turn works with. */
 enum {
   DS_GAME_FILE_NAME = 0x5764,           /* the game's file name without its extension (a path) */
-  DS_BACKUP_FOLDER_maybe = 0x5731,      /* text put between the folder and the file name in the backup path (empty in the static data) */
+  DS_BACKUP_FOLDER = 0x5731,      /* text put between the folder and the file name in the backup path (empty in the static data) */
   DS_ORDERS_FILE_NAME = 0x5866,         /* g_text_buffer: the name of the orders file being read */
   DS_EXT_HST = 0x0990,                  /* "hst": 14:0x0508 loads the game with this extension */
   DSSTR_DOT_X_N = 0x099b,               /* ".x%d": the extension of a player's orders file */
@@ -1890,12 +1888,12 @@ static void heap_free_zone6(uint16_t table)
   (void)far_call(12, 0x04d0, a, 3);
   dwr32(table, 0);
 }
-static void remove_file(uint16_t path) { (void)CALL_ORIG(34, 0x0922, FAR_CDECL, 1, path); }
-static void rename_file(uint16_t from, uint16_t to) { (void)CALL_ORIG(34, 0x08f6, FAR_CDECL, 2, from, to); }
-static bool file_exists(uint16_t path) { return (uint16_t)CALL_ORIG(34, 0x084e, FAR_CDECL, 2, path, 0) != 0xffff; }
+static void remove_file(uint16_t path) { CALL(crt_remove, path); }
+static void rename_file(uint16_t from, uint16_t to) { CALL(crt_rename, from, to); }
+static bool file_exists(uint16_t path) { return CALL16(crt_access, path, 0) != 0xffff; }
 static void copy_file(uint16_t from, uint16_t to) { CALL(copy_game_file, from, to); }
-static uint16_t last_backslash(uint16_t path) { return (uint16_t)CALL_ORIG(34, 0x0578, FAR_CDECL, 2, path, '\\'); }
-static uint16_t race_points_maybe(uint16_t player) { return (uint16_t)CALL_ORIG(28, 0x2d30, FAR_CDECL, 1, player_row_address(player)); }
+static uint16_t last_backslash(uint16_t path) { return CALL16(crt_strrchr, path, '\\'); }
+static uint16_t race_points_maybe(uint16_t player) { return CALL16(race_points, player_row_address(player)); }
 /* Zero-terminated strings in the data segment (the stack is in the same segment): length, copy and append. */
 static uint16_t ds_length(uint16_t at)
 {
@@ -2129,7 +2127,7 @@ static void repair_player_race(uint16_t player)
   struct Player *row = player_row(player);
   for (uint16_t attribute = 0; attribute < ATTRIBUTE_SLOTS; attribute++) {
     const uint16_t value = CALL16(race_attribute, player_row_address(player), attribute);
-    (void)CALL_ORIG(28, 0x2200, FAR_CDECL, 3, player_row_address(player), attribute, value); /* writes it back inside its limits */
+    CALL(set_race_attribute, player_row_address(player), attribute, value); /* writes it back inside its limits */
   }
   if (row->research_percent < 0 || row->research_percent > COST_ADJUST_MAX) row->research_percent = COST_ADJUST_DEFAULT;
   int8_t *growth = player_growth_rate_maybe(player);
@@ -2178,32 +2176,32 @@ static void run_turn_phases(void)
   (void)far_call(22, 0x0e92, &first_pass, 1); /* run_fleet_order_phases(0) */
   show_progress(PROGRESS_RACES);
   for (uint16_t player = 0; (int16_t)player < (int16_t)g_player_count; player++) repair_player_race(player);
-  (void)CALL_ORIG(23, 0x4592, FAR_CDECL, 0);
+  CALL(hide_minefields);
   (void)far_call(22, 0x0f6e, &first_pass, 1); /* move_map_objects(0) */
   show_progress(PROGRESS_MOVEMENT);
   (void)far_call(22, 0x1f18, NULL, 0); /* move_fleets */
   flag_home_planets();
   show_progress(PROGRESS_PRODUCTION);
-  (void)CALL_ORIG(23, 0x42a0, FAR_CDECL, 0);
-  (void)CALL_ORIG(23, 0x4aa4, FAR_CDECL, 0);
+  CALL(wear_down_map_objects);
+  CALL(grow_colonists_in_fleets);
   show_progress(PROGRESS_RESEARCH);
-  (void)CALL_ORIG(23, 0x0000, FAR_CDECL, 0);
+  CALL(run_planet_production);
   show_progress(PROGRESS_SECOND_MAP_OBJECTS);
   (void)far_call(22, 0x0f6e, &second_pass, 1); /* move_map_objects(1) */
   show_progress(PROGRESS_FUEL);
   (void)far_call(22, 0x1cfa, NULL, 0);         /* regenerate_fleet_fuel */
   (void)far_call(22, 0x0e92, &second_pass, 1); /* run_fleet_order_phases(1) */
-  (void)CALL_ORIG(23, 0x45c4, FAR_CDECL, 0);
-  (void)CALL_ORIG(23, 0x28de, FAR_CDECL, 0);
-  (void)CALL_ORIG(23, 0x2ba4, FAR_CDECL, 0);
-  (void)CALL_ORIG(23, 0x2dc0, FAR_CDECL, 0);
+  CALL(sweep_mines);
+  CALL(repair_ships_and_starbases);
+  CALL(terraform_for_claim_adjusters);
+  CALL(terraform_from_orbit);
   show_progress(PROGRESS_AFTER_TURN);
-  (void)CALL_ORIG(30, 0x1104, FAR_CDECL, 0);
+  CALL(punish_bad_keys);
   (void)CALL(fix_fleet_waypoints_maybe);
-  (void)CALL_ORIG(23, 0x31da, FAR_CDECL, 0);
+  CALL(update_estimates);
   show_progress(PROGRESS_AFTER_BATTLES);
-  (void)CALL_ORIG(14, 0x54ea, FAR_CDECL, 4, 2, NO_PLAYER, 1, 0);
-  (void)CALL_ORIG(23, 0x40f4, FAR_CDECL, 0);
+  CALL(change_file_mark, 2, NO_PLAYER, 1, 0);
+  CALL(make_backup_folder);
   g_current_turn++;
 }
 
@@ -2211,17 +2209,17 @@ static void run_turn_phases(void)
 
 /* The buffer for the backup path: 0x100 bytes at BP-0x15e. */
 static uint16_t backup_path_address(void) { return (uint16_t)(rt_bp - 0x15e); }
-/* The path of the backup copy of the game file in `backup`: the game file's folder, then DS_BACKUP_FOLDER_maybe, then the file's name. */
+/* The path of the backup copy of the game file in `backup`: the game file's folder, then DS_BACKUP_FOLDER, then the file's name. */
 static void build_backup_path(uint16_t backup)
 {
   const uint16_t slash = last_backslash(DS_GAME_FILE_NAME);
   if (slash == 0) {
-    ds_copy(backup, DS_BACKUP_FOLDER_maybe);
+    ds_copy(backup, DS_BACKUP_FOLDER);
     ds_append(backup, DS_GAME_FILE_NAME);
   } else {
     ds_copy(backup, DS_GAME_FILE_NAME);
     dwr8((uint16_t)(backup + (uint16_t)(slash - DS_GAME_FILE_NAME) + 1), 0); /* keep the folder and its backslash */
-    ds_append(backup, DS_BACKUP_FOLDER_maybe);
+    ds_append(backup, DS_BACKUP_FOLDER);
     ds_append(backup, (uint16_t)(slash + 1));
   }
 }
@@ -2319,7 +2317,7 @@ static void generate_and_write_turn(void)
   build_backup_path(backup);
   const uint16_t backup_end = (uint16_t)(backup + ds_length(backup));
   show_progress(PROGRESS_SCORES);
-  (void)CALL_ORIG(23, 0x3b78, FAR_CDECL, 0);
+  CALL(update_scores);
   for (uint16_t player = 0; (int16_t)player < (int16_t)g_player_count; player++) rate_designs(player);
   uint8_t had_no_orders_file[MAX_PLAYERS] = {0};
   back_up_old_files(name_end, backup, backup_end, had_no_orders_file);
@@ -2525,19 +2523,8 @@ static inline uint32_t fleet_cargo(uint16_t seg, uint16_t off, uint16_t k) { ret
 static inline uint16_t fleet_id_owner(uint16_t id) { return (uint16_t)((id >> 9) & 0xf); }
 /* The three mineral words of a salvage object (+8, +10 and +12). */
 static inline int16_t object_mineral(uint32_t object, uint16_t k) { return (int16_t)rd16(FP_SEG(object), (uint16_t)(FP_OFF(object) + 8 + 2 * k)); }
-/* The costs of a design: the resource cost at +0x2a and the three mineral costs from +0x2c (struct ShipDesign has them as padding). */
-static inline uint16_t design_resource_cost(const struct ShipDesign *d)
-{
-  uint16_t v;
-  memcpy(&v, d->unknown_2A, sizeof v);
-  return v;
-}
-static inline uint16_t design_mineral_cost(const struct ShipDesign *d, uint16_t mineral)
-{
-  uint16_t v;
-  memcpy(&v, d->unknown_2A + 2 + 2 * mineral, sizeof v);
-  return v;
-}
+static inline uint16_t design_resource_cost(const struct ShipDesign *d) { return d->resources; }
+static inline uint16_t design_mineral_cost(const struct ShipDesign *d, uint16_t mineral) { return d->minerals[mineral]; }
 /* ---- the game's calls ---- */
 static bool read_planet_here(uint16_t id) { return CALL16(planet_record_io, id, BP_NEAR(-0xc2)) != 0; }
 /* How the fleet stands with the owner of the target: 7:0x32a6(fleet, 0, &answer) leaves 0 (nothing allowed) or a nonzero right. */
@@ -2798,7 +2785,7 @@ static bool unload_cargo(struct Transport *t, uint16_t k, uint32_t amount)
       send_message2(f->owner, refusal, subject, f->id, PLANET_HERE.id);
       return true;
     }
-    (void)CALL_ORIG(23, 0x2fda, FAR_CDECL, 6, t->foff, t->fseg, BP_NEAR(-0xc2), MEM_SEL_DGROUP, (uint16_t)amount, (uint16_t)(amount >> 16));
+    CALL(add_landing, t->foff, t->fseg, BP_NEAR(-0xc2), MEM_SEL_DGROUP, (uint16_t)amount, (uint16_t)(amount >> 16));
     invaded = true;
   }
   if (!invaded) {
@@ -3303,7 +3290,7 @@ static void lay_mines_order(uint16_t phase, uint16_t fseg, uint16_t foff, uint16
 /* 16:0x244c adds up the parts of the designs into the data segment from 0x27d6 on: 6 bytes of tech requirements and 13 counters. */
 static void clear_design_part_tally(void) { memset(LIN(MK_FP(MEM_SEL_DGROUP, DS_DESIGN_TALLY_maybe)), 0, DESIGN_TALLY_BYTES_maybe); }
 /* 30:0x6112(player, 0, 0, 0xffff, &answer): a signed answer for the planet's owner, and a second value in the word it is given. */
-static int16_t owner_answer_maybe(uint16_t player) { return (int16_t)CALL_ORIG(30, 0x6112, FAR_CDECL, 5, player, 0, 0, 0xffff, BP_NEAR(-0x2e)); }
+static int16_t learn_from_scrapping(uint16_t player) { return CALLS(learn_from_wreckage, player, 0, 0, 0xffff, BP_NEAR(-0x2e)); }
 
 /* The design of a slot as the scrap value counts it: the real one, or (for a race with trait 12) a copy that 7:0x2dbe adjusts. */
 static const struct ShipDesign *design_for_scrap(uint32_t designs, uint16_t slot, bool copy)
@@ -3351,7 +3338,7 @@ static void finish_scrap(uint16_t fseg, uint16_t foff, uint16_t task)
   delete_order_messages(f->owner, f->id);
   f->flags = (uint8_t)(f->flags | FLEET_FLAG_EMPTY);
   if (task == TASK_COLONIZE) {
-    (void)CALL_ORIG(23, 0x2fda, FAR_CDECL, 6, foff, fseg, BP_NEAR(-0xc2), MEM_SEL_DGROUP, (uint16_t)f->cargo[3], (uint16_t)(f->cargo[3] >> 16));
+    CALL(add_landing, foff, fseg, BP_NEAR(-0xc2), MEM_SEL_DGROUP, (uint16_t)f->cargo[3], (uint16_t)(f->cargo[3] >> 16));
   } else if (f->planet_id != FLEET_IN_DEEP_SPACE) {
     struct Planet *p = PLANET(g_planet_table_segment_maybe, (uint16_t)(g_planet_table + (uint16_t)(f->planet_id * sizeof(struct Planet))));
     if (p->owner == f->owner) p->surface_cargo[CARGO_COLONISTS] += f->cargo[3];
@@ -3369,7 +3356,7 @@ static void report_scrap_with_resources(uint16_t fseg, uint16_t foff, uint32_t t
   uint16_t message = (uint16_t)(MSG_SCRAP_OWNER_RESOURCES_maybe + plus);
   uint16_t detail = SCRAP_LOOP_END_maybe;
   if (starbase) {
-    const int16_t answer = owner_answer_maybe(PLANET_HERE.owner);
+    const int16_t answer = learn_from_scrapping(PLANET_HERE.owner);
     if (answer != 0) {
       message = answer < 0 ? MSG_SCRAP_OWNER_RESOURCES_LESS_maybe : MSG_SCRAP_OWNER_RESOURCES_MORE_maybe;
       detail = answer < 0 ? (uint16_t)(0xffff - (uint16_t)answer) : (uint16_t)(answer - 1);
@@ -3390,7 +3377,7 @@ static void report_scrap(uint16_t fseg, uint16_t foff, uint32_t total, bool star
   const struct Fleet *f = FLEET(fseg, foff);
   if (PLANET_HERE.id == NO_PLAYER) {
     SALVAGE_OUT = 0;
-    (void)CALL_ORIG(30, 0x183a, FAR_CDECL, 5, BP_NEAR(-0x3c), BP_NEAR(-0xa6), MEM_SEL_DGROUP, fleet_id_owner(f->id), BP_NEAR(-0x6a));
+    CALL(add_salvage, BP_NEAR(-0x3c), BP_NEAR(-0xa6), MEM_SEL_DGROUP, fleet_id_owner(f->id), BP_NEAR(-0x6a));
     const uint16_t salvage_id = FAR_REC(struct MapObject, FP_SEG(SALVAGE_OUT), FP_OFF(SALVAGE_OUT))->id_kind;
     send_message2(f->owner, MSG_SCRAP_IN_SPACE_maybe, MSG_SUBJECT_SALVAGE_maybe, salvage_id, fleet_name_maybe(fseg, foff));
     return;
@@ -3401,7 +3388,7 @@ static void report_scrap(uint16_t fseg, uint16_t foff, uint32_t total, bool star
   uint16_t message = (uint16_t)(MSG_SCRAP_OWNER_maybe + plus);
   uint16_t detail = SCRAP_LOOP_END_maybe;
   if (starbase) {
-    const int16_t answer = owner_answer_maybe(PLANET_HERE.owner);
+    const int16_t answer = learn_from_scrapping(PLANET_HERE.owner);
     if (answer != 0) {
       message = answer < 0 ? MSG_SCRAP_OWNER_LESS_maybe : MSG_SCRAP_OWNER_MORE_maybe;
       detail = answer < 0 ? (uint16_t)(0xffff - (uint16_t)answer) : (uint16_t)(answer - 1);

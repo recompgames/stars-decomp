@@ -532,7 +532,8 @@ int vfs_rmdir(const char *path) {
   if ((err = vfs_resolve(path, full, 0))) return err;
   ni = find_node(s, full);
   if (ni < 0 || !s->nodes[ni].is_dir) return 3;
-  if (!strcmp(full, "C:\\") || !strcmp(full, s->cwd)) return 5;
+  if (!strcmp(full, "C:\\")) return 5;
+  if (!strcmp(full, s->cwd)) return 16; /* DOS: attempt to remove the current directory; 34:0x08b6 looks for it */
   for (int i = 0; i < MAX_NODES; i++)
     if (s->nodes[i].used && is_child(full, s->nodes[i].path)) return 5;
   node_free(&s->nodes[ni]);

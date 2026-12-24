@@ -377,7 +377,8 @@ static void drawing(void)
   }
   DS_B(UI_A) = 0;
   DS_B(CMD_FLAGS) = 0;
-  /* the title window paints by the colour depth too, and gets a paint message while a later scenario shows a message box */
+  /* With few colours the title window paints stars at places that depend on leftover registers (see 7:0x3cd4), and it gets a paint message
+   * while a later scenario shows a message box: so back to the colours of the play. */
   DS_W(BITS) = bits;
   DS_W(0x5750) = brush;
   DS_W(0x5740) = pen;

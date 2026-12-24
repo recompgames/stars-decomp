@@ -29,6 +29,7 @@
 #include "runtime/text.h"
 #include "runtime/toolhelp.h"
 #include "runtime/user.h"
+#include "runtime/win87em.h"
 
 #define BYNAME_HI(v) ((uint16_t)((uint32_t)(v) >> 16))
 #define BYNAME_LO(v) ((uint16_t)(v))
@@ -110,14 +111,58 @@ static inline int16_t byname__wsprintf(uint32_t out, uint32_t fmt, uint32_t args
 
 /* DOS3Call is a REGISTER import: its inputs are the eight registers, which the thunk logs, so this
  * wrapper logs the KDosRegs the caller passes in (AX BX CX DX SI DI DS ES). The log has no
- * argument bytes and ret 0, as the thunk handler leaves them. InitTask has no wrapper: its inputs
- * are the registers the loader leaves, which decompiled C does not have; add one when a caller needs it. */
+ * argument bytes and ret 0, as the thunk handler leaves them. */
 static inline void byname_DOS3Call(KDosRegs *regs) {
   const uint16_t rg[HARNESS_LOG_NREGS] = {regs->ax, regs->bx, regs->cx, regs->dx,
                                           regs->si, regs->di, regs->ds, regs->es};
   size_t i = harness_log_begin("KERNEL", 102, NULL, 0);
   harness_log_set_regs(i, rg);
   (DOS3Call)(regs);
+  harness_log_end(i, 0);
+}
+
+/* What the start and exit code of the C runtime (segment 34) calls. __fpMath is a REGISTER import too: regs holds its
+ * registers, flags bit 0 is CF; it works on the control and status words of the emulated x87, as the thunk does. */
+static inline void byname_InitTask(KInitTaskRegs *regs) {
+  const uint16_t none[HARNESS_LOG_NREGS] = {0};
+  size_t i = harness_log_begin("KERNEL", 91, NULL, 0);
+  harness_log_set_regs(i, none);
+  (InitTask)(regs);
+  harness_log_end(i, 0);
+}
+static inline uint32_t byname_GetVersion(void) {
+  size_t i = harness_log_begin("KERNEL", 3, NULL, 0);
+  uint32_t r = (GetVersion)();
+  harness_log_end(i, r);
+  return r;
+}
+static inline uint16_t byname_WaitEvent(uint16_t task) {
+  size_t i = harness_log_begin("KERNEL", 30, &task, 1);
+  uint16_t r = (WaitEvent)(task);
+  harness_log_end(i, r);
+  return r;
+}
+static inline uint16_t byname_InitApp(uint16_t instance) {
+  size_t i = harness_log_begin("USER", 5, &instance, 1);
+  uint16_t r = (InitApp)(instance);
+  harness_log_end(i, r);
+  return r;
+}
+static inline void byname_fpMath(KDosRegs *regs) {
+  const uint16_t rg[HARNESS_LOG_NREGS] = {regs->ax, regs->bx, regs->cx, regs->dx,
+                                          regs->si, regs->di, regs->ds, regs->es};
+  W87Regs r = {.ax = regs->ax, .bx = regs->bx, .dx = regs->dx, .fpcw = harness_fpcw(), .fpsw = harness_fpsw(), .cf = regs->flags & 1};
+  size_t i = harness_log_begin("WIN87EM", 1, NULL, 0);
+  harness_log_set_regs(i, rg);
+  if (win87em_fpmath(&r) == 0) {
+    regs->ax = r.ax;
+    regs->dx = r.dx;
+    regs->flags = (uint16_t)((regs->flags & ~1u) | (r.cf ? 1u : 0u));
+    harness_set_fpcw(r.fpcw);
+    harness_set_fpsw(r.fpsw);
+  } else {
+    regs->ax = regs->dx = 0xFFFF;
+  }
   harness_log_end(i, 0);
 }
 
@@ -709,6 +754,11 @@ static inline void byname_SetRect(uint32_t rect, int16_t l, int16_t t, int16_t r
 #define GetTextExtent byname_GetTextExtent
 #define _wsprintf byname__wsprintf
 #define DOS3Call byname_DOS3Call
+#define InitTask byname_InitTask
+#define GetVersion byname_GetVersion
+#define WaitEvent byname_WaitEvent
+#define InitApp byname_InitApp
+#define fpMath byname_fpMath
 #define MakeProcInstance byname_MakeProcInstance
 #define FreeProcInstance byname_FreeProcInstance
 #define FreeResource byname_FreeResource
@@ -1513,5 +1563,35 @@ static inline void byname_ValidateRect(HWND16 hwnd, FARPTR lpRect) {
 #define SetScrollPos byname_SetScrollPos
 #define SetScrollRange byname_SetScrollRange
 #define ValidateRect byname_ValidateRect
+
+/* Added for segment 34 (the C runtime library). The import table gives FatalExit no argument bytes, so its log entry has none. */
+static inline uint16_t byname_GetModuleFileName(uint16_t hinst, uint32_t name, uint16_t size) {
+  const uint16_t w[] = {hinst, BYNAME_HI(name), BYNAME_LO(name), size};
+  size_t i = harness_log_begin("KERNEL", 49, w, 4);
+  uint16_t r = (GetModuleFileName)(hinst, name, size);
+  harness_log_end(i, r);
+  return r;
+}
+static inline uint32_t byname_GetDOSEnvironment(void) {
+  size_t i = harness_log_begin("KERNEL", 131, NULL, 0);
+  uint32_t r = (GetDOSEnvironment)();
+  harness_log_end(i, r);
+  return r;
+}
+static inline void byname_FatalAppExit(uint16_t action, uint32_t text) {
+  const uint16_t w[] = {action, BYNAME_HI(text), BYNAME_LO(text)};
+  size_t i = harness_log_begin("KERNEL", 137, w, 3);
+  (FatalAppExit)(action, text);
+  harness_log_end(i, 0);
+}
+static inline void byname_FatalExit(int16_t code) {
+  size_t i = harness_log_begin("KERNEL", 1, NULL, 0);
+  (FatalExit)(code);
+  harness_log_end(i, 0);
+}
+#define GetModuleFileName byname_GetModuleFileName
+#define GetDOSEnvironment byname_GetDOSEnvironment
+#define FatalAppExit byname_FatalAppExit
+#define FatalExit byname_FatalExit
 
 #endif /* STARS_HARNESS_BYNAME_H */

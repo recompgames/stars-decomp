@@ -16,10 +16,13 @@ static int64_t days_since_1980(int y, int m, int d) {
   return era * 146097 + doe - 719468 - 3652; /* 1970-01-01 -> 1980-01-01 is 3652 days */
 }
 
+void (*toolhelp_timer_hook)(void);
+
 uint16_t TimerCount(FARPTR lpTimerInfo) {
   int y, mo, d, h, mi, s;
   uint32_t size, ms;
   uint8_t *p;
+  if (toolhelp_timer_hook) toolhelp_timer_hook();
   if (!mem_check(lpTimerInfo, TIMERINFO_SIZE)) return 0;
   p = LIN(lpTimerInfo);
   memcpy(&size, p, 4);

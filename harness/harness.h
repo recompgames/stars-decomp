@@ -82,6 +82,8 @@ typedef struct HLogEntry {
  * stderr). harness_shutdown releases everything including the arena. */
 int harness_init(void);
 int harness_load(const char *exe_path);
+/* Whether the first bytes of a function of the game are no longer those that were loaded: a test double stands there. */
+bool harness_code_changed(uint16_t sel, uint16_t off);
 void harness_shutdown(void);
 
 /* Configuration. harness_set_winflags must be called before harness_load. */
@@ -155,6 +157,10 @@ uint16_t harness_fpcw(void);
 void harness_set_fpcw(uint16_t v);
 uint16_t harness_fpsw(void); /* x87 status word (UC_X86_REG_FPSW) */
 void harness_set_fpsw(uint16_t v);
+/* The register stack of the emulated x87, as an array of Fp80 (runtime/fp80.h; void here keeps SoftFloat out of this header). load empties it and then puts n values on it, v[0] in ST(0); save copies
+ * the values out (room for 8) and returns their number. */
+void harness_fpu_load(const void *values, unsigned n);
+unsigned harness_fpu_save(void *values);
 void harness_stop_emu(void);
 /* Unmasked x87 exceptions (owner decision: FPU_CW_DEFAULT = 0x1330, docs/CONVENTIONS.md).
  * Unicorn computes the IEEE result and sets the status flags but does NOT vector to the

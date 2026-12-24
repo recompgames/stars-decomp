@@ -13,6 +13,7 @@ static const LiveTarget targets[] = {
     {0x2992, 0}, {0x2bb4, 2}, {0x2c60, 1}, {0x2c7c, 2}, {0x2caa, 3}, {0x2f40, 1}, {0x2f88, 3}, {0x305a, 0}, {0x30d8, 1}, {0x3100, 2},
     {0x31c2, 0}, {0x31da, 3}, {0x3244, 2}, {0x32a0, 2}, {0x342a, 3}, {0x35b0, 3}, {0x441e, 1}, {0x444e, 1}, {0x4926, 4}, {0x4c86, 2},
     {0x4fa2, 2}, {0x5028, 3}, {0x50d6, 3}, {0x51cc, 4}, {0x52bc, 2}, {0x538c, 3},
+    {0x53f8, 3}, {0x54ea, 4}, {0x579a, 4}, {0x5836, 3}, {0x5872, 1}, {0x58e4, 1}, {0x5d44, 1}, {0x6340, 1}, {0x6bc0, 1}, {0x71a4, 1},
 };
 
 static void play(void)
@@ -682,7 +683,7 @@ static void whole_game(void)
       case 7: { /* a password that is not given */
         if (is_host) {
           unsigned at = find_block(&turn, 0, BLK_PLANET_13);
-          insert_block(&turn, at, BLK_36, 4, "abcd");
+          insert_block(&turn, at, BLK_PASSWORD, 4, "abcd");
         } else {
           for (unsigned n = 0; n < turn.count; n++) if (turn.block[n].type == BLK_PLAYER && turn.block[n].data[0] == player) memcpy(turn.block[n].data + 12, "abcd", 4);
         }
@@ -1258,6 +1259,185 @@ static void closing(void)
   g_answer = IDOK;
 }
 
+/* ---- blocks, marks and headers of files that are written ---- */
+
+static void written_blocks(void)
+{
+  open_out();
+  for (unsigned n = 0; n < 1024; n++) DS_B(room(0x1000) + n) = (uint8_t)rnd();
+  if (live_want("5836")) {
+    DS_W(g_no_throw) = 1;
+    static const uint16_t sizes[] = {0, 1, 300, 1023};
+    for (unsigned n = 0; n < 4; n++) DIFF(14, 0x5836, FAR_CDECL, room(0x1000), MEM_SEL_DGROUP, sizes[n]);
+    uint16_t handle = DS_W(HANDLE);
+    DS_W(HANDLE) = 77; /* no open file */
+    DIFF(14, 0x5836, FAR_CDECL, room(0x1000), MEM_SEL_DGROUP, 10);
+    DIFF(14, 0x5836, FAR_CDECL, room(0x1000), MEM_SEL_DGROUP, 0);
+    DS_W(HANDLE) = handle;
+    DS_W(g_no_throw) = 0;
+  }
+  if (live_want("579a"))
+    for (unsigned n = 0; n < 60; n++) {
+      static const uint16_t types[] = {BLK_END, BLK_FILE_HEADER, BLK_PLAYER, BLK_SCORE, 63};
+      uint16_t type = types[n % 5], size = (uint16_t)(type == BLK_FILE_HEADER ? 16 : n < 5 ? 0 : rn(1024));
+      if (type == BLK_FILE_HEADER) for (unsigned k = 0; k < 16; k++) DS_B(room(0x1000) + k) = (uint8_t)rnd();
+      DIFF(14, 0x579a, FAR_CDECL, type, size, room(0x1000), MEM_SEL_DGROUP);
+    }
+  if (live_want("53f8")) {
+    uint8_t a = DS_B(0x790), c = DS_B(0x792), high = DS_B(0x81);
+    for (unsigned n = 0; n < 60; n++) {
+      DS_B(0x790) = (uint8_t)rnd(), DS_B(0x792) = (uint8_t)rnd(), DS_B(0x81) = (uint8_t)rnd();
+      DIFF(14, 0x53f8, FAR_CDECL, n % 4 == 3 ? NOBODYS : rn(16), rn(5), rn(2));
+    }
+    DS_B(0x790) = a, DS_B(0x792) = c, DS_B(0x81) = high;
+  }
+  close_file();
+}
+static void file_marks(void)
+{
+  static Blocks file[4], b;
+  static const char *const names[] = {"LIVE.hst", "LIVE.m1", "LIVE.m2", "LIVE.m3"};
+  base_name();
+  for (unsigned k = 0; k < 4; k++) read_blocks(names[k], &file[k]);
+  uint32_t game = DS_D(0x70);
+  for (unsigned i = 0; i < 500; i++) {
+    unsigned k = rn(4);
+    copy_blocks(&b, &file[k]);
+    uint8_t *h = b.block[0].data;
+    *(uint16_ua *)(h + 14) = (uint16_t)rnd();
+    switch (rn(16)) {
+      case 0: *(uint16_ua *)(h + 8) = (uint16_t)rnd(); break;
+      case 1: *(uint16_ua *)(h + 8) = (uint16_t)(0x2000 | (rn(2) ? 0x600 : 0xa40) | rn(32)); break;
+      case 2: *(uint16_ua *)(h + 8) = (uint16_t)(rn(2) ? 0x1a00 : 0x3a00); break;
+      case 3: *(uint16_ua *)(h + 8) = (uint16_t)(rn(2) ? 0x2620 : 0x2a60); break;
+      case 4: h[4] ^= 1; break;
+      case 5: b.block[0].type = 5; break;
+      default: break;
+    }
+    for (unsigned n = 1; n < b.count; n++)
+      if (b.block[n].type == BLK_PLAYER) b.block[n].data[7] = (uint8_t)(rn(3) ? b.block[n].data[7] | 0xe0 | rn(2) << 1 : rnd());
+    write_blocks(names[k], &b);
+    base_name();
+    if (rn(20) == 0) DS_W(0x5764) = 'Z'; /* no such file */
+    if (rn(12) == 0) DS_D(0x70) = 0;
+    DS_W(0x76e) = rn(3) == 0;
+    uint16_t player = k == 0 ? (uint16_t)rn(3) : (uint16_t)(k - 1);
+    if (k != 0 && rn(12) == 0) player = (uint16_t)rn(16); /* whose record may not be in the file */
+    static const uint16_t marks[] = {1, 2, 4, 8, 8, 3};
+    DS_W(HANDLE) = NOBODYS;
+    DIFF(14, 0x54ea, FAR_CDECL, (uint16_t)((k == 0 ? 2 : 3) | (rn(3) ? 0 : 0x2000)), player, marks[rn(6)], rn(12) ? rn(2) : 2);
+    if (DS_W(HANDLE) != NOBODYS) close_file();
+    DS_D(0x70) = game;
+    DS_W(0x76e) = 0;
+  }
+  for (unsigned k = 0; k < 4; k++) write_blocks(names[k], &file[k]);
+}
+
+/* ---- what goes into a player's file ---- */
+
+static uint32_t g_planet_xy_save[1000];
+/* The universe pulled together, so that much is just in or just out of reach. */
+static void close_together(unsigned width)
+{
+  for (unsigned n = 0; n < DS_W(DS_PLANET_COUNT); n++) {
+    uint16_t id = ((struct Planet *)live_planet(n))->id;
+    DS_D(DS_PLANET_XY + 4 * id) = (1000 + rn(width)) | (uint32_t)(1000 + rn(width)) << 16;
+  }
+}
+static void any_sight(unsigned i)
+{
+  static const uint8_t traits[] = {5, 6, 7, 2, 0, 1, 8};
+  unsigned width = i % 4 == 0 ? 40 : 100 + rn(500), planets = DS_W(DS_PLANET_COUNT);
+  for (unsigned p = 0; p < 3; p++) {
+    row(p)[0x4c] = traits[(i + p) % 7];
+    row(p)[0x54] = (uint8_t)((row(p)[0x54] & ~1) | (rn(6) == 0));
+    row(p)[7] = (uint8_t)((row(p)[7] & ~1) | rn(2));
+    for (unsigned k = 0; k < 6; k++) row(p)[0x1a + k] = (uint8_t)rn(27); /* for the scanner of the planets */
+    for (unsigned d = 0; d < 26; d++) {
+      uint32_t table = DS_D((d < 16 ? DS_SHIP_DESIGNS : DS_SB_DESIGNS) + 4 * p);
+      if (table == 0) continue;
+      struct ShipDesign *design = (struct ShipDesign *)LIN(table) + (d < 16 ? d : d - 16);
+      design->flags = (uint8_t)((design->flags & ~1) | rn(2));
+      design->seen_by_players = (uint16_t)(rnd() & rnd());
+      if (d < 16) continue;
+      design->rating = rn(4) == 0 ? 10000 : rn(10001);
+      if (d >= 18) continue; /* the planets below have the first two */
+      design->flags = (uint8_t)((design->flags & ~2) | (rn(8) ? 0 : 2));
+      design->hull = (uint16_t)(32 + rn(5));
+      design->slot_count = 12;
+      design->slots[0] = (struct DesignSlot){.category = 0x200, .item = (uint8_t)rn(7), .count = (uint8_t)(rn(4) != 0)}; /* a stargate */
+    }
+  }
+  close_together(width);
+  for (unsigned n = 0; n < planets; n++) {
+    struct Planet *p = (struct Planet *)live_planet(n);
+    p->owner = (uint16_t)(rn(3) == 0 ? NOBODYS : rn(3));
+    p->flags = (uint8_t)((p->flags & ~3) | rn(4) | (rn(2) << 1));
+    p->info_level = (uint8_t)rn(8);
+    p->starbase = (p->starbase & ~15u) | rn(2);
+    if (p->owner == NOBODYS || DS_D(DS_SB_DESIGNS + 4 * p->owner) == 0) p->flags &= (uint8_t)~2;
+    if (p->owner == NOBODYS) continue;
+    p->surface_cargo[3] = 1 + rn(3000);
+    if (rn(3) == 0) p->installations_2 |= 0x1f000;
+  }
+  for (unsigned n = 0; n < DS_W(DS_FLEET_COUNT); n++) {
+    struct Fleet *f = LIN(live_fleet(n));
+    f->flags = (uint8_t)((f->flags & ~0x35) | rn(2) | (rn(8) ? 0 : 4) | (rn(3) ? 0 : 0x10) | (rn(2) ? 0x20 : 0));
+    f->version = (uint8_t)rn(8);
+    unsigned place = rn(5);
+    const struct Planet *at = (struct Planet *)live_planet(rn(planets));
+    const struct Fleet *other = LIN(live_fleet(rn(DS_W(DS_FLEET_COUNT))));
+    f->planet_id = NOBODYS;
+    f->xy = (1000 + rn(width)) | (uint32_t)(1000 + rn(width)) << 16;
+    if (place <= 1) f->planet_id = at->id, f->xy = DS_D(DS_PLANET_XY + 4 * at->id);
+    if (place == 2) f->planet_id = other->planet_id, f->xy = other->xy;
+    if (f->waypoints != 0 && rn(2)) FLEET_WAYPOINT(f->waypoints, 0)->flags = (uint16_t)((FLEET_WAYPOINT(f->waypoints, 0)->flags & 0xfff0) | 3);
+    if (rn(3) == 0) f->ship_count[rn(16)] = (uint16_t)rn(4);
+    for (unsigned k = 0; k < 16; k++) /* only ships of designs that there are */
+      if (((struct ShipDesign *)LIN(DS_D(DS_SHIP_DESIGNS + 4 * f->owner)))[k].flags & 2) f->ship_count[k] = 0;
+  }
+  some_objects();
+  for (unsigned n = 0; n < DS_W(0x1892); n++) {
+    struct MapObject *o = (struct MapObject *)LIN(DS_D(DS_MAP_OBJECTS)) + n;
+    o->xy = (1000 + rn(width)) | (uint32_t)(1000 + rn(width)) << 16;
+    if (rn(2)) o->seen_by_mask &= 0xfff8;
+    if (n / 6 == 0) o->mine_count = (int32_t)rn(rn(2) ? 400 : 20000);
+    if (rn(2)) o->known_to_mask &= 0xfff8;
+    if (n / 6 == 1 && rn(6)) o->packet_target &= 0x7fff;
+    if (n / 6 == 2) o->wormhole_state &= (uint16_t)(rn(6) ? 0xdfff : 0xffff), o->seen_mask &= (uint16_t)(rn(2) ? 0xfff8 : 0xffff);
+    if (n / 6 == 3 && rn(6)) o->trader_motion &= 0xffef;
+  }
+}
+/* Fleets with all kinds of scanners and cloaks: the ratings of their designs, which 7:0x31a2 takes from the designs while 0x790 has bit 1. */
+static void any_scanners(void)
+{
+  for (unsigned p = 0; p < 3; p++)
+    for (unsigned d = 0; d < 16; d++) {
+      struct ShipDesign *design = (struct ShipDesign *)LIN(DS_D(DS_SHIP_DESIGNS + 4 * p)) + d;
+      unsigned range = rn(4) == 0 ? 0x7ff : rn(400), inner = rn(2) ? 0 : rn(300), left = rn(2) ? 100 : 50 + rn(50);
+      design->rating = range | inner << 11 | left << 22 | (rn(2) ? 0u : rn(4)) << 29;
+    }
+}
+static void sights(void)
+{
+  memcpy(g_planet_xy_save, LINN(DS_PLANET_XY), sizeof g_planet_xy_save);
+  uint8_t flags = DS_B(0x790);
+  for (unsigned i = 0; i < 210; i++) {
+    any_sight(i);
+    any_scanners();
+    DS_B(0x790) = (uint8_t)((flags & ~2) | (i % 5 ? 2 : 0));
+    uint16_t player = (uint16_t)(i % 3);
+    if (live_want("58e4")) DIFF(14, 0x58e4, FAR_CDECL, i % 8 == 7 ? NOBODYS : player);
+    if (live_want("5d44")) DIFF(14, 0x5d44, FAR_CDECL, player);
+    if (live_want("6340")) DIFF(14, 0x6340, FAR_CDECL, player);
+    if (live_want("6bc0")) DIFF(14, 0x6bc0, FAR_CDECL, player);
+    if (live_want("71a4")) DIFF(14, 0x71a4, FAR_CDECL, player);
+    if (live_want("5872")) DIFF(14, 0x5872, FAR_CDECL, i % 8 == 7 ? NOBODYS : player);
+  }
+  DS_B(0x790) = flags;
+  memcpy(LINN(DS_PLANET_XY), g_planet_xy_save, sizeof g_planet_xy_save);
+}
+
 /* The calls that the game made: the files it had open are closed by now, so there is another one to write to. */
 static void calls_of_the_game(void)
 {
@@ -1270,6 +1450,12 @@ static void calls_of_the_game(void)
   if (live_want("5028")) LIVE_FOR(0x5028, 1, LM_ALL) DIFF(14, 0x5028, FAR_CDECL, LA3);
   if (live_want("50d6")) LIVE_FOR(0x50d6, 0, LM_ALL) { open_out(); DIFF(14, 0x50d6, FAR_CDECL, LA3); close_file(); }
   if (live_want("51cc")) LIVE_FOR(0x51cc, 1, LM_ALL) DIFF(14, 0x51cc, FAR_CDECL, LA4);
+  if (live_want("5872")) LIVE_FOR(0x5872, 1, LM_ALL) DIFF(14, 0x5872, FAR_CDECL, LA1);
+  if (live_want("58e4")) LIVE_FOR(0x58e4, 1, LM_ALL) DIFF(14, 0x58e4, FAR_CDECL, LA1);
+  if (live_want("5d44")) LIVE_FOR(0x5d44, 1, LM_ALL) DIFF(14, 0x5d44, FAR_CDECL, LA1);
+  if (live_want("6340")) LIVE_FOR(0x6340, 1, LM_ALL) DIFF(14, 0x6340, FAR_CDECL, LA1);
+  if (live_want("6bc0")) LIVE_FOR(0x6bc0, 1, LM_ALL) DIFF(14, 0x6bc0, FAR_CDECL, LA1);
+  if (live_want("71a4")) LIVE_FOR(0x71a4, 1, LM_ALL) DIFF(14, 0x71a4, FAR_CDECL, LA1);
   if (live_want("35b0")) LIVE_FOR(0x35b0, 0, LM_ALL) { forget_code(); DIFF(14, 0x35b0, FAR_CDECL, LA3); } /* the switches are gone */
 }
 
@@ -1301,12 +1487,18 @@ static void scenarios(void)
   small_ones();
   raw_files();
   if (live_want("2caa") || live_want("2f40") || live_want("2f88")) headers();
+  written_blocks();
+  if (live_want("54ea")) file_marks();
   record_writers();
   if (live_want("35b0") || live_want("441e")) game_files();
   if (live_want("444e") || live_want("5028") || live_want("51cc")) {
     load("hst");
     if (live_want("444e")) battles();
     seen_things();
+  }
+  if (live_want("5872") || live_want("58e4") || live_want("5d44") || live_want("6340") || live_want("6bc0") || live_want("71a4")) {
+    load("hst");
+    sights();
   }
   if (live_want("2992")) closing();
   load("m1");

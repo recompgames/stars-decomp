@@ -7,17 +7,21 @@
 #include <stddef.h>
 #include <string.h>
 
+#include "runtime/commdlg.h"
 #include "runtime/ctl.h"
 #include "runtime/dialog.h"
 #include "runtime/kernel.h"
 #include "runtime/mem.h"
+#include "runtime/menu.h"
 #include "src/pane.h"
 
 /* Places in DGROUP. */
 enum {
   DS_GAME_TITLE = 144, DS_FILE_NAME_FORMAT = 2532 /* "%s.xy" */, DS_CAPTION_RACE = 2542, DS_CAPTION_VICTORY = 2549, DS_NEW_GAME_PLACE = 2684,
   DS_STANDARD_RACES = 3554, DS_RACE_NAMES = 5086, DS_CLOSING_BUTTONS = 5134, DS_PLANET_NAME_NUMBERS = 10728,
-  DS_CHOSEN_RACE = 20916, DS_GAME_FILE_NAME = 22372
+  DS_CHOSEN_RACE = 20916, DS_GAME_FILE_NAME = 22372,
+  DS_RACE_FILE_NAME = 5188, DS_DECEASED = 2688, DS_FORMAT_FILE_NAME = 2700 /* " %s" */, DS_DIGIT = 2704 /* "9" */, DS_PERCENT = 2706, DS_PLURAL_ENDING = 2708,
+  DS_CAPTION_GAME_NAME = 2710, DS_COMPUTER_LEVELS = 2674, DS_COMPUTER_KINDS = 2626, DS_LAST_DIRECTORY = 530
 };
 /* The game flags: g_game_flags, and g_game_flags_high. */
 enum {
@@ -102,7 +106,7 @@ uint16_t add_starting_ship(uint16_t player, uint16_t planet, uint16_t design, ui
 
 enum { PLANET_REMOVED = -100 /* as y, until the table is packed */ };
 static PointUA *place_of(uint16_t planet) { return &NEAR_AT(PointUA, (uint16_t)(DS_PLANET_XY + 4 * planet)); }
-static void sort_planets(int16_t count) { CALL(sort_records, DS_PLANET_XY, count, sizeof(PointUA), ARG32(FN_cb_compare_words)); }
+static void sort_planets(int16_t count) { CALL(crt_qsort, DS_PLANET_XY, count, sizeof(PointUA), ARG32(FN_cb_compare_words)); }
 static int32_t distance_squared(uint32_t a, uint32_t b)
 {
   int16_t dx = diff16((uint16_t)a, (uint16_t)b), dy = diff16((uint16_t)(a >> 16), (uint16_t)(b >> 16));
@@ -432,7 +436,7 @@ static void set_starting_technology(uint16_t player)
   struct Player *row = player_row(player);
   int8_t *level = row->tech_levels;
   row->turn_flags = 0;
-  row->cleared_52 = 0;
+  row->special_parts = 0;
   for (uint16_t field = 0; field < TECH_FIELD_COUNT; field++) {
     level[field] = 0;
     row->tech_progress[field] = 0;
@@ -606,7 +610,7 @@ static void make_starbases(uint16_t player)
     TEMPLATE_BYTES = TEMPLATES * sizeof(struct ShipDesign)
   };
   const uint32_t designs = CALL(heap_alloc, TABLE_BYTES, DESIGN_HEAP), templates = CALL(seg02_ptr_038f);
-  CALL(far_memmove, ARG32(designs), ARG32(templates), TEMPLATE_BYTES);
+  CALL(crt_far_memmove, ARG32(designs), ARG32(templates), TEMPLATE_BYTES);
   memset(LIN(designs + TEMPLATE_BYTES), 0, TABLE_BYTES - TEMPLATE_BYTES);
   struct ShipDesign *first = design_in(designs, FIRST_STARBASE), *second = design_in(designs, SECOND_STARBASE);
   first->total_built = first->total_remaining = 1;
@@ -1066,6 +1070,86 @@ uint16_t create_game(uint16_t only_files)
   return done;
 }
 
+/* ---- the conditions of victory ---- */
+
+static uint8_t *condition_byte(uint16_t header, uint16_t condition) { return &NEAR_AT(struct GameHeader, header).victory_conditions[condition]; }
+
+/* computer_race: the race of a computer player.
+ * Tag: 15:0x694a FUN_1070_694a, FAR CDECL (kind of race, level 0 to 3); DX:AX = far pointer to it in the code segment. */
+DECOMP(15, 0x694a, computer_race, FAR_CDECL)
+uint32_t computer_race(uint16_t kind, uint16_t level)
+{
+  enum { RACES_CS_AT = 97, LEVELS = 4 };
+  return MK_FP(SEG_SEL(15), (uint16_t)((uint16_t)(kind * LEVELS + level) * sizeof(struct Player) + RACES_CS_AT));
+}
+
+/* enable_victory_condition: let a condition of victory count, or not.
+ * Tag: 15:0x6962 FUN_1070_6962, FAR CDECL (header: near pointer, condition, 0 = off); no result. */
+DECOMP(15, 0x6962, enable_victory_condition, FAR_CDECL)
+void enable_victory_condition(uint16_t header, uint16_t condition, uint16_t on)
+{
+  uint8_t *byte = condition_byte(header, condition);
+  *byte = (uint8_t)((*byte & CONDITION_VALUE_MASK) | (on != 0 ? CONDITION_COUNTS : 0));
+}
+
+/* victory_condition_counts: does this condition of victory count?
+ * Tag: 15:0x698a FUN_1070_698a, FAR CDECL (header: near pointer, condition); AX = 1 or 0. */
+DECOMP(15, 0x698a, victory_condition_counts, FAR_CDECL)
+uint16_t victory_condition_counts(uint16_t header, uint16_t condition)
+{
+  return (*condition_byte(header, condition) & CONDITION_COUNTS) != 0;
+}
+
+/* victory_condition_value: the value of a condition of victory.
+ * Tag: 15:0x6a04 FUN_1070_6a04, FAR CDECL (header: near pointer, condition, 0 = as the players see it, else in steps); AX = the value.
+ * No more conditions must be met than are switched on (the technology level and its fields are one); those are always the ones of the game in memory. */
+DECOMP(15, 0x6a04, victory_condition_value, FAR_CDECL)
+uint16_t victory_condition_value(uint16_t header, uint16_t condition, uint16_t in_steps)
+{
+  enum { LEAST_LEVEL = 8, LEAST_FIELDS = 2 };
+  const uint16_t steps = *condition_byte(header, condition) & CONDITION_VALUE_MASK;
+  if (in_steps != 0) return steps;
+  switch (condition) {
+    case CONDITION_PLANETS: return (uint16_t)((steps + 4) * 5);
+    case CONDITION_TECH_LEVEL: return (uint16_t)(steps + LEAST_LEVEL);
+    case CONDITION_TECH_FIELDS: return (uint16_t)(steps + LEAST_FIELDS);
+    case CONDITION_SCORE: return (uint16_t)((steps + 1) * 1000);
+    case CONDITION_SECOND_PLACE: return (uint16_t)((steps + 2) * 10);
+    case CONDITION_CAPACITY:
+    case CONDITION_CAPITAL_SHIPS: return (uint16_t)((steps + 1) * 10);
+    case CONDITION_HIGHEST_SCORE:
+    case CONDITION_YEARS: return (uint16_t)((steps + 3) * 10);
+    case CONDITIONS_NEEDED: {
+      uint16_t on = 0;
+      for (uint16_t other = 0; other < CONDITIONS_NEEDED; other++)
+        if (other != CONDITION_TECH_FIELDS && (*condition_byte(DS_GAME_HEADER, other) & CONDITION_COUNTS) != 0) on++;
+      return steps > on ? on : steps;
+    }
+    default: return steps;
+  }
+}
+
+/* set_victory_value: set the value of a condition of victory, within its limits.
+ * Tag: 15:0x69a2 FUN_1070_69a2, FAR CDECL (header: near pointer, condition, value in steps); AX = the value it got. */
+DECOMP(15, 0x69a2, set_victory_value, FAR_CDECL)
+int16_t set_victory_value(uint16_t header, uint16_t condition, int16_t value)
+{
+  enum { FRAME = 4 };
+  static const uint8_t most[] = {16, 18, 4, 19, 28, 49, 29, 87, 7, 47};
+  FRAME_ENTER_REGS(FRAME, 2);
+  if (value < 0) value = 0;
+  else if (value > most[condition]) value = most[condition];
+  uint8_t *byte = condition_byte(header, condition);
+  *byte = (uint8_t)((*byte & CONDITION_COUNTS) | value);
+  if (condition == CONDITIONS_NEEDED) {
+    const int16_t possible = CALLS(victory_condition_value, header, condition, 0);
+    if (possible != value) *byte = (uint8_t)((*byte & CONDITION_COUNTS) | possible);
+    value = possible;
+  }
+  FRAME_LEAVE();
+  return value;
+}
+
 /* ---- games without questions ---- */
 
 enum { DEFINITION_FRAME = 124, DEFINITION_CURSOR_AT = -28, DEFINITION_CATCH_AT = -50, DEFINITION_NUMBERS_AT = -122 };
@@ -1079,6 +1163,8 @@ static int16_t parse_definition(uint32_t line, uint16_t most) { return CALLS(par
 static void copy_text(uint16_t to, uint32_t from) { strcpy(LINN(to), LIN(from)); }
 static void copy_race(uint16_t player, uint32_t from) { memcpy(player_row(player), LIN(from), sizeof(struct Player)); }
 static uint16_t race_name(uint16_t n) { return NEAR_AT(uint16_ua, DS_RACE_NAMES + 2 * n); }
+static void append_text(uint16_t to, uint16_t from) { strcat(LINN(to), LINN(from)); }
+static uint16_t plural_at(uint16_t race) { return (uint16_t)(race + offsetof(struct Player, plural_name)); }
 static uint16_t name_at(uint16_t player) { return (uint16_t)(row_at(player) + offsetof(struct Player, name)); }
 
 /* Line 2: the size, density and distance of the universe, and a random seed. */
@@ -1160,7 +1246,7 @@ static bool read_victory_line(uint16_t line, int16_t count)
 {
   static const struct { uint8_t condition, step; int16_t least, most; } lines[] = {
       {0, 5, 20, 100}, {1, 1, 8, 26}, {3, 100, 1000, 20000}, {4, 10, 20, 300}, {5, 10, 10, 500}, {6, 10, 10, 300}, {7, 10, 30, 900}, {9, 10, 30, 500}};
-  enum { TECH_LINE = 1, TECH_FIELDS = 2, LEAST_FIELDS = 2, MOST_FIELDS = 6, LAST_LINE = 7, CONDITIONS_NEEDED = 8, MOST_NEEDED = 7, HUNDREDS = 2, SCORE_STEP = 1000 };
+  enum { TECH_LINE = 1, TECH_FIELDS = 2, LEAST_FIELDS = 2, MOST_FIELDS = 6, LAST_LINE = 7, MOST_NEEDED = 7, HUNDREDS = 2, SCORE_STEP = 1000 };
   if (count < 1 || definition_number(0) > (line == LAST_LINE ? MOST_NEEDED : 1)) return false;
   if (definition_number(0) == 0) return true;
   if (count < (line == TECH_LINE ? 3 : 2) || !number_between(1, lines[line].least, lines[line].most)) return false;
@@ -1217,8 +1303,8 @@ static uint16_t player_with_name(uint16_t name, uint16_t count)
   while ((int16_t)player < (int16_t)count && strcmp(LINN(name_at(player)), LINN(name)) != 0) player++;
   return player;
 }
-/* The second player with a name gets the next one that nobody has. */
-static void make_names_different(void)
+/* The second player with a name gets the next one that nobody has; the wizard also sets the plural of it. */
+static void make_names_different(bool with_plural)
 {
   for (uint16_t player = 1; (int16_t)player < (int16_t)g_player_count; player++) {
     if (player_with_name(name_at(player), player) == player) continue;
@@ -1226,6 +1312,9 @@ static void make_names_different(void)
     while (player_with_name(race_name((uint16_t)name), g_player_count) != g_player_count)
       if (++name >= RANDOM_NAMES) name = 0;
     copy_text(name_at(player), ds_far(race_name((uint16_t)name)));
+    if (!with_plural) continue;
+    copy_text(plural_at(row_at(player)), ds_far(race_name((uint16_t)name)));
+    append_text(plural_at(row_at(player)), DS_PLURAL_ENDING);
   }
 }
 
@@ -1236,12 +1325,15 @@ static bool emblem_is_taken(const int16_t *emblems, uint16_t player)
     if (other != player && emblems[other] == emblems[player]) return true;
   return false;
 }
-/* No two players keep the same emblem: one of them, at random, gets another. */
-static void make_emblems_different(void)
+/* No two players keep the same emblem: one of them, at random, gets another. The wizard gives every computer player a new one. */
+static void make_emblems_different(bool renew_computers)
 {
   int16_t emblems[MAX_PLAYERS];
   const int16_t players = (int16_t)g_player_count;
-  for (uint16_t player = 0; player < players; player++) emblems[player] = (int16_t)(player_row(player)->record_flags >> EMBLEM_SHIFT);
+  for (uint16_t player = 0; player < players; player++) {
+    const bool renew = renew_computers && (player_row(player)->status_flags & PLAYER_STATUS_COMPUTER) != 0;
+    emblems[player] = renew ? NO_EMBLEM : (int16_t)(player_row(player)->record_flags >> EMBLEM_SHIFT);
+  }
   for (uint16_t player = 1; player < players; player++) {
     uint16_t other = 0;
     if (emblems[player] == NO_EMBLEM) continue;
@@ -1301,7 +1393,7 @@ uint16_t create_game_from_definition(uint16_t name)
   if (!CATCH_ERRORS(g_catch_buffer)) {
     memset(&NEAR_AT(struct GameHeader, DS_GAME_HEADER), 0, sizeof(struct GameHeader));
     CALL(open_file_to_read, name, OPEN_READ_SHARED);
-    const int16_t size = CALLS(file_length, g_batch_file_handle_maybe);
+    const int16_t size = CALLS(crt_filelength, g_batch_file_handle_maybe);
     if (size >= MOST_BYTES) {
       CALL(report_file_error, FILE_TOO_LARGE);
     } else {
@@ -1314,8 +1406,8 @@ uint16_t create_game_from_definition(uint16_t name)
       const int16_t result = read_definition();
       if (result == DEFINITION_GOOD) {
         check_races();
-        make_names_different();
-        make_emblems_different();
+        make_names_different(false);
+        make_emblems_different(false);
         CALL(create_game, 1);
         done = 1;
       } else if (result != DEFINITION_REFUSED) {
@@ -1338,7 +1430,7 @@ static void delete_tutorial_file(uint16_t format, uint16_t player)
   const uint16_t text = game_text(format);
   _wsprintf(ds_far(DS_TEXT_BUFFER), ds_far(text), MK_FP(rt_ss, rt_sp));
   drop_words(3);
-  CALL(delete_file, DS_TEXT_BUFFER);
+  CALL(crt_remove, DS_TEXT_BUFFER);
 }
 
 /* create_tutorial_game: make the game of the tutorial, which is always the same: a person against one computer player.
@@ -1347,8 +1439,7 @@ DECOMP(15, 0x47f0, create_tutorial_game, FAR_CDECL)
 uint16_t create_tutorial_game(void)
 {
   enum {
-    FRAME = 2, TITLE = 483, ORDERS_FILE = 771, TURN_FILE = 770, PLAYERS = 2, GAME_ID = 9236297, SEED = 1234567890, COMPUTER_KIND = 1, COMPUTER_LEVEL = 0,
-    CONDITION_COUNTS = 128, CONDITION_SCORE = 7, CONDITIONS_NEEDED = 8
+    FRAME = 2, TITLE = 483, ORDERS_FILE = 771, TURN_FILE = 770, PLAYERS = 2, GAME_ID = 9236297, SEED = 1234567890, COMPUTER_KIND = 1, COMPUTER_LEVEL = 0
   };
   FRAME_ENTER_REGS(FRAME, 2);
   memset(&NEAR_AT(struct GameHeader, DS_GAME_HEADER), 0, sizeof(struct GameHeader));
@@ -1359,7 +1450,7 @@ uint16_t create_tutorial_game(void)
   g_game_flags |= GAME_TUTORIAL | GAME_FAST_START | GAME_PUBLIC_SCORES | GAME_NO_RANDOM_EVENTS;
   g_game_id = GAME_ID;
   uint8_t *conditions = NEAR_AT(struct GameHeader, DS_GAME_HEADER).victory_conditions;
-  conditions[CONDITION_SCORE] = CONDITION_COUNTS;
+  conditions[CONDITION_HIGHEST_SCORE] = CONDITION_COUNTS;
   conditions[CONDITIONS_NEEDED] = CONDITION_COUNTS | 1;
   CALL(load_string_near, TITLE, DS_GAME_TITLE);
   copy_race(0, ds_far(DS_STANDARD_RACES));
@@ -1381,10 +1472,10 @@ uint16_t create_tutorial_game(void)
 
 enum { DIALOG_FRAME = 50, DIALOG_BOX_AT = -10, DIALOG_CORNER_AT = -18, DIALOG_PAINT_AT = -50 };
 enum {
-  HELP_BUTTON = 118, HELP_ONE_TOPIC = 1, RACE_LIST = 2074, SIZE_FIRST = 1000, SIZE_LAST = 1004, SIMPLE_DENSITY_FIRST = 200, SIMPLE_DENSITY_LAST = 203,
+  HELP_BUTTON = 118, HELP_ONE_TOPIC = 1, RACE_LIST = 2074, SIZE_FIRST = 1000, SIZE_LAST = 1004, DIFFICULTY_FIRST = 200, DIFFICULTY_LAST = 203,
   DENSITY_FIRST = 1005, DENSITY_LAST = 1008, DISTANCE_FIRST = 1009, DISTANCE_LAST = 1012
 };
-enum { TITLE_DENSITY = 448, TITLE_SIZE = 449, TITLE_RACE = 450, TITLE_ADVANCED_DENSITY = 451, TITLE_DISTANCE = 452, TITLE_ADVANCED = 453, TEXT_ADVANCED = 454 };
+enum { TITLE_DIFFICULTY = 448, TITLE_SIZE = 449, TITLE_RACE = 450, TITLE_DENSITY = 451, TITLE_DISTANCE = 452, TITLE_ADVANCED = 453, TEXT_ADVANCED = 454 };
 
 static RectUA *dialog_box(void) { return &BP_LOCAL(RectUA, DIALOG_BOX_AT); }
 static int16_t line_height(void) { return (int16_t)g_text_line_height; }
@@ -1437,10 +1528,10 @@ static void draw_race_groups(uint16_t window, uint16_t dc)
   draw_group_title(dc, TITLE_ADVANCED);
 }
 
-static void erase_dialog(uint16_t window, uint16_t dc)
+static void erase_dialog(uint16_t window, uint16_t dc, int16_t rect_at)
 {
-  GetClientRect(window, bp_far(DIALOG_CORNER_AT));
-  FillRect(dc, bp_far(DIALOG_CORNER_AT), g_brush_btnface);
+  GetClientRect(window, bp_far(rect_at));
+  FillRect(dc, bp_far(rect_at), g_brush_btnface);
 }
 static bool is_control(uint16_t window, uint16_t control, uint16_t first, uint16_t last)
 {
@@ -1471,37 +1562,44 @@ static void fill_race_list(uint16_t window)
     ask_race_list(list, CB_ADDSTRING, 0, ds_far((uint16_t)(DS_STANDARD_RACES + offsetof(struct Player, name) + i * sizeof(struct Player))));
   ask_race_list(list, CB_SETCURSEL, 0, 0);
 }
+/* Let the race wizard change the race DS:0x51b4; true when the user kept it. */
+static bool edit_chosen_race(uint16_t window, uint16_t in_list)
+{
+  const uint16_t layout = g_race_wizard_layout;
+  const bool kept = CALL16(run_race_wizard, window, 0, in_list) != 0;
+  g_race_wizard_layout = layout;
+  return kept;
+}
 /* Let the race wizard change a copy of the chosen race; it comes back as the last entry of the list. */
 static void customize_race(uint16_t window)
 {
-  const uint16_t list = GetDlgItem(window, RACE_LIST), layout = g_race_wizard_layout;
+  const uint16_t list = GetDlgItem(window, RACE_LIST);
   const uint16_t chosen = (uint16_t)ask_race_list(list, CB_GETCURSEL, 0, 0);
   g_current_turn = chosen; /* the word only holds the choice here */
   const uint16_t race = chosen < STANDARD_RACES ? (uint16_t)(DS_STANDARD_RACES + chosen * sizeof(struct Player)) : g_own_race_at;
   memcpy(&NEAR_AT(struct Player, DS_CHOSEN_RACE), &NEAR_AT(struct Player, race), sizeof(struct Player));
-  if (CALL16(run_race_wizard, window, 0, 1) != 0) {
+  if (edit_chosen_race(window, 1)) {
     if ((int32_t)ask_race_list(list, CB_GETCOUNT, 0, 0) > STANDARD_RACES) ask_race_list(list, CB_DELETESTRING, STANDARD_RACES, 0);
     ask_race_list(list, CB_ADDSTRING, 0, ds_far(DS_CHOSEN_RACE + offsetof(struct Player, name)));
     ask_race_list(list, CB_SETCURSEL, STANDARD_RACES, 0);
     memcpy(&NEAR_AT(struct Player, g_own_race_at), &NEAR_AT(struct Player, DS_CHOSEN_RACE), sizeof(struct Player));
   }
-  g_race_wizard_layout = layout;
   SetFocus(window);
 }
 
-/* SIMPLENEWGAMEDLG: the first dialog of a new game: the size and density of the universe and the race of the player.
+/* SIMPLENEWGAMEDLG: the first dialog of a new game: the difficulty, the size of the universe and the race of the player.
  * Tag: 15:0x4928 SIMPLENEWGAMEDLG, FAR PASCAL (window, message, wParam, lParam), a dialog procedure.
- * The dialog ends with the id of the button; the number of the chosen race is left in g_current_turn. */
+ * The dialog ends with the id of the button; the number of the chosen race is left in g_current_turn, the difficulty in g_planet_density. */
 DECOMP(15, 0x4928, SIMPLENEWGAMEDLG, FAR_PASCAL)
 uint16_t SIMPLENEWGAMEDLG(uint16_t window, uint16_t message, uint16_t wParam, uint32_t lParam)
 {
-  enum { CUSTOMIZE_BUTTON = 210, ADVANCED_BUTTON = 211, FILE_BUTTON = 212, START_BUTTON = 1072, DEFAULT_DENSITY = 201, DEFAULT_SIZE = 1001, HELP_TOPIC = 1002 };
+  enum { CUSTOMIZE_BUTTON = 210, ADVANCED_BUTTON = 211, TUTORIAL_BUTTON = 212, START_BUTTON = 1072, DEFAULT_DIFFICULTY = 201, DEFAULT_SIZE = 1001, HELP_TOPIC = 1002 };
   FRAME_ENTER_REGS(DIALOG_FRAME, 2);
   uint16_t answer = 0;
   switch (message) {
     case WM_PAINT: {
       const uint16_t dc = BeginPaint(window, bp_far(DIALOG_PAINT_AT));
-      draw_group(window, dc, SIMPLE_DENSITY_FIRST, SIMPLE_DENSITY_LAST, TITLE_DENSITY, true);
+      draw_group(window, dc, DIFFICULTY_FIRST, DIFFICULTY_LAST, TITLE_DIFFICULTY, true);
       draw_group(window, dc, SIZE_FIRST, SIZE_LAST, TITLE_SIZE, false);
       draw_race_groups(window, dc);
       EndPaint(window, bp_far(DIALOG_PAINT_AT));
@@ -1509,16 +1607,16 @@ uint16_t SIMPLENEWGAMEDLG(uint16_t window, uint16_t message, uint16_t wParam, ui
       break;
     }
     case WM_ERASEBKGND:
-      erase_dialog(window, wParam);
+      erase_dialog(window, wParam, DIALOG_CORNER_AT);
       answer = 1;
       break;
     case WM_CTLCOLOR:
-      if (is_control(window, (uint16_t)lParam, SIMPLE_DENSITY_FIRST, SIMPLE_DENSITY_LAST) || is_control(window, (uint16_t)lParam, SIZE_FIRST, SIZE_LAST) ||
+      if (is_control(window, (uint16_t)lParam, DIFFICULTY_FIRST, DIFFICULTY_LAST) || is_control(window, (uint16_t)lParam, SIZE_FIRST, SIZE_LAST) ||
           lParam >> 16 == CTLCOLOR_STATIC)
         answer = color_control(wParam);
       break;
     case WM_INITDIALOG:
-      CheckRadioButton(window, SIMPLE_DENSITY_FIRST, SIMPLE_DENSITY_LAST, DEFAULT_DENSITY);
+      CheckRadioButton(window, DIFFICULTY_FIRST, DIFFICULTY_LAST, DEFAULT_DIFFICULTY);
       CheckRadioButton(window, SIZE_FIRST, SIZE_LAST, DEFAULT_SIZE);
       fill_race_list(window);
       CALL(window_place, window, DS_NEW_GAME_PLACE, 1);
@@ -1534,9 +1632,9 @@ uint16_t SIMPLENEWGAMEDLG(uint16_t window, uint16_t message, uint16_t wParam, ui
         answer = 1;
         break;
       }
-      if (wParam != START_BUTTON && wParam != IDCANCEL && wParam != ADVANCED_BUTTON && wParam != FILE_BUTTON) break;
-      if (wParam != FILE_BUTTON) {
-        g_planet_density = checked_button(window, SIMPLE_DENSITY_FIRST, SIMPLE_DENSITY_LAST);
+      if (wParam != START_BUTTON && wParam != IDCANCEL && wParam != ADVANCED_BUTTON && wParam != TUTORIAL_BUTTON) break;
+      if (wParam != TUTORIAL_BUTTON) {
+        g_planet_density = checked_button(window, DIFFICULTY_FIRST, DIFFICULTY_LAST);
         g_universe_size_index = checked_button(window, SIZE_FIRST, SIZE_LAST);
         g_current_turn = (uint16_t)ask_race_list(GetDlgItem(window, RACE_LIST), CB_GETCURSEL, 0, 0);
       }
@@ -1548,6 +1646,16 @@ uint16_t SIMPLENEWGAMEDLG(uint16_t window, uint16_t message, uint16_t wParam, ui
   }
   FRAME_LEAVE();
   return answer;
+}
+
+/* The buttons that end a page of the advanced dialogs; the page ends with the place of its button in the table DS:0x140e. */
+enum { PAGE_CANCEL, PAGE_BACK, PAGE_NEXT, PAGE_FINISH, CLOSING_BUTTONS };
+static uint16_t closing_button_id(uint16_t button) { return NEAR_AT(uint16_ua, DS_CLOSING_BUTTONS + 2 * button); }
+static uint16_t closing_button(uint16_t id)
+{
+  uint16_t button = 0;
+  while (button < CLOSING_BUTTONS && closing_button_id(button) != id) button++;
+  return button;
 }
 
 /* The check boxes of the advanced dialog, in the order of setting_flags. */
@@ -1593,21 +1701,21 @@ static void read_settings(uint16_t window)
 DECOMP(15, 0x4efe, NEWGAMEDLG, FAR_PASCAL)
 uint16_t NEWGAMEDLG(uint16_t window, uint16_t message, uint16_t wParam, uint32_t lParam)
 {
-  enum { FIRST_PAGE = 1, HELP_TOPIC = 1012, CLOSING_BUTTONS = 4 };
+  enum { FIRST_PAGE = 1, HELP_TOPIC = 1012 };
   FRAME_ENTER_REGS(DIALOG_FRAME, 2);
   uint16_t answer = 0;
   switch (message) {
     case WM_PAINT: {
       const uint16_t dc = BeginPaint(window, bp_far(DIALOG_PAINT_AT));
       draw_group(window, dc, SIZE_FIRST, SIZE_LAST, TITLE_SIZE, true);
-      draw_group(window, dc, DENSITY_FIRST, DENSITY_LAST, TITLE_ADVANCED_DENSITY, true);
+      draw_group(window, dc, DENSITY_FIRST, DENSITY_LAST, TITLE_DENSITY, true);
       draw_group(window, dc, DISTANCE_FIRST, DISTANCE_LAST, TITLE_DISTANCE, true);
       EndPaint(window, bp_far(DIALOG_PAINT_AT));
       answer = 1;
       break;
     }
     case WM_ERASEBKGND:
-      erase_dialog(window, wParam);
+      erase_dialog(window, wParam, DIALOG_CORNER_AT);
       answer = 1;
       break;
     case WM_CTLCOLOR:
@@ -1627,8 +1735,7 @@ uint16_t NEWGAMEDLG(uint16_t window, uint16_t message, uint16_t wParam, uint32_t
         answer = 1;
         break;
       }
-      uint16_t button = 0;
-      while (button < CLOSING_BUTTONS && NEAR_AT(uint16_ua, DS_CLOSING_BUTTONS + 2 * button) != wParam) button++;
+      const uint16_t button = closing_button(wParam);
       if (button == CLOSING_BUTTONS) break;
       if (button != 0) read_settings(window);
       CALL(window_place, window, DS_NEW_GAME_PLACE, 0);
@@ -1640,4 +1747,953 @@ uint16_t NEWGAMEDLG(uint16_t window, uint16_t message, uint16_t wParam, uint32_t
   }
   FRAME_LEAVE();
   return answer;
+}
+
+/* ---- the players of a new game ---- */
+
+/* A place of g_new_game_players: what plays there, and which one of its kind. For a computer player the number is its race and its level. */
+enum { PLAYED_BY_NOBODY, PLAYED_BY_STANDARD_RACE, PLAYED_BY_OWN_RACE, PLAYED_BY_COMPUTER, PLAYED_BY_MASK = 3 };
+enum { CHOICE_SHIFT = 2, CHOICE_NUMBER_MASK = 15, CHOICE_COMPUTER_MASK = 7, CHOICE_LEVEL_SHIFT = 5, CHOICE_STEP = 4, NO_CHOICE = -1 };
+enum { RANDOM_RACE = 6 /* of the standard races and of the computer's */, EXPANSION_PLAYER = 7, RANDOM_LEVEL = 4, COMPUTER_KINDS = 7, COMPUTER_LEVELS = 5 };
+enum { RACE_FILE_NAME_BYTES = 13, SHOW_RACE_FILES = 64 /* g_report_flags_maybe: an own race is shown by its file name only */ };
+
+static uint16_t standard_race(uint16_t number) { return (uint16_t)(DS_STANDARD_RACES + number * sizeof(struct Player)); }
+static uint16_t own_race(uint16_t number) { return (uint16_t)(g_own_race_at + number * sizeof(struct Player)); }
+static uint16_t own_race_file(uint16_t number) { return (uint16_t)(g_own_race_files_at + number * RACE_FILE_NAME_BYTES); }
+static uint16_t played_by(uint16_t choice) { return choice & PLAYED_BY_MASK; }
+static uint16_t choice_number(uint16_t choice) { return choice >> CHOICE_SHIFT & CHOICE_NUMBER_MASK; }
+static uint8_t choice_of(uint16_t kind, uint16_t number) { return (uint8_t)(number << CHOICE_SHIFT | kind); }
+
+/* One line of the list of players has a diamond, from y = 6 on. */
+enum { PLAYERS_TOP = 6, LINE_GAP = 4 };
+
+/* The text buffer from the game text `format` and two names (near). */
+static void print_names(uint16_t format, uint16_t first, uint16_t second)
+{
+  push32(ds_far(second));
+  push32(ds_far(first));
+  const uint16_t text = game_text(format);
+  _wsprintf(ds_far(DS_TEXT_BUFFER), ds_far(text), MK_FP(rt_ss, rt_sp));
+  drop_words(4);
+}
+static void print_race(uint16_t race)
+{
+  enum { THE_RACE = 767 };
+  push32(ds_far(plural_at(race)));
+  const uint16_t text = game_text(THE_RACE);
+  _wsprintf(ds_far(DS_TEXT_BUFFER), ds_far(text), MK_FP(rt_ss, rt_sp));
+  drop_words(2);
+}
+
+/* The name of a player of the game that is open, whose settings are only looked at. */
+static void load_known_player(uint16_t dc, uint16_t player)
+{
+  enum { UNKNOWN_PLAYER = 518, DARK_RED = 127, NAME_IS_KNOWN = 1, IS_DEAD = 1 };
+  if ((player_row(player)->status_flags & NAME_IS_KNOWN) == 0) {
+    load_value(UNKNOWN_PLAYER);
+    return;
+  }
+  CALL(format_player_name, player, 1, 1, 1, 0, 0);
+  if ((player_row(player)->turn_flags & IS_DEAD) == 0) return;
+  append_text(DS_TEXT_BUFFER, DS_DECEASED);
+  SetTextColor(dc, DARK_RED);
+}
+/* What is chosen for a place of a new game. */
+static void load_choice(uint16_t choice)
+{
+  enum { RANDOM_TEXT = 517, EXPANSION_TEXT = 519, NO_PLAYER_TEXT = 763, RACE_AND_FILE = 768, COMPUTER_TEXT = 769 };
+  const uint16_t number = choice_number(choice);
+  switch (played_by(choice)) {
+    case PLAYED_BY_NOBODY: load_value(NO_PLAYER_TEXT); break;
+    case PLAYED_BY_STANDARD_RACE:
+      if (number < RANDOM_RACE) print_race(standard_race(number));
+      else load_value(number == RANDOM_RACE ? RANDOM_TEXT : EXPANSION_TEXT);
+      break;
+    case PLAYED_BY_OWN_RACE: {
+      const uint16_t file = own_race_file(number);
+      if (NEAR_AT(uint8_t, file) == 0) {
+        print_race(own_race(number));
+      } else if ((g_report_flags_maybe & SHOW_RACE_FILES) != 0) {
+        push32(ds_far(file));
+        _wsprintf(ds_far(DS_TEXT_BUFFER), ds_far(DS_FORMAT_FILE_NAME), MK_FP(rt_ss, rt_sp));
+        drop_words(2);
+      } else {
+        print_names(RACE_AND_FILE, plural_at(own_race(number)), file);
+      }
+      break;
+    }
+    default:
+      print_names(COMPUTER_TEXT, NEAR_AT(uint16_ua, DS_COMPUTER_KINDS + 2 * (number & CHOICE_COMPUTER_MASK)),
+                  NEAR_AT(uint16_ua, DS_COMPUTER_LEVELS + 2 * (choice >> CHOICE_LEVEL_SHIFT)));
+      break;
+  }
+}
+
+/* draw_new_players: the list of the 16 players on the second page of the new-game wizard.
+ * Tag: 15:0x5f54 FUN_1070_5f54, FAR CDECL (window, dc or 0 for one of its own, not used); no result. */
+DECOMP(15, 0x5f54, draw_new_players, FAR_CDECL)
+void draw_new_players(uint16_t window, uint16_t dc, uint16_t part)
+{
+  enum { FRAME = 30, CLIENT_AT = -20, MARK_AT = -28, WIDEST_LABEL = 776, WIDEST_LENGTH = 11, LABEL = 604, MARGIN = 6 };
+  (void)part;
+  FRAME_ENTER_REGS(FRAME, 2);
+  const bool own_dc = dc == 0;
+  if (own_dc) dc = GetDC(window);
+  GetClientRect(window, bp_far(CLIENT_AT));
+  const uint16_t old_mode = (uint16_t)SetBkMode(dc, TRANSPARENT);
+  use_bold(dc);
+  g_player_marks_x = (uint16_t)(text_width(dc, game_text(WIDEST_LABEL), WIDEST_LENGTH) + 2 * MARGIN);
+  const RectUA *mark = &BP_LOCAL(RectUA, MARK_AT);
+  int16_t y = PLAYERS_TOP;
+  SetRect(bp_far(MARK_AT), (int16_t)g_player_marks_x, y, (int16_t)(g_player_marks_x + line_height() + 1), (int16_t)(line_height() + y + 1));
+  for (uint16_t player = 0; player < MAX_PLAYERS; player++) {
+    if (g_race_wizard_view_only != 0 && (int16_t)player >= (int16_t)g_player_count) break;
+    uint16_t length = print_value(LABEL, (uint16_t)(player + 1));
+    NEAR_AT(uint8_t, DS_TEXT_BUFFER + length++) = ':';
+    NEAR_AT(uint8_t, DS_TEXT_BUFFER + length) = 0;
+    CALL(draw_text_right, dc, (uint16_t)(g_player_marks_x - MARGIN), (uint16_t)y, DS_TEXT_BUFFER, length, 0);
+    CALL(draw_diamond_marker, dc, bp_near(MARK_AT), g_brush_blue);
+    if (g_race_wizard_view_only != 0) load_known_player(dc, player);
+    else load_choice(g_new_game_players[player]);
+    TextOut(dc, (int16_t)(mark->right + MARGIN), y, ds_far(DS_TEXT_BUFFER), (int16_t)strlen(LINN(DS_TEXT_BUFFER)));
+    SetTextColor(dc, g_color_btntext);
+    OffsetRect(bp_far(MARK_AT), 0, (int16_t)(line_height() + LINE_GAP));
+    y = (int16_t)(y + line_height() + LINE_GAP);
+  }
+  SetBkMode(dc, (int16_t)old_mode);
+  if (own_dc) ReleaseDC(window, dc);
+  FRAME_LEAVE();
+}
+
+/* ---- the second page of the wizard: who plays ---- */
+
+enum {
+  PLAYERS_FRAME = 80, PLAYERS_POINT_AT = -4, PLAYERS_WINDOW_AT = -14, PLAYERS_CLICK_AT = -20, PLAYERS_BOX_AT = -30, PLAYERS_MESSAGE_AT = -48, PLAYERS_PAINT_AT = -62,
+  PLAYERS_MENUS_AT = -76
+};
+/* The choices of the menu, without MENU_FIRST. */
+enum { MENU_FIRST = 15000, MENU_END = 15100, MENU_NEW = 0, MENU_OPEN = 1, MENU_EDIT = 2, MENU_NOBODY = 3, MENU_STANDARD = 16, MENU_OWN = 32, MENU_COMPUTER = 48 };
+/* The pop-up menus: standard races, own races, computer players, two that are never made, and the levels for each kind of computer player. */
+enum { STANDARD_MENU, OWN_MENU, COMPUTER_MENU, FIRST_LEVEL_MENU = 5, MENUS_DESTROYED = 6 };
+
+/* The line of the list whose diamond is at this place, -1 when there is none. */
+static int16_t player_mark_at(int16_t x, int16_t y)
+{
+  const int16_t left = (int16_t)g_player_marks_x, size = (int16_t)(line_height() + 1), step = (int16_t)(line_height() + LINE_GAP);
+  if (x < left || x >= (int16_t)(left + size) || y < PLAYERS_TOP) return -1;
+  y = (int16_t)(y - PLAYERS_TOP);
+  return y / step >= MAX_PLAYERS || y % step >= size ? -1 : (int16_t)(y / step);
+}
+
+/* Move the buttons below the list, and make the dialog as high as that takes. */
+static void place_closing_buttons(uint16_t window)
+{
+  enum { BUTTONS = 5, SPACE = 72, GAP = 6, SWP_ONLY_MOVE = 5, SWP_ONLY_SIZE = 6 };
+  const RectUA *box = &BP_LOCAL(RectUA, PLAYERS_BOX_AT), *outside = &BP_LOCAL(RectUA, PLAYERS_WINDOW_AT);
+  int16_t y = (int16_t)(MAX_PLAYERS * line_height() + SPACE);
+  GetWindowRect(GetDlgItem(window, closing_button_id(0)), bp_far(PLAYERS_BOX_AT));
+  const int16_t button_height = (int16_t)(box->bottom - box->top);
+  GetWindowRect(window, bp_far(PLAYERS_WINDOW_AT));
+  const int16_t height = (int16_t)(outside->bottom - outside->top);
+  if ((int16_t)(button_height + y + GAP) <= height) return;
+  for (uint16_t i = 0; i < BUTTONS; i++) {
+    const uint16_t button = GetDlgItem(window, closing_button_id(i));
+    GetWindowRect(button, bp_far(PLAYERS_BOX_AT));
+    MapWindowPoints(0, window, bp_far(PLAYERS_BOX_AT), 2);
+    OffsetRect(bp_far(PLAYERS_BOX_AT), 0, (int16_t)(y - box->top));
+    SetWindowPos(button, 0, box->left, box->top, 0, 0, SWP_ONLY_MOVE);
+  }
+  y = (int16_t)(box->bottom + GAP);
+  GetClientRect(window, bp_far(PLAYERS_BOX_AT));
+  if (height < y) SetWindowPos(window, 0, 0, 0, (int16_t)(outside->right - outside->left), (int16_t)(height - box->bottom + y), SWP_ONLY_SIZE);
+}
+
+static uint16_t *player_menu(uint16_t n) { return &BP_LOCAL(uint16_t, PLAYERS_MENUS_AT + 2 * n); }
+static uint16_t check_mark(bool on) { return on ? MF_CHECKED : 0; }
+/* A menu item with a game text, or with the name of a race. The words of AppendMenu are on the stack while the text is made. */
+static void append_text_item(uint16_t menu, uint16_t flags, uint16_t id, uint16_t number)
+{
+  push16(menu);
+  push16(flags);
+  push16(id);
+  const uint16_t text = game_text(number);
+  drop_words(3);
+  AppendMenu(menu, flags, id, ds_far(text));
+}
+static void append_race_item(uint16_t menu, uint16_t flags, uint16_t id, uint16_t race)
+{
+  push16(menu);
+  push16(flags);
+  push16(id);
+  const uint16_t text = CALL16(format_player_name, 0, 1, 1, 1, 0, race);
+  drop_words(3);
+  AppendMenu(menu, flags, id, ds_far(text));
+}
+
+/* The random race and the expansion player get the check mark of the last race. */
+static void make_standard_menu(uint16_t choice)
+{
+  enum { RANDOM_TEXT = 517, EXPANSION_TEXT = 519, FIRST_ID = MENU_FIRST + MENU_STANDARD };
+  const uint16_t menu = CreatePopupMenu();
+  *player_menu(STANDARD_MENU) = menu;
+  uint16_t mark = 0;
+  for (uint16_t i = 0; i < RANDOM_RACE; i++) {
+    mark = check_mark(choice == choice_of(PLAYED_BY_STANDARD_RACE, i));
+    append_race_item(menu, mark, (uint16_t)(FIRST_ID + i), standard_race(i));
+  }
+  append_text_item(menu, mark, FIRST_ID + RANDOM_RACE, RANDOM_TEXT);
+  append_text_item(menu, mark, FIRST_ID + EXPANSION_PLAYER, EXPANSION_TEXT);
+}
+static void make_own_menu(uint16_t choice)
+{
+  enum { NEW_TEXT = 765, OPEN_TEXT = 766 };
+  const uint16_t menu = CreatePopupMenu();
+  *player_menu(OWN_MENU) = menu;
+  append_text_item(menu, 0, MENU_FIRST + MENU_NEW, NEW_TEXT);
+  append_text_item(menu, 0, MENU_FIRST + MENU_OPEN, OPEN_TEXT);
+  for (uint16_t i = 0; (int16_t)i < (int16_t)g_own_race_count; i++)
+    append_race_item(menu, check_mark(choice == (uint16_t)(i * CHOICE_STEP + PLAYED_BY_OWN_RACE)), (uint16_t)(MENU_FIRST + MENU_OWN + i), own_race(i));
+}
+/* The check marks here belong to a wrong choice: that of the next standard race, not that of the computer player. */
+static void make_computer_menus(uint16_t choice)
+{
+  enum { OFF_BY = CHOICE_STEP + PLAYED_BY_STANDARD_RACE, KIND_MASK = 31, LEVEL_STEP = 8 };
+  const uint16_t menu = CreatePopupMenu();
+  *player_menu(COMPUTER_MENU) = menu;
+  for (uint16_t kind = 0; kind < COMPUTER_KINDS; kind++) {
+    const uint16_t levels = CreatePopupMenu(), marked = (uint16_t)(kind * CHOICE_STEP + OFF_BY);
+    *player_menu((uint16_t)(FIRST_LEVEL_MENU + kind)) = levels;
+    for (uint16_t level = 0; level < COMPUTER_LEVELS; level++)
+      AppendMenu(levels, check_mark(choice == (uint16_t)(marked + (level << CHOICE_LEVEL_SHIFT))), (uint16_t)(MENU_FIRST + MENU_COMPUTER + level * LEVEL_STEP + kind),
+                 ds_far(NEAR_AT(uint16_ua, DS_COMPUTER_LEVELS + 2 * level)));
+    AppendMenu(menu, check_mark((choice & KIND_MASK) == marked) | MF_POPUP, levels, ds_far(NEAR_AT(uint16_ua, DS_COMPUTER_KINDS + 2 * kind)));
+  }
+}
+static uint16_t make_players_menu(uint16_t choice)
+{
+  enum { STANDARD_TEXT = 759, OWN_TEXT = 760, COMPUTER_TEXT = 761, NOBODY_TEXT = 762, EDIT_TEXT = 764 };
+  make_standard_menu(choice);
+  make_own_menu(choice);
+  make_computer_menus(choice);
+  const uint16_t menu = CreatePopupMenu(), kind = played_by(choice);
+  g_recent_file_slot = (uint16_t)NO_CHOICE; /* the word of the last menu command */
+  append_text_item(menu, check_mark(kind == PLAYED_BY_STANDARD_RACE) | MF_POPUP, *player_menu(STANDARD_MENU), STANDARD_TEXT);
+  append_text_item(menu, check_mark(kind == PLAYED_BY_OWN_RACE) | MF_POPUP, *player_menu(OWN_MENU), OWN_TEXT);
+  if (kind == PLAYED_BY_STANDARD_RACE || kind == PLAYED_BY_OWN_RACE) append_text_item(menu, 0, MENU_FIRST + MENU_EDIT, EDIT_TEXT);
+  AppendMenu(menu, MF_SEPARATOR, 0, 0);
+  append_text_item(menu, check_mark(kind == PLAYED_BY_COMPUTER) | MF_POPUP, *player_menu(COMPUTER_MENU), COMPUTER_TEXT);
+  AppendMenu(menu, MF_SEPARATOR, 0, 0);
+  append_text_item(menu, check_mark(kind == PLAYED_BY_NOBODY), MENU_FIRST + MENU_NOBODY, NOBODY_TEXT);
+  return menu;
+}
+/* Show the menu for a player; the item is in g_recent_file_slot, -1 for none. Six handles are destroyed: the menus of the last six computer races
+ * are forgotten, and two of the six are words that nobody has set. */
+static void track_players_menu(uint16_t window, uint16_t choice, bool left_button)
+{
+  const PointUA *click = &BP_LOCAL(PointUA, PLAYERS_CLICK_AT);
+  const MSG16 *message = LIN(bp_far(PLAYERS_MESSAGE_AT));
+  const uint16_t menu = make_players_menu(choice);
+  TrackPopupMenu(menu, (left_button ? TPM_LEFTBUTTON : TPM_RIGHTBUTTON) | TPM_CENTERALIGN, click->x, click->y, 0, window, 0);
+  DestroyMenu(menu);
+  for (uint16_t i = 0; i < MENUS_DESTROYED; i++) DestroyMenu(*player_menu(i));
+  if (PeekMessage(bp_far(PLAYERS_MESSAGE_AT), window, WM_COMMAND, WM_COMMAND, PM_NOYIELD) == 0) return;
+  uint16_t command;
+  memcpy(&command, &message->wParam, sizeof command);
+  if (command >= MENU_FIRST && command < MENU_END) g_recent_file_slot = (uint16_t)(command - MENU_FIRST);
+}
+
+static void keep_own_race(uint16_t number)
+{
+  memcpy(&NEAR_AT(struct Player, own_race(number)), &NEAR_AT(struct Player, DS_CHOSEN_RACE), sizeof(struct Player));
+  copy_text(own_race_file(number), ds_far(DS_RACE_FILE_NAME));
+}
+/* Keep the race DS:0x51b4 as another own race; the result is the choice of it. The original means to use one of the 16 places again that no
+ * player has, but its test never finds one: a seventeenth race is lost. */
+static int16_t add_own_race(void)
+{
+  if ((int16_t)g_own_race_count >= MAX_PLAYERS) return NO_CHOICE;
+  const uint16_t number = g_own_race_count++;
+  keep_own_race(number);
+  return (int16_t)(number << CHOICE_SHIFT | PLAYED_BY_OWN_RACE);
+}
+/* "Edit": a standard race becomes an own race, an own race is changed for all its players. */
+static int16_t edit_race(uint16_t window, uint16_t choice, bool *changed)
+{
+  const bool standard = played_by(choice) == PLAYED_BY_STANDARD_RACE;
+  const uint16_t number = choice >> CHOICE_SHIFT;
+  struct Player *chosen = &NEAR_AT(struct Player, DS_CHOSEN_RACE);
+  memcpy(chosen, &NEAR_AT(struct Player, standard ? standard_race(number) : own_race(number)), sizeof *chosen);
+  if (!standard) copy_text(DS_RACE_FILE_NAME, ds_far(own_race_file(number)));
+  g_player_password = chosen->password;
+  g_password_given = 0;
+  if (CALL16(ask_password) == 0) return NO_CHOICE;
+  if (chosen->password != 0) strcpy((void *)g_race_password_text, (const void *)g_password_text_given);
+  else g_race_password_text[0] = 0;
+  if (!edit_chosen_race(window, 0)) return NO_CHOICE;
+  if (standard) return add_own_race();
+  keep_own_race(number);
+  *changed = true;
+  return (int16_t)choice;
+}
+/* Do what the menu item says; the result is the new choice, or -1. */
+static int16_t do_menu_item(uint16_t window, uint16_t choice, bool *changed)
+{
+  const int16_t item = (int16_t)g_recent_file_slot;
+  switch (item) {
+    case NO_CHOICE: return NO_CHOICE;
+    case MENU_NEW:
+      memcpy(&NEAR_AT(struct Player, DS_CHOSEN_RACE), &NEAR_AT(struct Player, DS_STANDARD_RACES), sizeof(struct Player));
+      return edit_chosen_race(window, 0) ? add_own_race() : NO_CHOICE;
+    case MENU_OPEN: return CALLS(open_game_file, window, 1) > 0 ? add_own_race() : NO_CHOICE;
+    case MENU_EDIT: return edit_race(window, choice, changed);
+    case MENU_NOBODY: return PLAYED_BY_NOBODY;
+    default: break;
+  }
+  if (item >= MENU_COMPUTER) return (int16_t)((item - MENU_COMPUTER) << CHOICE_SHIFT | PLAYED_BY_COMPUTER);
+  if (item >= MENU_OWN) return (int16_t)((item - MENU_OWN) << CHOICE_SHIFT | PLAYED_BY_OWN_RACE);
+  if (item >= MENU_STANDARD) return (int16_t)((item - MENU_STANDARD) << CHOICE_SHIFT | PLAYED_BY_STANDARD_RACE);
+  return NO_CHOICE;
+}
+/* The players are the first places without a gap: nobody at a place clears those behind it, a new player fills the free places before it. */
+static void set_player_choice(uint16_t window, int16_t player, uint8_t choice)
+{
+  g_new_game_players[player] = choice;
+  if (choice == PLAYED_BY_NOBODY) {
+    for (int16_t i = (int16_t)(player + 1); i < MAX_PLAYERS; i++) g_new_game_players[i] = PLAYED_BY_NOBODY;
+  } else {
+    for (int16_t i = (int16_t)(player - 1); i >= 0 && g_new_game_players[i] == PLAYED_BY_NOBODY; i--) g_new_game_players[i] = choice;
+  }
+  InvalidateRect(window, 0, 1);
+}
+static void choose_player(uint16_t window, uint32_t place, bool left_button)
+{
+  BP_LOCAL(uint32_ua, PLAYERS_CLICK_AT) = place;
+  const int16_t player = player_mark_at((int16_t)place, (int16_t)(place >> 16));
+  if (player < 0) return;
+  const uint16_t choice = g_new_game_players[player];
+  ClientToScreen(window, bp_far(PLAYERS_CLICK_AT));
+  track_players_menu(window, choice, left_button);
+  bool changed = false;
+  const int16_t new_choice = do_menu_item(window, choice, &changed);
+  if (new_choice != NO_CHOICE && (changed || new_choice != (int16_t)choice)) set_player_choice(window, player, (uint8_t)new_choice);
+  SetFocus(window);
+}
+
+/* The word that says "draw everything" is on the stack already while BeginPaint sends its messages; the drawing function, called with the window
+ * and the device context only, finds it as its last argument. */
+enum { DRAW_ALL = -1 };
+static uint16_t begin_page_paint(uint16_t window, int16_t paint_at)
+{
+  push16((uint16_t)DRAW_ALL);
+  return BeginPaint(window, bp_far(paint_at));
+}
+static void end_page_paint(uint16_t window, int16_t paint_at)
+{
+  drop_words(1);
+  EndPaint(window, bp_far(paint_at));
+}
+
+/* NEWGAMEDLG2: the second page of the advanced dialogs of a new game: who plays.
+ * Tag: 15:0x55a6 NEWGAMEDLG2, FAR PASCAL (window, message, wParam, lParam), a dialog procedure.
+ * A click on the diamond of a player opens a menu. It ends like the first page (15:0x4efe), but not without a player. */
+DECOMP(15, 0x55a6, NEWGAMEDLG2, FAR_PASCAL)
+uint16_t NEWGAMEDLG2(uint16_t window, uint16_t message, uint16_t wParam, uint32_t lParam)
+{
+  enum { SECOND_PAGE = 2, HELP_TOPIC = 1020, NEED_A_PLAYER = 385, CONTROLS_FIRST = 401, CONTROLS_LAST = 448 };
+  FRAME_ENTER_REGS(PLAYERS_FRAME, 2);
+  uint16_t answer = 0;
+  switch (message) {
+    case WM_PAINT: {
+      const uint16_t dc = begin_page_paint(window, PLAYERS_PAINT_AT);
+      CALL(draw_new_players, window, dc);
+      end_page_paint(window, PLAYERS_PAINT_AT);
+      answer = 1;
+      break;
+    }
+    case WM_ERASEBKGND:
+      erase_dialog(window, wParam, PLAYERS_BOX_AT);
+      answer = 1;
+      break;
+    case WM_CTLCOLOR:
+      if (is_control(window, (uint16_t)lParam, CONTROLS_FIRST, CONTROLS_LAST) || lParam >> 16 == CTLCOLOR_STATIC) answer = color_control(wParam);
+      break;
+    case WM_SETCURSOR:
+      if (g_race_wizard_view_only != 0) break;
+      GetCursorPos(bp_far(PLAYERS_POINT_AT));
+      ScreenToClient(window, bp_far(PLAYERS_POINT_AT));
+      if (player_mark_at(BP_LOCAL(PointUA, PLAYERS_POINT_AT).x, BP_LOCAL(PointUA, PLAYERS_POINT_AT).y) < 0) break;
+      SetCursor(g_cursor_hot_spot);
+      answer = 1;
+      break;
+    case WM_INITDIALOG:
+      CALL(set_new_game_title, window, SECOND_PAGE);
+      place_closing_buttons(window);
+      CALL(window_place, window, DS_NEW_GAME_PLACE, 1);
+      answer = 1;
+      break;
+    case WM_COMMAND: {
+      if (wParam == HELP_BUTTON) {
+        WinHelp(window, ds_far(g_help_file_name), HELP_ONE_TOPIC, HELP_TOPIC);
+        answer = 1;
+        break;
+      }
+      const uint16_t button = closing_button(wParam);
+      if (button == CLOSING_BUTTONS) break;
+      if (button != PAGE_CANCEL && g_new_game_players[0] == PLAYED_BY_NOBODY && g_race_wizard_view_only == 0) {
+        CALL(show_message, NEED_A_PLAYER, MB_ICONHAND);
+        break;
+      }
+      CALL(window_place, window, DS_NEW_GAME_PLACE, 0);
+      EndDialog(window, (int16_t)button);
+      answer = 1;
+      break;
+    }
+    case WM_LBUTTONDOWN:
+    case WM_RBUTTONDOWN:
+      if (g_race_wizard_view_only == 0) choose_player(window, lParam, message == WM_LBUTTONDOWN);
+      break;
+    default: break;
+  }
+  FRAME_LEAVE();
+  return answer;
+}
+
+/* ---- the third page of the wizard: the conditions of victory ---- */
+
+enum { VICTORY_BOX_FIRST = 291, VICTORY_BOXES = 7, VICTORY_BOX_LAST = VICTORY_BOX_FIRST + VICTORY_BOXES - 1 };
+enum { ARROW_UP = BUTTON_UP | BUTTON_NO_SHAFT | BUTTON_FLAT, ARROW_DOWN = BUTTON_DOWN | BUTTON_NO_SHAFT | BUTTON_FLAT };
+
+/* The check box of a line has this condition; the second line also has the number of fields. */
+static uint16_t condition_of_box(uint16_t box) { return (uint16_t)(box < CONDITION_TECH_FIELDS ? box : box + 1); }
+/* The rectangle of an arrow button: two for each condition, up and down. */
+static uint16_t arrow_at(uint16_t arrow) { return (uint16_t)(g_race_wizard_layout + arrow * sizeof(RectUA)); }
+
+enum { VICTORY_FRAME = 52, VICTORY_CLIENT_AT = -40, VICTORY_LINE_AT = -48 };
+struct VictoryDrawing {
+  uint16_t window, dc;
+  uint16_t part;        /* one condition, or DRAW_ALL */
+  uint16_t disabled;    /* BUTTON_DISABLED or 0 */
+  uint16_t text;        /* the number of the next text */
+  uint16_t condition;
+  int16_t digit, x, y;
+};
+static uint16_t draw_victory_text(struct VictoryDrawing *drawing)
+{
+  const uint16_t length = load_value(drawing->text++);
+  if (drawing->part == (uint16_t)DRAW_ALL) TextOut(drawing->dc, drawing->x, drawing->y, ds_far(DS_TEXT_BUFFER), (int16_t)length);
+  return (uint16_t)text_width(drawing->dc, DS_TEXT_BUFFER, length);
+}
+/* Where the text of a line starts: next to its check box; the last two lines are below the boxes. */
+static void place_victory_line(struct VictoryDrawing *drawing, uint16_t line)
+{
+  enum { GAP = 6, NEEDED_LINE = VICTORY_BOXES };
+  const RectUA *box = &BP_LOCAL(RectUA, VICTORY_LINE_AT);
+  if (line < VICTORY_BOXES) {
+    GetWindowRect(GetDlgItem(drawing->window, (uint16_t)(VICTORY_BOX_FIRST + line)), bp_far(VICTORY_LINE_AT));
+    MapWindowPoints(0, drawing->window, bp_far(VICTORY_LINE_AT), 2);
+    drawing->x = (int16_t)(box->right + 2);
+    drawing->y = (int16_t)((int16_t)(box->bottom - box->top) / 2 - (line_height() >> 1) + box->top);
+    return;
+  }
+  drawing->x = box->left;
+  drawing->y = (int16_t)(box->bottom + GAP + (line == NEEDED_LINE ? 0 : 3 * line_height() / 2));
+}
+static void draw_victory_arrows(const struct VictoryDrawing *drawing)
+{
+  enum { GAP = 4, ABOVE = 3, WIDTH = 15 };
+  const uint16_t up = arrow_at((uint16_t)(2 * drawing->condition)), down = (uint16_t)(up + sizeof(RectUA));
+  RectUA *place = &NEAR_AT(RectUA, up);
+  place->left = (int16_t)(drawing->x + GAP);
+  place->top = (int16_t)(drawing->y - ABOVE);
+  place->right = (int16_t)(place->left + WIDTH);
+  place->bottom = (int16_t)((line_height() >> 1) + place->top + ABOVE);
+  NEAR_AT(RectUA, down) = *place;
+  OffsetRect(ds_far(down), 0, (int16_t)(place->bottom - place->top - 1));
+  if (drawing->part != (uint16_t)DRAW_ALL) return;
+  CALL(draw_button, drawing->dc, up, drawing->disabled | ARROW_UP, 0, 0);
+  CALL(draw_button, drawing->dc, down, drawing->disabled | ARROW_DOWN, 0, 0);
+}
+/* A value right-aligned in its column of `digits`, its arrows, and the text behind them. */
+static void draw_victory_value(struct VictoryDrawing *drawing, uint16_t digits, bool percent)
+{
+  enum { GAP = 4 };
+  int16_t width = (int16_t)(digits * drawing->digit);
+  const uint16_t value = CALL16(victory_condition_value, DS_GAME_HEADER, drawing->condition, 0);
+  print_int(ds_far(DS_TEXT_BUFFER), g_fmt_int, value);
+  if (percent) {
+    width = (int16_t)(width + 3 * drawing->digit / 2);
+    append_text(DS_TEXT_BUFFER, DS_PERCENT);
+  }
+  drawing->x = (int16_t)(drawing->x + width);
+  if (drawing->part == (uint16_t)DRAW_ALL || drawing->condition == drawing->part || drawing->condition == CONDITIONS_NEEDED)
+    CALL(draw_text_right, drawing->dc, (uint16_t)drawing->x, (uint16_t)drawing->y, DS_TEXT_BUFFER, 0, (uint16_t)width);
+  draw_victory_arrows(drawing);
+  drawing->x = (int16_t)(NEAR_AT(RectUA, arrow_at((uint16_t)(2 * drawing->condition))).right + GAP);
+  drawing->x = (int16_t)(drawing->x + draw_victory_text(drawing));
+  drawing->condition++;
+}
+
+/* draw_victory_conditions: the conditions of victory on the third page of the new-game wizard.
+ * Tag: 15:0x64dc FUN_1070_64dc, FAR CDECL (window, dc or 0 for one of its own, a condition or -1 = everything); no result.
+ * With a condition only its value is drawn, and the number of conditions that must be met. The places of the arrow buttons are noted. */
+DECOMP(15, 0x64dc, draw_victory_conditions, FAR_CDECL)
+void draw_victory_conditions(uint16_t window, uint16_t dc, uint16_t part)
+{
+  enum { LINES = 9, VALUES = 2, FIRST_TEXT = 921 };
+  static const struct { uint8_t digits[VALUES]; bool percent; } lines[LINES] = {
+      {{3, 0}, true}, {{2, 1}, false}, {{5, 0}, false}, {{3, 0}, true}, {{3, 0}, false}, {{3, 0}, false}, {{3, 0}, false}, {{1, 0}, false}, {{3, 0}, false}};
+  FRAME_ENTER_REGS(VICTORY_FRAME, 2);
+  const bool own_dc = dc == 0;
+  const uint16_t disabled = g_race_wizard_view_only != 0 ? BUTTON_DISABLED : 0;
+  if (own_dc) dc = GetDC(window);
+  GetClientRect(window, bp_far(VICTORY_CLIENT_AT));
+  const uint16_t old_mode = (uint16_t)SetBkMode(dc, OPAQUE);
+  const uint32_t old_color = SetBkColor(dc, g_color_btnface);
+  use_bold(dc);
+  struct VictoryDrawing drawing = {window, dc, part, disabled, FIRST_TEXT, 0, text_width(dc, DS_DIGIT, 1), 0, 0};
+  for (uint16_t line = 0; line < LINES; line++) {
+    place_victory_line(&drawing, line);
+    drawing.x = (int16_t)(drawing.x + draw_victory_text(&drawing));
+    draw_victory_value(&drawing, lines[line].digits[0], lines[line].percent);
+    if (lines[line].digits[1] != 0) draw_victory_value(&drawing, lines[line].digits[1], false);
+    else drawing.text++;
+  }
+  g_race_wizard_buttons = (uint16_t)(2 * drawing.condition);
+  SetBkColor(dc, old_color);
+  SetBkMode(dc, (int16_t)old_mode);
+  if (own_dc) ReleaseDC(window, dc);
+  FRAME_LEAVE();
+}
+
+/* press_victory_button: change the value of a condition while the mouse button is down on one of its arrows.
+ * Tag: 15:0x6840 FUN_1070_6840, FAR CDECL (window, point: x and y, MK_* keys); AX = 0 when there is no arrow. Shift or Ctrl make steps of five. */
+DECOMP(15, 0x6840, press_victory_button, FAR_CDECL)
+uint16_t press_victory_button(uint16_t window, uint32_t point, uint16_t keys)
+{
+  enum { FRAME = 32, BUTTON_AT = -32, REPEAT = 80, BIG_STEP = 5, MK_SHIFT_OR_CONTROL = 12 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  const int16_t arrow = CALLS(wizard_button_at, ARG32(point));
+  if (arrow < 0) {
+    FRAME_LEAVE();
+    return 0;
+  }
+  const uint16_t condition = (uint16_t)(arrow >> 1);
+  const bool up = (arrow & 1) == 0;
+  CALL(init_button, bp_near(BUTTON_AT), window, 0, arrow_at((uint16_t)arrow), up ? ARROW_UP : ARROW_DOWN, REPEAT, 0, 0, 0);
+  int16_t step = up ? 1 : -1;
+  if ((keys & MK_SHIFT_OR_CONTROL) != 0) step = (int16_t)(step * BIG_STEP);
+  while (CALL16(track_button, bp_near(BUTTON_AT)) != 0) {
+    const uint16_t value = CALL16(victory_condition_value, DS_GAME_HEADER, condition, 1);
+    if (CALL16(set_victory_value, DS_GAME_HEADER, condition, (uint16_t)(value + step)) != value)
+      CALL(draw_victory_conditions, window, BP_LOCAL(struct PushButton, BUTTON_AT).dc, condition);
+  }
+  FRAME_LEAVE();
+  return 1;
+}
+
+/* set_new_game_title: "step ... of 3" in the title of a page; another text when the settings are only looked at.
+ * Tag: 15:0x690e FUN_1070_690e, FAR CDECL (window, page 1 to 3); no result. */
+DECOMP(15, 0x690e, set_new_game_title, FAR_CDECL)
+void set_new_game_title(uint16_t window, uint16_t page)
+{
+  enum { FRAME = 50, FORMAT_AT = -50, FIRST_TITLE = 268 };
+  FRAME_ENTER(FRAME);
+  CALL(load_string_near, (uint16_t)(g_race_wizard_view_only + FIRST_TITLE), bp_near(FORMAT_AT));
+  push16(page);
+  _wsprintf(ds_far(DS_TEXT_BUFFER), bp_far(FORMAT_AT), MK_FP(rt_ss, rt_sp));
+  drop_words(1);
+  SetWindowText(window, ds_far(DS_TEXT_BUFFER));
+  FRAME_LEAVE();
+}
+
+/* NEWGAMEDLG3: the third page of the advanced dialogs of a new game: the conditions of victory.
+ * Tag: 15:0x6286 NEWGAMEDLG3, FAR PASCAL (window, message, wParam, lParam), a dialog procedure.
+ * It ends like the first page (15:0x4efe). A check box that was clicked also updates how many conditions can be asked for. */
+DECOMP(15, 0x6286, NEWGAMEDLG3, FAR_PASCAL)
+uint16_t NEWGAMEDLG3(uint16_t window, uint16_t message, uint16_t wParam, uint32_t lParam)
+{
+  enum { FRAME = 46, POINT_AT = -4, CLIENT_AT = -12, PAINT_AT = -44, THIRD_PAGE = 3, HELP_TOPIC = 1021 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  uint16_t answer = 0;
+  switch (message) {
+    case WM_PAINT: {
+      const uint16_t dc = begin_page_paint(window, PAINT_AT);
+      CALL(draw_victory_conditions, window, dc);
+      end_page_paint(window, PAINT_AT);
+      answer = 1;
+      break;
+    }
+    case WM_ERASEBKGND:
+      erase_dialog(window, wParam, CLIENT_AT);
+      answer = 1;
+      break;
+    case WM_CTLCOLOR:
+      if (is_control(window, (uint16_t)lParam, VICTORY_BOX_FIRST, VICTORY_BOX_LAST) || lParam >> 16 == CTLCOLOR_STATIC) answer = color_control(wParam);
+      break;
+    case WM_SETCURSOR:
+      GetCursorPos(bp_far(POINT_AT));
+      ScreenToClient(window, bp_far(POINT_AT));
+      if (CALLS(wizard_button_at, ARG32(BP_LOCAL(uint32_ua, POINT_AT))) < 0) break;
+      SetCursor(g_cursor_hot_spot);
+      answer = 1;
+      break;
+    case WM_INITDIALOG:
+      CALL(set_new_game_title, window, THIRD_PAGE);
+      for (uint16_t box = 0; box < VICTORY_BOXES; box++) {
+        const uint16_t id = (uint16_t)(VICTORY_BOX_FIRST + box);
+        check_box(window, id, CALL16(victory_condition_counts, DS_GAME_HEADER, condition_of_box(box)) != 0);
+        if (g_race_wizard_view_only != 0) disable_control(window, id);
+      }
+      CALL(window_place, window, DS_NEW_GAME_PLACE, 1);
+      answer = 1;
+      break;
+    case WM_COMMAND: {
+      if (wParam == HELP_BUTTON) {
+        WinHelp(window, ds_far(g_help_file_name), HELP_ONE_TOPIC, HELP_TOPIC);
+        answer = 1;
+        break;
+      }
+      const uint16_t button = closing_button(wParam);
+      if (button != CLOSING_BUTTONS) {
+        CALL(window_place, window, DS_NEW_GAME_PLACE, 0);
+        EndDialog(window, (int16_t)button);
+        answer = 1;
+      } else if (wParam >= VICTORY_BOX_FIRST && wParam <= VICTORY_BOX_LAST) {
+        const uint16_t on = (uint16_t)SendMessage(GetDlgItem(window, wParam), BM_GETCHECK, 0, 0);
+        CALL(enable_victory_condition, DS_GAME_HEADER, condition_of_box((uint16_t)(wParam - VICTORY_BOX_FIRST)), on);
+        CALL(draw_victory_conditions, window, 0, CONDITIONS_NEEDED);
+      }
+      break;
+    }
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDBLCLK:
+      BP_LOCAL(uint32_ua, POINT_AT) = lParam;
+      answer = CALL16(press_victory_button, window, ARG32(lParam), wParam);
+      break;
+    default: break;
+  }
+  FRAME_LEAVE();
+  return answer;
+}
+
+/* ---- a new game from the answers of the user ---- */
+
+enum { EASY, STANDARD, HARDER, EXPERT };
+static bool happens(bool possible, int16_t chances) { return possible && random_number(chances) == 0; }
+
+/* The number of players for the size of the universe; in the harder games it varies. */
+static void choose_player_count(int16_t difficulty)
+{
+  enum { TINY, SMALL, MEDIUM, LARGE, HUGE_UNIVERSE, RARE = 10 };
+  const bool expert = difficulty == EXPERT, hard = difficulty >= HARDER;
+  const int16_t common = (int16_t)(7 - difficulty);
+  uint16_t players;
+  switch (g_universe_size_index) {
+    case TINY: players = happens(expert, 3) ? 3 : 2; break;
+    case SMALL: players = happens(expert, 4) ? 5 : happens(hard, (int16_t)(6 - difficulty)) ? 4 : 3; break;
+    case MEDIUM: players = happens(expert, RARE) ? 9 : happens(expert, RARE) ? 5 : happens(hard, common) ? 8 : happens(hard, common) ? 6 : 7; break;
+    case LARGE:
+      if (happens(expert, RARE)) players = (uint16_t)(random_number(2) + 14);
+      else if (happens(expert, RARE)) players = (uint16_t)(10 - random_number(2));
+      else players = happens(hard, common) ? 13 : happens(hard, common) ? 11 : 12;
+      break;
+    case HUGE_UNIVERSE:
+      if (happens(expert, RARE)) players = (uint16_t)(13 - random_number(3));
+      else players = happens(hard, (int16_t)(9 - difficulty)) ? 14 : happens(hard, common) ? 15 : 16;
+      break;
+    default: return;
+  }
+  g_player_count = players;
+}
+
+/* choose_opponents: the number of players and the computer players of a simple new game.
+ * Tag: 15:0x73a8 FUN_1070_73a8, FAR CDECL (pages of the advanced dialogs that were shown, difficulty); no result.
+ * On the way from page to page of the advanced dialogs it only sets the years before a victory, and that not after the second page. */
+DECOMP(15, 0x73a8, choose_opponents, FAR_CDECL)
+void choose_opponents(int16_t pages, int16_t difficulty)
+{
+  enum { FRAME = 10, SHARES = 6, DIFFICULTIES = 4, SECOND_PAGE = 2 };
+#define COMPUTER(race, level) ((level) << CHOICE_LEVEL_SHIFT | (race) << CHOICE_SHIFT | PLAYED_BY_COMPUTER)
+  /* The players before (count * times + plus) / parts + 1 get this one; the last of a row is for the rest. */
+  static const struct { uint8_t times, plus, parts, choice; } shares[DIFFICULTIES][SHARES] = {
+      {{1, 1, 3, COMPUTER(2, 0)}, {2, 2, 3, COMPUTER(3, 0)}, {5, 5, 6, COMPUTER(1, 0)}, {0, 0, 0, COMPUTER(RANDOM_RACE, 0)}},
+      {{2, 10, 7, COMPUTER(1, 1)}, {3, 3, 7, COMPUTER(0, 1)}, {4, 2, 7, COMPUTER(2, 1)}, {5, 1, 7, COMPUTER(3, 1)}, {6, 0, 7, COMPUTER(4, 1)}, {0, 0, 0, COMPUTER(RANDOM_RACE, RANDOM_LEVEL)}},
+      {{2, 10, 7, COMPUTER(4, 2)}, {3, 3, 7, COMPUTER(1, 2)}, {4, 2, 7, COMPUTER(0, 2)}, {5, 1, 7, COMPUTER(5, 2)}, {6, 0, 7, COMPUTER(6, 2)}, {0, 0, 0, COMPUTER(RANDOM_RACE, RANDOM_LEVEL)}},
+      {{1, 1, 3, COMPUTER(0, 3)}, {6, 5, 12, COMPUTER(5, 3)}, {5, 0, 6, COMPUTER(4, 3)}, {0, 0, 0, COMPUTER(RANDOM_RACE, 3)}}};
+#undef COMPUTER
+  if (pages >= SECOND_PAGE || g_race_wizard_view_only != 0) return;
+  FRAME_ENTER_REGS(FRAME, 2);
+  CALL(set_victory_value, DS_GAME_HEADER, CONDITION_YEARS, (uint16_t)(2 * g_universe_size_index));
+  if (pages < 1) {
+    choose_player_count(difficulty);
+    const int16_t count = (int16_t)g_player_count;
+    for (int16_t player = 1; player < count && (uint16_t)difficulty < DIFFICULTIES; player++) {
+      uint16_t i = 0;
+      while (shares[difficulty][i].parts != 0 && (int16_t)(count * shares[difficulty][i].times + shares[difficulty][i].plus) / shares[difficulty][i].parts + 1 <= player) i++;
+      g_new_game_players[player] = shares[difficulty][i].choice;
+    }
+    for (int16_t player = 1; player < count - 1; player++) {
+      const int16_t other = (int16_t)(random_number((int16_t)(count - player - 1)) + player + 1);
+      const uint8_t choice = g_new_game_players[player];
+      g_new_game_players[player] = g_new_game_players[other];
+      g_new_game_players[other] = choice;
+    }
+  }
+  FRAME_LEAVE();
+}
+
+/* The text in the frame with a zero for every "|". */
+static void split_filter(int16_t at)
+{
+  for (uint8_t *c = &BP_LOCAL(uint8_t, at); *c != 0; c++)
+    if (*c == '|') *c = 0;
+}
+
+/* ask_new_game_name: ask where to write a new game.
+ * Tag: 15:0x7868 FUN_1070_7868, FAR CDECL (name: near pointer to the proposed name or 0, takes the answer); AX = 0 when the user cancelled.
+ * The name always gets the extension xy; a name without an extension gets it without a dot. */
+DECOMP(15, 0x7868, ask_new_game_name, FAR_CDECL)
+uint16_t ask_new_game_name(uint16_t name)
+{
+  enum {
+    FRAME = 844, EXTENSION_AT = -4, DIALOG_AT = -76, FILE_AT = -332, FILTER_AT = -588, TITLE_AT = -844, NAME_BYTES = 256, FILTER_TEXT = 773,
+    FLAGS = OFN_OVERWRITEPROMPT | OFN_HIDEREADONLY | OFN_PATHMUSTEXIST | OFN_NOREADONLYRETURN
+  };
+  FRAME_ENTER_REGS(FRAME, 2);
+  uint8_t *file = &BP_LOCAL(uint8_t, FILE_AT), *extension = &BP_LOCAL(uint8_t, EXTENSION_AT);
+  strcpy((void *)file, name != 0 ? LINN(name) : "");
+  CALL(load_string_near, FILTER_TEXT, bp_near(FILTER_AT));
+  split_filter(FILTER_AT);
+  strcpy((void *)extension, "xy");
+  OPENFILENAME16 *dialog = LIN(bp_far(DIALOG_AT));
+  memset(dialog, 0, sizeof *dialog);
+  dialog->lStructSize = sizeof *dialog;
+  dialog->hwndOwner = g_main_window;
+  dialog->lpstrFilter = bp_far(FILTER_AT);
+  dialog->nFilterIndex = 1;
+  dialog->lpstrFile = bp_far(FILE_AT);
+  dialog->nMaxFile = NAME_BYTES;
+  dialog->lpstrFileTitle = bp_far(TITLE_AT);
+  dialog->nMaxFileTitle = NAME_BYTES;
+  dialog->lpstrInitialDir = ds_far(DS_LAST_DIRECTORY);
+  dialog->lpstrTitle = ds_far(DS_CAPTION_GAME_NAME);
+  dialog->lpstrDefExt = bp_far(EXTENSION_AT);
+  dialog->Flags = FLAGS;
+  const bool answered = GetSaveFileName(bp_far(DIALOG_AT)) != 0;
+  if (answered) {
+    if (dialog->nFileExtension != 0) strcpy((void *)(file + (int16_t)dialog->nFileExtension), (const void *)extension);
+    else strcat((void *)file, (const void *)extension);
+    strcpy(LINN(name), (const void *)file);
+  }
+  FRAME_LEAVE();
+  return answered;
+}
+
+enum {
+  WIZARD_FRAME = 3818, WIZARD_HEADER_AT = -110, WIZARD_LAYOUT_AT = -270, WIZARD_FILES_AT = -478, WIZARD_NAME_AT = -734, WIZARD_RACES_AT = -3806
+};
+static void save_header(void) { memcpy(&BP_LOCAL(struct GameHeader, WIZARD_HEADER_AT), &NEAR_AT(struct GameHeader, DS_GAME_HEADER), sizeof(struct GameHeader)); }
+static void restore_header(void) { memcpy(&NEAR_AT(struct GameHeader, DS_GAME_HEADER), &BP_LOCAL(struct GameHeader, WIZARD_HEADER_AT), sizeof(struct GameHeader)); }
+
+static uint16_t run_dialog(uint16_t window, uint16_t template, uint32_t procedure)
+{
+  const uint32_t instance = MakeProcInstance(procedure, g_app_instance);
+  const uint16_t button = (uint16_t)DialogBox(g_app_instance, template, window, instance);
+  FreeProcInstance(instance);
+  return button;
+}
+
+/* The players of the open game, to look at them. */
+static void list_known_players(void)
+{
+  enum { IS_KNOWN = 1 };
+  for (uint16_t player = 0; (int16_t)player < (int16_t)g_player_count; player++) {
+    if ((player_row(player)->status_flags & IS_KNOWN) == 0) {
+      g_new_game_players[player] = choice_of(PLAYED_BY_STANDARD_RACE, RANDOM_RACE);
+      continue;
+    }
+    g_new_game_players[player] = choice_of(PLAYED_BY_OWN_RACE, player);
+    memcpy(&NEAR_AT(struct Player, own_race(player)), player_row(player), sizeof(struct Player));
+    NEAR_AT(uint8_t, own_race_file(player)) = 0;
+  }
+}
+
+/* The settings before the user has said anything: four players, and the usual conditions of victory. */
+static void set_default_players(void)
+{
+  memset(&NEAR_AT(struct GameHeader, DS_GAME_HEADER), 0, sizeof(struct GameHeader));
+  g_planet_count_in_game = BP_LOCAL(struct GameHeader, WIZARD_HEADER_AT).planet_count;
+  g_player_count = BP_LOCAL(struct GameHeader, WIZARD_HEADER_AT).player_count;
+  g_new_game_players[0] = choice_of(PLAYED_BY_STANDARD_RACE, 0);
+  g_new_game_players[1] = 1 << CHOICE_LEVEL_SHIFT | PLAYED_BY_COMPUTER;
+  g_new_game_players[2] = 1 << CHOICE_LEVEL_SHIFT | 1 << CHOICE_SHIFT | PLAYED_BY_COMPUTER;
+  g_new_game_players[3] = RANDOM_LEVEL << CHOICE_LEVEL_SHIFT | 2 << CHOICE_SHIFT | PLAYED_BY_COMPUTER;
+}
+static void set_default_conditions(void)
+{
+  static const uint8_t conditions[] = {CONDITION_COUNTS | 8, CONDITION_COUNTS | 14, CONDITION_COUNTS | 2, 10, CONDITION_COUNTS | 8, 9, 9, 7, 1};
+  memcpy(NEAR_AT(struct GameHeader, DS_GAME_HEADER).victory_conditions, conditions, sizeof conditions);
+}
+/* The settings of a game from the first, simple dialog: the race that was chosen there, and what the difficulty means; the result is the difficulty. */
+static uint16_t use_simple_settings(void)
+{
+  enum { FIRST_TITLE = 455, SIZES = 5, DISTANT = 2, KEPT_FLAGS = GAME_ONE_PERSON | GAME_TUTORIAL };
+  memset(g_new_game_players, 0, MAX_PLAYERS);
+  if (g_current_turn < STANDARD_RACES) {
+    g_new_game_players[0] = choice_of(PLAYED_BY_STANDARD_RACE, g_current_turn);
+  } else {
+    g_new_game_players[0] = choice_of(PLAYED_BY_OWN_RACE, 0);
+    NEAR_AT(uint8_t, own_race_file(0)) = 0;
+    g_own_race_count = 1;
+  }
+  const uint16_t difficulty = g_planet_density;
+  CALL(choose_opponents, 0, difficulty);
+  g_planet_density = 1;
+  g_starting_distance = (int16_t)difficulty >= HARDER ? DISTANT : 1;
+  g_game_flags = (uint8_t)((g_game_flags & KEPT_FLAGS) | (difficulty == EXPERT ? GAME_COMPUTERS_ALLIED : 0));
+  CALL(load_string_near, (uint16_t)(FIRST_TITLE + difficulty * SIZES + g_universe_size_index), DS_GAME_TITLE);
+  return difficulty;
+}
+
+/* Ask for the name of the game file, in the frame. */
+static bool ask_name(void)
+{
+  enum { PROPOSED_NAME = 772 };
+  CALL(load_string_near, PROPOSED_NAME, bp_near(WIZARD_NAME_AT));
+  return CALL16(ask_new_game_name, bp_near(WIZARD_NAME_AT)) != 0;
+}
+/* The three pages of the advanced dialogs and the question for the name; true when the game is to be made. */
+static bool run_wizard_pages(uint16_t window, uint16_t difficulty)
+{
+  enum { UNIVERSE_DIALOG = 390, PLAYERS_DIALOG = 391, VICTORY_DIALOG = 392 };
+  enum { UNIVERSE_PAGE, PLAYERS_PAGE, VICTORY_PAGE, NAME_PAGE } page = UNIVERSE_PAGE;
+  uint16_t shown = 0, button;
+  for (;;) {
+    switch (page) {
+      case UNIVERSE_PAGE:
+        button = run_dialog(window, UNIVERSE_DIALOG, FN_NEWGAMEDLG);
+        if (button == PAGE_CANCEL) return false;
+        CALL(choose_opponents, shown, difficulty);
+        page = button == PAGE_FINISH ? NAME_PAGE : PLAYERS_PAGE;
+        break;
+      case PLAYERS_PAGE:
+        button = run_dialog(window, PLAYERS_DIALOG, FN_NEWGAMEDLG2);
+        if (button == PAGE_CANCEL) return false;
+        if (shown < PLAYERS_PAGE) shown = PLAYERS_PAGE;
+        CALL(choose_opponents, shown, difficulty);
+        page = button == PAGE_BACK ? UNIVERSE_PAGE : button == PAGE_FINISH ? NAME_PAGE : VICTORY_PAGE;
+        break;
+      case VICTORY_PAGE:
+        button = run_dialog(window, VICTORY_DIALOG, FN_NEWGAMEDLG3);
+        if (button == PAGE_CANCEL) return false;
+        shown = VICTORY_PAGE;
+        page = button == PAGE_BACK ? PLAYERS_PAGE : NAME_PAGE;
+        break;
+      default:
+        if (g_race_wizard_view_only != 0) return false;
+        if (ask_name()) return true;
+        page = UNIVERSE_PAGE;
+        break;
+    }
+  }
+}
+
+/* The record of a player for what was chosen for a place. */
+static void make_standard_player(uint16_t player, uint16_t number)
+{
+  enum { NOBODY_KNOWS = -1 };
+  if (number <= RANDOM_RACE) {
+    copy_race(player, ds_far(standard_race(number)));
+    return;
+  }
+  copy_race(player, ds_far(standard_race((uint16_t)random_number(STANDARD_RACES))));
+  struct Player *row = player_row(player);
+  row->status_flags = (uint8_t)((row->status_flags & ~PLAYER_AI_LEVEL_MASK) | PLAYER_STATUS_COMPUTER | PLAYER_AI_KIND_MASK);
+  row->password = (uint32_t)NOBODY_KNOWS;
+}
+static void make_computer_player(uint16_t player, uint16_t choice)
+{
+  enum { LEVEL_SHIFT = 2, KIND_SHIFT = 5 };
+  uint16_t kind = choice_number(choice) & CHOICE_COMPUTER_MASK, level = choice >> CHOICE_LEVEL_SHIFT;
+  if (level >= RANDOM_LEVEL) level = (uint16_t)random_number(RANDOM_LEVEL);
+  if (kind >= RANDOM_RACE) kind = (uint16_t)random_number(RANDOM_RACE);
+  copy_race(player, computer_race(kind, level));
+  uint8_t *status = &player_row(player)->status_flags;
+  *status = (uint8_t)((*status & ~(PLAYER_AI_LEVEL_MASK | PLAYER_AI_KIND_MASK)) | PLAYER_STATUS_COMPUTER | level << LEVEL_SHIFT | kind << KIND_SHIFT);
+}
+static void make_players(void)
+{
+  uint16_t player = 0;
+  for (; player < MAX_PLAYERS && g_new_game_players[player] != PLAYED_BY_NOBODY; player++) {
+    const uint8_t choice = g_new_game_players[player];
+    switch (played_by(choice)) {
+      case PLAYED_BY_STANDARD_RACE: make_standard_player(player, choice >> CHOICE_SHIFT); break;
+      case PLAYED_BY_OWN_RACE: copy_race(player, ds_far(own_race(choice >> CHOICE_SHIFT))); break;
+      case PLAYED_BY_COMPUTER: make_computer_player(player, choice); break;
+      default: break;
+    }
+  }
+  g_player_count = player;
+}
+/* Close the open game and make the new one. */
+static void start_new_game(void)
+{
+  enum { EXTENSION = 3 };
+  save_header();
+  BP_LOCAL(struct GameHeader, WIZARD_HEADER_AT).turn = 0;
+  CALL(close_game);
+  restore_header();
+  copy_text(DS_GAME_FILE_NAME, bp_far(WIZARD_NAME_AT));
+  NEAR_AT(uint8_t, DS_GAME_FILE_NAME + strlen(LINN(DS_GAME_FILE_NAME)) - EXTENSION) = 0;
+  make_players();
+  check_races();
+  make_names_different(true);
+  make_emblems_different(true);
+  if (g_start_window_busy_maybe == 0) {
+    g_start_window_busy_maybe = 1;
+    DestroyWindow(g_start_window);
+    g_start_window = 0;
+    ShowWindow(g_main_window, SW_SHOW);
+  }
+  CALL(create_game, 0);
+  if (g_current_player == NO_PLAYER) CALL(run_host_mode);
+}
+
+/* new_game_wizard: ask for the settings of a new game and make it, or show the settings of the open one.
+ * Tag: 15:0x6ab2 FUN_1070_6ab2, FAR CDECL (parent window, 1 = only show); no result.
+ * The own races, their file names and the places of the buttons are in the frame of this function; DGROUP points to them. */
+DECOMP(15, 0x6ab2, new_game_wizard, FAR_CDECL)
+void new_game_wizard(uint16_t window, uint16_t view_only)
+{
+  enum { SIMPLE_DIALOG = 209, ADVANCED_BUTTON = 211, TUTORIAL_BUTTON = 212, START_BUTTON = 1072, WIZARD_OPEN = 128 };
+  FRAME_ENTER_REGS(WIZARD_FRAME, 2);
+  g_race_wizard_layout = bp_near(WIZARD_LAYOUT_AT);
+  g_race_wizard_page = NO_PLAYER;
+  g_race_wizard_view_only = view_only;
+  const uint8_t was_open = g_ui_flags_a_maybe & WIZARD_OPEN;
+  g_ui_flags_a_maybe |= WIZARD_OPEN;
+  g_own_race_at = bp_near(WIZARD_RACES_AT);
+  g_own_race_files_at = bp_near(WIZARD_FILES_AT);
+  g_own_race_count = 0;
+  memset(g_new_game_players, 0, MAX_PLAYERS);
+  uint16_t button = ADVANCED_BUTTON, difficulty = 0;
+  if (view_only != 0) {
+    list_known_players();
+  } else {
+    save_header();
+    set_default_players();
+    button = run_dialog(window, SIMPLE_DIALOG, FN_SIMPLENEWGAMEDLG);
+    set_default_conditions();
+    if (button == START_BUTTON || button == ADVANCED_BUTTON) difficulty = use_simple_settings();
+  }
+  if (button == TUTORIAL_BUTTON) {
+    restore_header();
+    CALL(start_tutorial, 0);
+  } else if (button != IDCANCEL && (button == START_BUTTON ? ask_name() : run_wizard_pages(window, difficulty))) {
+    start_new_game();
+  } else if (g_race_wizard_view_only == 0) {
+    restore_header();
+  }
+  g_ui_flags_a_maybe = (uint8_t)((g_ui_flags_a_maybe & ~WIZARD_OPEN) | was_open);
+  FRAME_LEAVE();
 }

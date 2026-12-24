@@ -80,13 +80,13 @@ int16_t wormhole_instability(uint32_t obj)
 }
 
 /* 33:0x1194 (Ghidra FUN_1100_1194), 170 bytes. ENTER 2,0; PUSH SI. A leaf (the local is not
- * exposed). fn_33_1194(flag, player, out): FAR CDECL, flag at [BP+6], player at [BP+8], out (a DS
+ * exposed). learn_special_part(flag, player, out): FAR CDECL, flag at [BP+6], player at [BP+8], out (a DS
  * offset) at [BP+0xA]. ORs flag into the player's word DS:0x5AB6 + 0xC0 * player. For a flag that
  * is a single bit from 2 to 0x800 it stores a packed word (a string pair, high byte 0xC0..0xCF) at
  * DS:out and returns the message number 0x10B (0x10C for flag 0x100, 0x10F for 0x400). Any other
  * flag value stores 0xCC04 and returns 0x10B. */
-DECOMP(33, 0x1194, fn_33_1194, FAR_CDECL)
-uint16_t fn_33_1194(uint16_t flag, int16_t player, uint16_t out)
+DECOMP(33, 0x1194, learn_special_part, FAR_CDECL)
+uint16_t learn_special_part(uint16_t flag, int16_t player, uint16_t out)
 {
   uint16_t off = pl((uint16_t)player, 0x52);
   dwr16(off, (uint16_t)(drd16(off) | flag));
@@ -111,13 +111,13 @@ uint16_t fn_33_1194(uint16_t flag, int16_t player, uint16_t out)
 }
 
 /* 33:0x015a (Ghidra FUN_1100_015a), 70 bytes. PUSH BP; MOV BP,SP; PUSH SI.
- * fn_33_015a(off, seg): FAR CDECL, near-pointer part of a record at [BP+6], segment at [BP+8].
+ * remove_map_object(off, seg): FAR CDECL, near-pointer part of a record at [BP+6], segment at [BP+8].
  * Deletes that record of the map-object array: when it is not the last one the records behind it
  * move down by one (34:0x0c98 memmove, length ((base - off) / 0x12 + count) * 0x12 - 0x12), then
  * the count DS:0x1892 drops by one. (base - off) is a 16-bit difference divided as a signed
  * IDIV. */
-DECOMP(33, 0x015a, fn_33_015a, FAR_CDECL)
-void fn_33_015a(uint16_t off, uint16_t seg)
+DECOMP(33, 0x015a, remove_map_object, FAR_CDECL)
+void remove_map_object(uint16_t off, uint16_t seg)
 {
   FRAME_ENTER_REGS(0, 1);
   uint16_t count = g_map_object_count;
@@ -127,7 +127,7 @@ void fn_33_015a(uint16_t off, uint16_t seg)
     uint16_t q = (uint16_t)(diff / 0x12);
     uint16_t len = (uint16_t)((uint32_t)(uint16_t)(q + g_map_object_count) * 0x12u);
     len = (uint16_t)(len - 0x12);
-    CALL(far_memmove, off, seg, (uint16_t)(off + 0x12), seg, len);
+    CALL(crt_far_memmove, off, seg, (uint16_t)(off + 0x12), seg, len);
   }
   g_map_object_count = (uint16_t)(g_map_object_count - 1);
   FRAME_LEAVE();
@@ -209,7 +209,7 @@ uint32_t create_map_object(int16_t player, int16_t kind)
   }
   if ((int16_t)g_map_object_count > (int16_t)idx) {
     uint16_t len = (uint16_t)((uint32_t)(uint16_t)(g_map_object_count - idx) * 0x12u);
-    CALL(far_memmove, (uint16_t)(off + 0x12), seg, off, seg, len);
+    CALL(crt_far_memmove, (uint16_t)(off + 0x12), seg, off, seg, len);
   }
   g_map_object_count = (uint16_t)(g_map_object_count + 1);
   for (uint16_t i = 0; i < 0x12; i++) wr8(seg, (uint16_t)(off + i), ((const uint8_t *)&rec)[i]);
@@ -341,7 +341,7 @@ uint16_t map_place_crowding(uint32_t obj)
 }
 
 /* 33:0x01a0 (Ghidra FUN_1100_01a0), 310 bytes. ENTER 0x12,0; PUSH DI; PUSH SI. Uses the x87.
- * fn_33_01a0(x, y, r2): FAR CDECL, x at [BP+6], y at [BP+8], r2 (a long, the squared radius) at
+ * count_planets_within(x, y, r2): FAR CDECL, x at [BP+6], y at [BP+8], r2 (a long, the squared radius) at
  * [BP+0xA]; returns the number of planets (DS:0x31BA, x/y word pairs sorted by x, count DS:0x7A)
  * whose squared distance to (x, y) is at most r2. The radius is r = (long)(sqrt(r2) + c) with c the
  * double at DS:0x207C (0.99999..., so r is the square root rounded up): FLD c, FLDZ, FILD r2, FST
@@ -350,8 +350,8 @@ uint16_t map_place_crowding(uint32_t obj)
  * a 32-bit IDIV (a zero span traps in the original: stopped here), clamped to 0..count-1; the scan
  * goes back while x >= x - r, then forward while the planet x <= x + r and the pointer is below
  * the end of the table, counting those with y in range and dx*dx + dy*dy <= r2 (signed 32-bit). */
-DECOMP(33, 0x01a0, fn_33_01a0, FAR_CDECL)
-int16_t fn_33_01a0(int16_t x, int16_t y, int32_t r2)
+DECOMP(33, 0x01a0, count_planets_within, FAR_CDECL)
+int16_t count_planets_within(int16_t x, int16_t y, int32_t r2)
 {
   FRAME_ENTER_REGS(0x12, 2);
   uint32_t cbits[2] = {drd32(0x207c), drd32(0x2080)}; /* the double c, low dword first (little endian) */
@@ -847,7 +847,7 @@ La8a:
   if (di != 0x1000) {                                         /* 0dc4: a plain flag */
     W(-4) = di;
     si = W(-0x1c);
-    di = fn_33_1194(W(-4), (int16_t)W(-0x12), (uint16_t)(rt_bp - 0xe));
+    di = learn_special_part(W(-4), (int16_t)W(-0x12), (uint16_t)(rt_bp - 0xe));
     r = CALL(fleet_picture_code_maybe, si, W(-0x1a), 0);
     es = W(-0x1a);
     CALL(add_message_two_values, owner_of(es, si), di, W(-0xe), (uint16_t)r, 0);
@@ -1087,6 +1087,6 @@ Ldfa:                                                         /* 0dfa: no flag, 
     dx = W(-6);
     dwr16(si, ax);
     dwr16((uint16_t)(si + 2), dx);
-    CALL_ORIG(23, 0x4c50, FAR_CDECL, 1, 0);
+    CALL(do_research, 0);
   }
 }
