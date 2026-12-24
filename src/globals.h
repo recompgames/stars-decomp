@@ -37,8 +37,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_brush_dark_blue (*(uint16_t *)LINN(0x0028))
 /* seg03.c release_all_resources: FreeProcInstance(DS:0x2a) when non-zero */
 #define g_proc_instance_extra_maybe (*(uint32_ua *)LINN(0x002a))
-#define g_DAT_1110_002e (*(uint16_t *)LINN(0x002e))
-#define g_DAT_1110_0030 (*(uint16_t *)LINN(0x0030))
+/* 11:0x3414 and 11:0x0b46: the COLORREF of each player for ship counts and planet names */
+#define g_player_colors ((uint32_ua *)LINN(0x002e))
 /* seg03.c/seg04.c/seg06.c: the setjmp catch buffer of the running file function is registered in DS:0x6E */
 #define g_catch_buffer (*(uint16_t *)LINN(0x006e))
 /* seg04.c:448 and :1314 compare the dword DS:0x70 with ini_game_id (DS:0x2522); it is the first dword of the resident GameHeader block (stars.h BLK_GAME_HEADER, game_id at +0x00) */
@@ -194,8 +194,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_DAT_1110_0534 (*(uint8_t *)LINN(0x0534))
 #define g_DAT_1110_0559 (*(uint16_ua *)LINN(0x0559))
 #define g_DAT_1110_055b (*(uint8_t *)LINN(0x055b))
-/* seg04.c open_game_file: DS:0x55c cleared */
-#define g_game_open_state_maybe (*(uint16_t *)LINN(0x055c))
+/* 11:0x3b0c keeps the show argument of its last XOR drawing, so it is not drawn twice */
+#define g_selection_paths_drawn (*(uint16_t *)LINN(0x055c))
 /* seg13.c low nibble of the view flags DS:0x055e selects the view mode. Also covers the used offsets DS:0x055f (no label of their own; pass 2 reaches them through this macro) */
 #define g_view_flags (*(uint16_t *)LINN(0x055e))
 /* seg13.c percentage compared with DS:0x0560 */
@@ -265,19 +265,28 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_DAT_1110_07f2 (*(uint16_t *)LINN(0x07f2))
 #define g_DAT_1110_07f4 (*(uint16_t *)LINN(0x07f4))
 #define g_DAT_1110_07fc (*(uint8_t *)LINN(0x07fc))
-#define g_DAT_1110_0822 (*(uint16_t *)LINN(0x0822))
-#define g_DAT_1110_0824 (*(uint16_t *)LINN(0x0824))
-#define g_DAT_1110_0826 (*(uint16_t *)LINN(0x0826))
-#define g_DAT_1110_0828 (*(uint16_t *)LINN(0x0828))
-#define g_DAT_1110_082a (*(uint16_t *)LINN(0x082a))
-#define g_DAT_1110_082c (*(uint16_t *)LINN(0x082c))
-#define g_DAT_1110_082e (*(uint16_t *)LINN(0x082e))
-#define g_DAT_1110_0830 (*(uint16_t *)LINN(0x0830))
+/* 10:0x06bc: width last given to the waypoint task list */
+#define g_task_combo_width (*(uint16_t *)LINN(0x0822))
+/* 10:0x06bc: width last given to the list under the waypoint task */
+#define g_task_option_combo_width (*(uint16_t *)LINN(0x0824))
+/* 10:0x06bc: width last given to the list of transport orders */
+#define g_cargo_order_combo_width (*(uint16_t *)LINN(0x0826))
+/* 10:0x1590: width last given to the battle plan list */
+#define g_battle_plan_combo_width (*(uint16_t *)LINN(0x0828))
+/* 10:0x0000: width last given to the waypoint list */
+#define g_waypoint_list_width (*(uint16_t *)LINN(0x082a))
+/* 10:0x0000: height of the waypoint list */
+#define g_waypoint_list_height (*(uint16_t *)LINN(0x082c))
+/* 10:0x1590: width last given to the fleet composition list */
+#define g_composition_list_width (*(uint16_t *)LINN(0x082e))
+/* 10:0x1590: height of the fleet composition list */
+#define g_composition_list_height (*(uint16_t *)LINN(0x0830))
 /* the width the production list was given last; 9:0x1d64 */
 #define g_production_list_width (*(uint16_t *)LINN(0x0832))
 /* the height of the production list; 9:0x1d64 */
 #define g_production_list_height (*(uint16_t *)LINN(0x0834))
-#define g_DAT_1110_0836 (*(uint16_t *)LINN(0x0836))
+/* 10:0x06bc: width last given to the edit box of a transport amount */
+#define g_amount_edit_width (*(uint16_t *)LINN(0x0836))
 /* seg03.c filter_key_message: window compared with the focus; seg04.c frame_on_command GetFocus() */
 #define g_hwnd_text_control_a_maybe (*(uint16_t *)LINN(0x083a))
 /* seg01.c ini GlobalSettings: a 28-character value goes into DS:0x0872, else 0; seg04.c tests it for zero */
@@ -377,10 +386,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 /* seg06.c update_message_controls: comment mode text DS:0xae2 */
 #define g_comment_text_maybe (*(uint16_t *)LINN(0x0ae2))
 #define g_DAT_1110_0b64 (*(uint16_t *)LINN(0x0b64))
-#define g_DAT_1110_0b66 (*(uint16_t *)LINN(0x0b66))
-#define g_DAT_1110_0b68 (*(uint16_t *)LINN(0x0b68))
-#define g_DAT_1110_0b6e (*(uint16_t *)LINN(0x0b6e))
-#define g_DAT_1110_0b70 (*(uint16_t *)LINN(0x0b70))
+/* 10:0x06bc: the unit of each cargo, of fuel and of a percentage */
+#define g_cargo_unit_names ((uint16_t *)LINN(0x0b66))
 #define g_DAT_1110_0b7c (*(uint8_t *)LINN(0x0b7c))
 #define g_DAT_1110_0b86 (*(uint16_t *)LINN(0x0b86))
 #define g_s_increased_1110_0b8a ((uint8_t *)LINN(0x0b8a))
@@ -551,7 +558,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_DAT_1110_1694 (*(uint32_t *)LINN(0x1694))
 #define g_DAT_1110_1698 (*(uint16_t *)LINN(0x1698))
 #define g_DAT_1110_169a (*(uint16_t *)LINN(0x169a))
-#define g_DAT_1110_169c (*(uint16_t *)LINN(0x169c))
+/* 10:0x26b2: the fleet report record DS:0x1684 field +0x18, 0 when it has to be sorted again */
+#define g_fleet_report_sorted (*(uint16_t *)LINN(0x169c))
 #define g_DAT_1110_16ba (*(uint16_t *)LINN(0x16ba))
 #define g_DAT_1110_16bc (*(uint16_t *)LINN(0x16bc))
 #define g_DAT_1110_16c4 (*(uint16_t *)LINN(0x16c4))
@@ -578,8 +586,9 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_DAT_1110_1770 (*(uint16_t *)LINN(0x1770))
 /* 1:0x0b.. allocates 0x800 bytes; 9:0x2ed8 reads the numbers of the player's planets in the order of the planet report */
 #define g_planet_report_order (*(uint32_ua *)LINN(0x1772))
-#define g_DAT_1110_1776 (*(uint16_t *)LINN(0x1776))
-/* stars.h DS_SCORES: far pointer to ScoreRecord[player_count] (0x18 each); 14:0x0508 allocates it, 14:0x35b0 writes BLK_SCORE from it, 23:0x3b78 fills it, 32:0x158e reads it */
+/* 10:0x26b2: far pointer to the indexes of the player's fleets in the order of the fleet report */
+#define g_fleet_report_order (*(uint32_ua *)LINN(0x1776))
+/* stars.h DS_SCORES: far pointer to ScoreRecord[player_count] (0x18 each); 14:0x0508 allocates it, 14:0x35b0 writes BLK_45 from it, 23:0x3b78 fills it, 32:0x158e reads it */
 #define g_score_table (*(uint32_ua *)LINN(0x177a))
 /* seg03.c filter_key_message: ESC destroys the window DS:0x177E */
 #define g_hwnd_dismissible_window_maybe (*(uint16_t *)LINN(0x177e))
@@ -868,7 +877,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_DAT_1110_2642 (*(uint32_ua *)LINN(0x2642))
 /* seg04.c FRAMEWNDPROC WM_CREATE: DS:0x2646 = (DS:0x267a + 12) * 2 */
 #define g_panel_header_height_maybe (*(uint16_t *)LINN(0x2646))
-#define g_DAT_1110_2648 (*(uint16_t *)LINN(0x2648))
+/* 1:init CreatePen 0x007f7f */
+#define g_pen_dark_yellow (*(uint16_t *)LINN(0x2648))
 /* seg04.c WM_SIZE: DS:0x264a / 0x264c = the client size */
 #define g_client_width (*(uint16_t *)LINN(0x264a))
 /* seg04.c WM_SIZE: DS:0x264a / 0x264c = the client size */
@@ -966,7 +976,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_fake_combo_proc_instance (*(uint32_ua *)LINN(0x27be))
 /* seg01.c reads the Misc entry 0x76a of the ini file; 8:0xb1ec tries it first */
 #define g_password_from_ini ((uint8_t *)LINN(0x27c2))
-#define g_DAT_1110_27d4 (*(uint16_t *)LINN(0x27d4))
+/* 1:init CreateSolidBrush 0x00007f */
+#define g_brush_dark_red (*(uint16_t *)LINN(0x27d4))
 #define g_DAT_1110_27d6 (*(uint16_t *)LINN(0x27d6))
 #define g_DAT_1110_27d8 (*(uint16_t *)LINN(0x27d8))
 #define g_DAT_1110_27da (*(uint16_t *)LINN(0x27da))
@@ -975,19 +986,18 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_DAT_1110_27e0 (*(uint8_t *)LINN(0x27e0))
 #define g_DAT_1110_27e5 (*(uint8_t *)LINN(0x27e5))
 #define g_DAT_1110_27e7 (*(uint8_t *)LINN(0x27e7))
-/* seg04.c update_caption_and_panels sets DS:0x27ea/0x27ec to 0x3e8 (1000, the coordinate origin); frame_on_command subtracts it */
-#define g_map_origin_x_maybe (*(uint16_t *)LINN(0x27ea))
-/* seg04.c update_caption_and_panels sets DS:0x27ea/0x27ec to 0x3e8; frame_on_command uses it */
-#define g_map_origin_y_maybe (*(uint16_t *)LINN(0x27ec))
+/* 11:0x0000 WM_VSCROLL: the vertical scroll position of the scanner, in map units */
+#define g_map_scroll_y (*(uint16_t *)LINN(0x27ea))
+/* 11:0x0000 WM_HSCROLL: the horizontal scroll position of the scanner, in map units */
+#define g_map_scroll_x (*(uint16_t *)LINN(0x27ec))
 /* seg03.c 3:0x054c: system colour 5 (COLOR_WINDOW) cached in DS:0x27EE. Also covers the used offsets DS:0x27f0 (no label of their own; pass 2 reaches them through this macro) */
 #define g_color_window (*(uint32_ua *)LINN(0x27ee))
 /* seg16.c MERGEFLEETSDLG: DS:0x27f2 fleets to choose from */
 #define g_merge_fleet_count (*(uint16_t *)LINN(0x27f2))
 /* seg01.c HistoryInfo: day number 31 * (12 * year + month) + day stored in DS:0x27f4; seg04.c save_settings writes it */
 #define g_history_day (*(uint16_t *)LINN(0x27f4))
-#define g_DAT_1110_27f6 (*(uint16_t *)LINN(0x27f6))
-#define g_DAT_1110_27f8 (*(uint16_t *)LINN(0x27f8))
-#define g_DAT_1110_27fa (*(uint16_t *)LINN(0x27fa))
+/* 1:init blue, dark green and yellow brushes: the bars of the three minerals (11:0x0b46) */
+#define g_mineral_brushes ((uint16_t *)LINN(0x27f6))
 #define g_DAT_1110_27fc (*(uint16_t *)LINN(0x27fc))
 #define g_DAT_1110_27fe (*(uint16_t *)LINN(0x27fe))
 #define g_DAT_1110_2800 (*(uint32_t *)LINN(0x2800))
@@ -1039,8 +1049,10 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_font_arial_7pt (*(uint16_t *)LINN(0x2938))
 /* seg01.c fn_01_08a4: 6 pt font of name 0, cell height in DS:0x2678 */
 #define g_font_arial_6pt (*(uint16_t *)LINN(0x293a))
-#define g_DAT_1110_293c (*(uint16_t *)LINN(0x293c))
-#define g_DAT_1110_293e (*(uint16_t *)LINN(0x293e))
+/* 1:init CreatePen 0x7f007f */
+#define g_pen_purple (*(uint16_t *)LINN(0x293c))
+/* 1:init CreatePen 0x00ffff */
+#define g_pen_yellow (*(uint16_t *)LINN(0x293e))
 /* seg01.c cursors table: resource 0x104; seg04.c hit_test_dividers returns it on a horizontal bar only */
 #define g_cursor_divider_horizontal (*(uint16_t *)LINN(0x2940))
 #define g_DAT_1110_2942 (*(uint16_t *)LINN(0x2942))
@@ -1051,7 +1063,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_DAT_1110_294e (*(uint32_ua *)LINN(0x294e))
 /* seg01.c procs table: MakeProcInstance of 13:0x1508 FAKECEPROC; seg13.c TBWNDPROC subclasses the combo box child with it */
 #define g_fake_ce_proc_instance (*(uint32_ua *)LINN(0x29c2))
-#define g_DAT_1110_29c6 (*(uint16_t *)LINN(0x29c6))
+/* 11:0x0000 SB_PAGEUP and SB_PAGEDOWN move the scanner by this much */
+#define g_map_scroll_page (*(uint16_t *)LINN(0x29c6))
 /* seg13.c 13:tooltip_update: the item rectangle DS:0x29c8 */
 #define g_tooltip_item_rect (*(uint32_t *)LINN(0x29c8))
 /* seg13.c tooltip_update: the item rectangle's right and bottom (rect + 4) kept in DS:0x29cc */
@@ -1210,7 +1223,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_ai_threshold2_2_maybe (*(uint8_t *)LINN(0x4a62))
 /* seg21.c 21:0x0000: min(DS:0x4a62 / 2 - 1, 3) */
 #define g_ai_threshold2_3_maybe (*(uint8_t *)LINN(0x4a63))
-#define g_DAT_1110_4a64 (*(uint16_t *)LINN(0x4a64))
+/* 11:0x0000 SB_LINEUP and SB_LINEDOWN move the scanner by this much */
+#define g_map_scroll_line (*(uint16_t *)LINN(0x4a64))
 #define g_DAT_1110_4a66 (*(uint16_t *)LINN(0x4a66))
 /* seg03.c 3:0x054c: system colour 8 cached in DS:0x4AC0; seg13.c tooltip text colour. Also covers the used offsets DS:0x4ac2 (no label of their own; pass 2 reaches them through this macro) */
 #define g_color_windowtext (*(uint32_t *)LINN(0x4ac0))
@@ -1344,13 +1358,14 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_DAT_1110_4c54 (*(uint16_t *)LINN(0x4c54))
 /* seg01.c LoadAccelerators(0x438) -> DS:0x4c72; seg03.c message loop picks it when DS:0x312 is set */
 #define g_accel_table_alt (*(uint16_t *)LINN(0x4c72))
-/* seg01.c LoadBitmap(string 0x656); seg05.c 5:0x344a draw_cycle_button selects it into a memory DC */
-#define g_bitmap_cycle_button (*(uint16_t *)LINN(0x4c74))
+/* 1:init LoadBitmap ScannerBmp: the sprite sheet of the scanner */
+#define g_bitmap_scanner (*(uint16_t *)LINN(0x4c74))
 /* seg13.c 13:0x09ae: bit mask of 4 values, 0xf = all; seg01.c ini value & 0xf */
 #define g_map_set_mask (*(uint16_t *)LINN(0x4c76))
 #define g_DAT_1110_4c78 (*(uint32_t *)LINN(0x4c78))
 #define g_DAT_1110_4c7c (*(uint32_t *)LINN(0x4c7c))
-#define g_DAT_1110_4c80 (*(uint16_t *)LINN(0x4c80))
+/* 1:init LoadCursor ScannerCur */
+#define g_cursor_scanner (*(uint16_t *)LINN(0x4c80))
 #define g_DAT_1110_4c82 (*(uint16_t *)LINN(0x4c82))
 /* seg04.c WM_COMMAND 0x3a98..0x3afb: DS:0x4c84 = id - 0x3a98 (a recent-file slot) */
 #define g_recent_file_slot (*(uint16_t *)LINN(0x4c84))
@@ -1362,11 +1377,12 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_palette_source_maybe (*(uint16_t *)LINN(0x4d8e))
 /* seg01.c pattern_brush(string 0x60a); seg04.c FRAMEWNDPROC WM_LBUTTONDOWN selects it while a panel divider is dragged */
 #define g_brush_divider_drag (*(uint16_t *)LINN(0x4d92))
-#define g_DAT_1110_4d94 (*(uint16_t *)LINN(0x4d94))
+/* 1:init LoadCursor OpenGrabCur */
+#define g_cursor_open_grab (*(uint16_t *)LINN(0x4d94))
 /* seg19.c planets (table DS:0xb6 */
 #define g_planet_count (*(uint16_t *)LINN(0x4d96))
-/* seg01.c LoadBitmap(0x58); checked non-zero and deleted (seg03.c). Game meaning unknown: no code in src/ selects it */
-#define g_bitmap_res_58 (*(uint16_t *)LINN(0x4d98))
+/* 1:init LoadBitmap resource 0x58: the fleet arrows and trader sprites 11:0x0b46 draws */
+#define g_bitmap_map_sprites (*(uint16_t *)LINN(0x4d98))
 #define g_DAT_1110_4d9a (*(uint16_t *)LINN(0x4d9a))
 #define g_DAT_1110_4d9c (*(uint16_t *)LINN(0x4d9c))
 /* seg06.c WM_CREATE: four BUTTON children DS:0x4d9e..0x4da4: previous */
@@ -1432,13 +1448,14 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_DAT_1110_534e (*(uint8_t *)LINN(0x534e))
 #define g_DAT_1110_534f (*(uint8_t *)LINN(0x534f))
 #define g_DAT_1110_5352 (*(uint8_t *)LINN(0x5352))
-#define g_DAT_1110_5380 (*(uint16_t *)LINN(0x5380))
+/* 1:init CreateSolidBrush 0x007f7f */
+#define g_brush_dark_yellow (*(uint16_t *)LINN(0x5380))
 #define g_DAT_1110_5382 (*(uint16_t *)LINN(0x5382))
 #define g_DAT_1110_5384 (*(uint8_t *)LINN(0x5384))
 #define g_DAT_1110_5386 (*(uint8_t *)LINN(0x5386))
 #define g_DAT_1110_5388 (*(uint8_t *)LINN(0x5388))
-/* seg13.c item 0xf edits the bits DS:0x538e (8) */
-#define g_map_option_bits (*(uint16_t *)LINN(0x538e))
+/* 11:0x3638 bit per hull class: only these ships of other players are counted when the class filter is on */
+#define g_filter_enemy_classes (*(uint16_t *)LINN(0x538e))
 /* seg03.c credits WM_INITDIALOG/WM_TIMER: DS:0x5390 pixel offset */
 #define g_credits_pixel_offset (*(uint16_t *)LINN(0x5390))
 #define g_DAT_1110_5392 (*(uint16_t *)LINN(0x5392))
@@ -1517,8 +1534,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_color_brushes ((uint16_t *)LINN(0x54a8))
 #define g_DAT_1110_54e8 (*(uint16_t *)LINN(0x54e8))
 #define g_DAT_1110_54ea (*(uint8_t *)LINN(0x54ea))
-/* seg13.c item 0xd edits the layers DS:0x54ec (16 bits) */
-#define g_map_layers (*(uint16_t *)LINN(0x54ec))
+/* 11:0x3638 bit per design slot: only these ships are counted when the design filter of the view is on */
+#define g_filter_own_designs (*(uint16_t *)LINN(0x54ec))
 /* seg01.c fn_01_08a4: cell_height of the font DS:0x4a5a */
 #define g_cell_height_10pt (*(uint16_t *)LINN(0x54ee))
 #define g_DAT_1110_54f0 (*(uint16_t *)LINN(0x54f0))
@@ -1532,7 +1549,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_palette (*(uint16_t *)LINN(0x54f8))
 /* the ShipLB list box; 9:0x0000 */
 #define g_waypoint_list (*(uint16_t *)LINN(0x54fa))
-#define g_DAT_1110_54fc (*(uint16_t *)LINN(0x54fc))
+/* 1:init CreateSolidBrush 0x00ff00 */
+#define g_brush_scanner_green (*(uint16_t *)LINN(0x54fc))
 /* seg06.c WM_CREATE: edit control DS:0x54fe for long messages */
 #define g_hwnd_msg_long_edit (*(uint16_t *)LINN(0x54fe))
 #define g_DAT_1110_5500 (*(uint16_t *)LINN(0x5500))
@@ -1543,7 +1561,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_message_filter ((uint8_t *)LINN(0x5508))
 /* seg16.c /seg19.c: count DS:0x553A of the fleet pointer table DS:0xBA */
 #define g_fleet_count (*(uint16_t *)LINN(0x553a))
-#define g_DAT_1110_553c (*(uint16_t *)LINN(0x553c))
+/* 1:init CreatePen 0x007f00 */
+#define g_pen_dark_green (*(uint16_t *)LINN(0x553c))
 /* seg06.c 6:0x7778 format_message expands a message into DS:0x553e */
 #define g_message_text_buffer (*(uint8_t *)LINN(0x553e))
 #define g_DAT_1110_553f (*(uint8_t *)LINN(0x553f))
@@ -1575,17 +1594,18 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_hwnd_order_button (*(uint16_t *)LINN(0x573c))
 /* 9:0x651e: records at DS:0x98c */
 #define g_foreign_transfer_count (*(uint16_t *)LINN(0x573e))
-/* seg01.c fn_01_0000: DS:0x5740 cleared between the two pen groups */
-#define g_pen_none_maybe (*(uint16_t *)LINN(0x5740))
+/* 11:0x0b46 makes it: the pen of the penetrating scanner circles */
+#define g_pen_scan_range (*(uint16_t *)LINN(0x5740))
 #define g_DAT_1110_5742 (*(uint16_t *)LINN(0x5742))
 #define g_DAT_1110_5744 (*(uint16_t *)LINN(0x5744))
 #define g_DAT_1110_5746 (*(uint16_t *)LINN(0x5746))
 #define g_DAT_1110_5748 (*(uint16_t *)LINN(0x5748))
 #define g_DAT_1110_574a (*(uint16_t *)LINN(0x574a))
 #define g_DAT_1110_574c (*(uint16_t *)LINN(0x574c))
-#define g_DAT_1110_574e (*(uint16_t *)LINN(0x574e))
-/* seg01.c fn_01_0000: DS:0x5750 cleared between the two brush groups */
-#define g_brush_none_maybe (*(uint16_t *)LINN(0x5750))
+/* 1:init CreatePen 0x0000ff */
+#define g_pen_red (*(uint16_t *)LINN(0x574e))
+/* 11:0x0b46 makes it: the brush of the penetrating scanner circles */
+#define g_brush_scan_range (*(uint16_t *)LINN(0x5750))
 #define g_DAT_1110_5752 (*(uint16_t *)LINN(0x5752))
 #define g_DAT_1110_5754 (*(uint16_t *)LINN(0x5754))
 #define g_DAT_1110_5756 (*(uint16_t *)LINN(0x5756))
@@ -1598,7 +1618,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_DAT_1110_5763 (*(uint8_t *)LINN(0x5763))
 /* seg03.c DS:0x5764 is the game file name; seg01.c ini key File1 copied to it */
 #define g_game_file_name (*(uint16_t *)LINN(0x5764))
-#define g_DAT_1110_5864 (*(uint16_t *)LINN(0x5864))
+/* 1:init LoadCursor ScannerAdd */
+#define g_cursor_scanner_add (*(uint16_t *)LINN(0x5864))
 /* seg03.c/seg04.c/seg13.c: _wsprintf(DS:0x5866. Also covers the used offsets DS:0x5867 (no label of their own; pass 2 reaches them through this macro) */
 #define g_text_buffer (*(uint16_t *)LINN(0x5866))
 /* seg01.c cleared before the HistoryInfo date parse; seg04.c update_main_menu writes 0x20; seg01.c reads the Selection number from it */
@@ -1627,28 +1648,31 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_toolbar_sel_b_aux_maybe (*(uint8_t *)LINN(0x5961))
 #define g_DAT_1110_59ab (*(uint8_t *)LINN(0x59ab))
 #define g_DAT_1110_59b0 (*(uint32_t *)LINN(0x59b0))
-#define g_DAT_1110_59ce (*(uint16_t *)LINN(0x59ce))
+/* 1:init CreateSolidBrush 0x00ffff (a second yellow brush beside g_brush_yellow) */
+#define g_brush_scanner_yellow (*(uint16_t *)LINN(0x59ce))
 /* seg04.c FRAMEWNDPROC WM_CREATE: GetTextMetrics height stored in DS:0x59dc */
 #define g_text_metrics_height (*(uint16_t *)LINN(0x59dc))
 #define g_DAT_1110_59de (*(uint16_t *)LINN(0x59de))
-#define g_DAT_1110_59e0 (*(uint16_t *)LINN(0x59e0))
-#define g_DAT_1110_59e2 (*(uint16_t *)LINN(0x59e2))
+/* 1:init three pattern brushes, one per mine type (11:0x0b46) */
+#define g_minefield_brushes ((uint16_t *)LINN(0x59e0))
 /* seg06.c 6:comment store: GetWindowText(DS:0x59e6 */
 #define g_hwnd_msg_comment_edit (*(uint16_t *)LINN(0x59e6))
 #define g_DAT_1110_59e8 (*(uint16_t *)LINN(0x59e8))
 #define g_DAT_1110_59ec (*(uint32_t *)LINN(0x59ec))
 #define g_DAT_1110_59f0 (*(uint32_t *)LINN(0x59f0))
 #define g_DAT_1110_59f4 (*(uint32_t *)LINN(0x59f4))
-#define g_DAT_1110_59f8 (*(uint16_t *)LINN(0x59f8))
+/* 1:init CreatePen 0x00007f */
+#define g_pen_dark_red (*(uint16_t *)LINN(0x59f8))
 #define g_DAT_1110_59fa (*(uint16_t *)LINN(0x59fa))
 #define g_DAT_1110_59fc (*(uint16_t *)LINN(0x59fc))
 #define g_DAT_1110_59fe (*(uint16_t *)LINN(0x59fe))
 #define g_DAT_1110_5a00 (*(uint16_t *)LINN(0x5a00))
 #define g_DAT_1110_5a3a (*(uint16_t *)LINN(0x5a3a))
-/* seg01.c LoadBitmap(0xf9); deleted by seg03.c. Game meaning unknown: no code in src/ selects it */
-#define g_bitmap_res_f9 (*(uint16_t *)LINN(0x5a3c))
+/* 1:init LoadBitmap resource 0xf9: the small digits of the ship counts (11:0x3414) */
+#define g_bitmap_count_digits (*(uint16_t *)LINN(0x5a3c))
 #define g_DAT_1110_5a3e (*(uint32_ua *)LINN(0x5a3e))
-#define g_DAT_1110_5a42 (*(uint16_t *)LINN(0x5a42))
+/* 1:init CreatePen 0xff0000 */
+#define g_pen_blue (*(uint16_t *)LINN(0x5a42))
 /* seg13.c TOOLTIPWNDPROC: DS:0x5a44 + 10000 compared with the tick to destroy the tooltip */
 #define g_tooltip_last_move_tick (*(uint16_t *)LINN(0x5a44))
 #define g_DAT_1110_5a46 (*(uint16_t *)LINN(0x5a46))
@@ -1662,7 +1686,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_bitmap_msg_icons (*(uint16_t *)LINN(0x5a54))
 /* seg03.c credits WM_INITDIALOG: DS:0x5A56 = -11 (first credits line) */
 #define g_credits_first_line (*(uint16_t *)LINN(0x5a56))
-#define g_DAT_1110_5a58 (*(uint16_t *)LINN(0x5a58))
+/* 1:init CreateSolidBrush 0x0000ff (a second red brush beside g_brush_red) */
+#define g_brush_scanner_red (*(uint16_t *)LINN(0x5a58))
 /* 9:0x651e: records at DS:0x988 */
 #define g_landing_count (*(uint16_t *)LINN(0x5a5a))
 /* seg01.c brushes1: colour 0xff0000 (blue) stored in DS:0x5a5c; seg04.c paint_host_player_list */
@@ -1715,7 +1740,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_DAT_1110_5c64 (*(uint8_t *)LINN(0x5c64))
 #define g_DAT_1110_5c84 (*(uint16_t *)LINN(0x5c84))
 #define g_DAT_1110_5c86 (*(uint8_t *)LINN(0x5c86))
-#define g_DAT_1110_6664 (*(uint16_t *)LINN(0x6664))
+/* 1:init CreatePen 0x00ff00 */
+#define g_pen_green (*(uint16_t *)LINN(0x6664))
 #define g_DAT_1110_6666 (*(uint16_t *)LINN(0x6666))
 #define g_DAT_1110_6668 (*(uint16_t *)LINN(0x6668))
 /* seg21.c 21:0x1e8a: count DS:0x6686 of the list DS:0x5a62 */

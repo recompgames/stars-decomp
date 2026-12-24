@@ -298,7 +298,13 @@ struct Planet {
   uint32_t installations;            /* +0x14 (4): bits 8-19 = mines (18:0x0f1a compares them with the operable maximum 9:0x4a62), bits 20-31 = factories; 14:0x1f0c: 8 bytes copied from the block via 34:0x0c98; 14:0x4926 writes words +0x14..+0x1B */
   uint32_t installations_2;          /* +0x18 (4): bits 0-11 = defenses (18:0x58b0 compares them with colonists / 80); the other bits: 14:0x4926 */
   uint32_t surface_cargo[4]; /* +0x1C (16): 14:0x1f0c: four 0/1/2/4-byte values widened to dwords; 14:0x4926. Name provisional: [0..2] are compared with 30, 1000, 2500 and 5000 and [3] is divided by 20 into the cargo room a fleet loads (20:0x23ba, 20:0x2286), the same shape as Fleet.cargo[4] (minerals, then colonists). Not sure: that [0..2] are minerals and [3] the population (colonists). */
-  uint32_t starbase;                 /* +0x2C (4): 14:0x1f0c, 14:0x4926: present when flags bit 1; low nibble of the low byte = starbase design index (14:0x0508) */
+  union {
+    uint32_t starbase;                 /* +0x2C (4): 14:0x1f0c, 14:0x4926: present when flags bit 1; low nibble of the low byte = starbase design index (14:0x0508) */
+    struct {
+      uint16_t starbase_low;
+      uint16_t driver_target;          /* +0x2E (2): bits 0-9 = id + 1 of the planet the mass driver shoots at, 0 = none: 11:0x0000, 11:0x3b0c */
+    };
+  };
   uint16_t route_target;             /* +0x30 (2): (this & 0x3ff) = id + 1 of the planet this planet routes to, 0 = none: 16:0x13f8 (minus 1 gives the planet id); 14:0x1f0c, 14:0x4926 (written when (this & 0x3ff) != 0) */
   uint16_t turn;                     /* +0x32 (2): 14:0x1f0c: = GameHeader.turn when the planet record is refreshed */
   FARPTR queue;                      /* +0x34 (4): 14:0x0508: far pointer to the ProdQueueHdr loaded from a type-28 block (offset at +0x34, selector at +0x36) */
@@ -629,6 +635,11 @@ struct MapObject {
       uint8_t mine_type;             /* +0x0C (1): MINE_STANDARD, MINE_HEAVY, MINE_SPEED_TRAP: 18:0x12ba picks the safe warp from it, 5:0x2ab4 its name (+ 0x4DE = string id) */
       uint8_t detonating;            /* +0x0D (1): 5:0x0000 stores the check box "detonate" here; 5:0x329a tests it */
     };
+    struct {                         /* a mystery trader (kind MAPOBJ_KIND_TRADER): 11:0x0b46, 11:0x3b0c */
+      uint16_t trader_target_x;      /* +0x06 (2): where it is going */
+      uint16_t trader_target_y;      /* +0x08 (2) */
+      uint16_t trader_motion;        /* +0x0A (2): low 4 bits = its warp */
+    };
     struct {                         /* a wormhole (kind MAPOBJ_KIND_WORMHOLE) */
       uint16_t wormhole_state;       /* +0x06 (2): 33:0x0742 reads the stability from it */
       uint16_t seen_mask;            /* +0x08 (2): bit (1 << player): that player has seen this end: src/seg07.c */
@@ -773,6 +784,7 @@ enum {
   WAYPOINT_TASK_MERGE = 4,
   WAYPOINT_TASK_SCRAP = 5,
   WAYPOINT_TASK_LAY_MINES = 6,
+  WAYPOINT_TASK_PATROL = 7,         /* 11:0x3638: a fleet on patrol is not idle */
   WAYPOINT_TASK_ROUTE = 8,
   WAYPOINT_TASK_TRANSFER = 9,
   WAYPOINT_WARP_MASK = 0x00F0,
@@ -1024,7 +1036,8 @@ enum {
   /* MapObject kind (owner_kind_bits & MAPOBJ_KIND_MASK) 0x20 = mineral-packet-like object (14:0x0508 end;
    * MAPOBJ_PACKET_WARP above is read from it in 5:0x04e8). */
   MAPOBJ_KIND_PACKET = 0x20,
-  MAPOBJ_KIND_WORMHOLE = 0x40        /* 18:0x0c48: the kind whose stability 33:0x0742 gives */
+  MAPOBJ_KIND_WORMHOLE = 0x40,       /* 18:0x0c48: the kind whose stability 33:0x0742 gives */
+  MAPOBJ_KIND_TRADER = 0x60          /* 11:0x0b46: the mystery trader */
 };
 /* MapObject.mine_type: 18:0x12ba. */
 enum { MINE_STANDARD = 0, MINE_HEAVY = 1, MINE_SPEED_TRAP = 2 };

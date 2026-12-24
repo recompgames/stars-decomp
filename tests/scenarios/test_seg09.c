@@ -487,10 +487,7 @@ static void clicks(void)
     unsigned count = fleet ? 7 : 6, n = rn(count);
     struct PaneTile *tiles = (struct PaneTile *)LINN(fleet ? FLEET_TILE : PLANET_TILE), *tile = &tiles[n];
     if (rn(4) == 0) tiles[rn(count)].flags ^= 0x80;
-    if (live_want("3be8")) {
-      DIFF(9, 0x3be8, FAR_CDECL, rn(3), rn(3) ? 0xffff : rn(count + 1), rn(2));
-      continue;
-    }
+    if (live_want("3be8")) DIFF(9, 0x3be8, FAR_CDECL, rn(3), rn(3) ? 0xffff : rn(count + 1), rn(2));
     if (live_want("316c")) {
       uint16_t left = (uint16_t)((tile->flags & 7) * 198 + 4), x = (uint16_t)(rn(4) == 0 ? left + 180 : left + rn(170)), y = (uint16_t)(tile->top + 3);
       if (i % 4 == 3) y = (uint16_t)(tile->top + 20 + rn(60));
@@ -636,7 +633,8 @@ static void order_log(void)
       static const char *const names[] = {"", "Santa Maria", "x", "Long Range Scouts of the 3rd", "\x81\x82 odd \x90", "\x81\x82\x83"};
       strcpy((char *)LINN(out), names[rn(6)]);
       DIFF(9, 0x589c, FAR_CDECL, 2, i % 12 == 11 ? 0x7ffe : f->id, i % 5 == 0 ? 0 : out);
-      DIFF(9, 0x589c, FAR_CDECL, 2, f->id, out); /* the name it just got is freed */
+      (void)rt_call_orig(9, 0x589c, FAR_CDECL, 3, 2, f->id, out);
+      DIFF(9, 0x589c, FAR_CDECL, 2, f->id, i % 2 ? out : 0); /* the name it just got is freed */
     }
     if (live_want("59d2")) {
       struct Fleet *g = (struct Fleet *)LINN(out);
@@ -655,6 +653,8 @@ static void order_log(void)
         struct Waypoint *w = FLEET_WAYPOINT(g->waypoints, 0);
         g->waypoint_count = was->waypoint_count;
         if (i % 8 > 3) w->flags ^= 0x10;
+        (void)rt_call_orig(9, 0x59d2, FAR_CDECL, 3, lo(at), hi(at), out);
+        if (i % 8 > 3) w->flags ^= 0x20;
         DIFF(9, 0x59d2, FAR_CDECL, lo(at), hi(at), out);
       }
     }
@@ -662,7 +662,9 @@ static void order_log(void)
       for (unsigned n = 0; n < 16; n++) my_row()[0x70 + n] = (uint8_t)rn(3);
       if (i % 3 == 2) DS_W(0x78) = (uint16_t)rn(17);
       DIFF(9, 0x5d32, FAR_CDECL);
-      DIFF(9, 0x5d32, FAR_CDECL);
+      (void)rt_call_orig(9, 0x5d32, FAR_CDECL, 0);
+      my_row()[0x70 + rn(3)] = (uint8_t)rn(3);
+      DIFF(9, 0x5d32, FAR_CDECL); /* the older order is replaced */
       DS_W(0x78) = 3;
     }
     if (live_want("5d8a")) {
@@ -690,6 +692,7 @@ static void order_log(void)
       }
       if (live_want("5db4")) {
         DIFF(9, 0x5db4, FAR_CDECL, i % 9 == 8 ? 0 : lo(at), i % 9 == 8 ? 0 : hi(at), out);
+        (void)rt_call_orig(9, 0x5db4, FAR_CDECL, 3, lo(at), hi(at), out);
         ((uint32_ua *)LIN(other))[1] ^= 1; /* and once more: the older queue is replaced */
         DIFF(9, 0x5db4, FAR_CDECL, lo(at), hi(at), out);
       }
@@ -970,10 +973,13 @@ static void whole_log(void)
       }
       DS_W(LOG_LENGTH) = at;
       DIFF(9, 0x8432, FAR_CDECL, 0x30e8, 0x50, rn(2), room(OUT), MEM_SEL_DGROUP);
-      /* a function that stops: it answers the length of its order */
+      /* a function that adds all it is given to the word at room(RECT), and stops at an order of an even length */
       static uint16_t code;
-      static const uint8_t length_of[] = {0x55, 0x89, 0xe5, 0x8b, 0x46, 0x0c, 0x24, 0x01, 0xb4, 0x00, 0xc9, 0xcb};
-      if (code == 0) code = harness_alloc_code(length_of, sizeof length_of);
+      uint8_t adds[] = {0x55, 0x89, 0xe5, 0xa1, 0, 0, 0xd1, 0xc0, 0x03, 0x46, 0x06, 0xd1, 0xc0, 0x03, 0x46, 0x0a, 0xd1, 0xc0, 0x03, 0x46, 0x0c, 0xd1, 0xc0,
+                        0x03, 0x46, 0x0e, 0xd1, 0xc0, 0x03, 0x46, 0x10, 0xa3, 0, 0, 0x8b, 0x46, 0x0c, 0x24, 0x01, 0xb4, 0x00, 0xc9, 0xcb};
+      uint16_t sum = room(RECT);
+      memcpy(adds + 4, &sum, 2), memcpy(adds + 32, &sum, 2);
+      if (code == 0) code = harness_alloc_code(adds, sizeof adds);
       DIFF(9, 0x8432, FAR_CDECL, 0, code, rn(2), room(OUT), MEM_SEL_DGROUP);
     }
   }

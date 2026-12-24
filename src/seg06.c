@@ -2282,7 +2282,7 @@ L0a50: /* goto */
       }
       goto L0a27;
     case 2:
-      (void)CALL_ORIG(10, 0x26b2, FAR_CDECL, 2, 0, drd16(0x4160));
+      CALL(show_fleet, 0, drd16(0x4160));
       UpdateWindow(drd16(0x0150));
       (void)SendMessage(drd16(0x0150), 0x0102, 0x0076, 0);
       goto L0a27;

@@ -455,7 +455,7 @@ uint16_t ai5_choose_target_planet(uint32_t fleet)
       const uint16_t hseg = FP_SEG(here), hoff = FP_OFF(here);
       if (CALLS(planet_capacity_percent, hoff, hseg) <= 0x19) break;
       if ((int32_t)PLANET(hseg, hoff)->surface_cargo[3] < 0x3e8) break;
-      uint32_t amount = CALL(fleet_fuel_capacity, foff, fseg, 2);
+      uint32_t amount = CALL(fleet_capacity, foff, fseg, 2);
       for (uint16_t k = 0; k < 3; k++) amount = amount - FLEET(fseg, foff)->cargo[k];
       const uint32_t share = (uint32_t)((int32_t)PLANET(hseg, hoff)->surface_cargo[3] / 0x14);
       if ((int32_t)share < (int32_t)amount) amount = share;
@@ -517,7 +517,7 @@ uint16_t ai5_choose_target_planet(uint32_t fleet)
         target = planet;
       }
       if (target == 0 || poorest >= 0xc8) break;
-      uint32_t amount = CALL(fleet_fuel_capacity, foff, fseg, 2);
+      uint32_t amount = CALL(fleet_capacity, foff, fseg, 2);
       for (uint16_t k = 0; k < 3; k++) amount = amount - FLEET(fseg, foff)->cargo[k];
       const uint32_t share = (uint32_t)((int32_t)PLANET(hseg, hoff)->surface_cargo[kind] / 5);
       if ((int32_t)share < (int32_t)amount) amount = share;

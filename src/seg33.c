@@ -974,7 +974,7 @@ La8a:
   si = W(-2);
   si = (uint16_t)(si + si);
   wr16(W(-4), (uint16_t)(W(-6) + si + 0xc), ax);
-  r = CALL(fleet_fuel_capacity, W(-6), W(-4), 1);
+  r = CALL(fleet_capacity, W(-6), W(-4), 1);
   wr16(W(-4), (uint16_t)(W(-6) + 0x5c), (uint16_t)r);
   wr16(W(-4), (uint16_t)(W(-6) + 0x5e), (uint16_t)(r >> 16));
   goto Ldbd;

@@ -800,7 +800,7 @@ static uint32_t fleet_fuel_figure(uint32_t fleet, uint16_t warp, uint32_t distan
   return (uint32_t)CALL_ORIG(10, 0x6312, FAR_CDECL, 7, FP_OFF(fleet), FP_SEG(fleet), 0, warp, (uint16_t)distance, (uint16_t)(distance >> 16), flag);
 }
 /* The fleet's maximum fuel: 10:0x292a(fleet, 1). */
-static uint32_t fleet_max_fuel(uint32_t fleet) { return (uint32_t)CALL(fleet_fuel_capacity, FP_OFF(fleet), FP_SEG(fleet), 1); }
+static uint32_t fleet_max_fuel(uint32_t fleet) { return (uint32_t)CALL(fleet_capacity, FP_OFF(fleet), FP_SEG(fleet), 1); }
 
 /* The message ids that 22:0x1f18 sends (6:0x7328 and 6:0x7344). The wording is in the game's string table, which was not read here:
  * the names say what the branch means. */
@@ -2544,7 +2544,7 @@ static inline uint16_t design_mineral_cost(const struct ShipDesign *d, uint16_t 
 static bool read_planet_here(uint16_t id) { return CALL16(planet_record_io, id, BP_NEAR(-0xc2)) != 0; }
 /* How the fleet stands with the owner of the target: 7:0x32a6(fleet, 0, &answer) leaves 0 (nothing allowed) or a nonzero right. */
 static void check_rights(uint16_t fseg, uint16_t foff) { (void)CALL(fleet_ratings_slow_maybe, foff, fseg, 0, 0, BP_NEAR(-0x30)); }
-static uint32_t fleet_max_capacity(uint16_t seg, uint16_t off, uint16_t which) { return (uint32_t)CALL(fleet_fuel_capacity, off, seg, which); }
+static uint32_t fleet_max_capacity(uint16_t seg, uint16_t off, uint16_t which) { return (uint32_t)CALL(fleet_capacity, off, seg, which); }
 static int32_t fleet_cargo_room(uint16_t seg, uint16_t off) { return (int32_t)CALL(fleet_cargo_room, off, seg); }
 static int32_t fleet_fuel_room(uint16_t seg, uint16_t off) { return (int32_t)CALL(fleet_fuel_room, off, seg); }
 /* 10:0x3aec(holder kind, holder id, cargo, delta, 0): add delta of a cargo to a planet (kind 1), a fleet (2), ... and return what was moved. */

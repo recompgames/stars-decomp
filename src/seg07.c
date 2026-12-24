@@ -1626,7 +1626,7 @@ uint16_t delete_fleet(uint16_t id, uint16_t reselect_kind, uint16_t reselect_id)
       }
       g_selection_kind_maybe = 0;
       if (reselect_kind == 2)
-        (void)CALL_ORIG(10, 0x26b2, FAR_CDECL, 2, 0, reselect_id);
+        CALL(show_fleet, 0, reselect_id);
       else
         CALL(show_planet, 0, reselect_id);
     }
@@ -2925,7 +2925,7 @@ uint16_t find_nearest_object(uint16_t x, uint16_t y, uint16_t kinds, uint16_t ou
   struct NearestHit hit = {0, 0, 0, NEAREST_NONE, NEAREST_NONE, NEAREST_NONE, NEAREST_NONE};
   int32_t distance;
   if ((kinds & NEAREST_NEAR_ONLY) != 0) {
-    int32_t radius = (int16_t)CALL_ORIG(11, 0x0ab0, FAR_CDECL, 1, NEAREST_RADIUS_UNIT);
+    int32_t radius = CALLS(pixels_to_map, NEAREST_RADIUS_UNIT);
     best = (int32_t)((uint32_t)radius * (uint32_t)radius);
   } else if ((kinds & NEAREST_EXACT) != 0) {
     best = 0;

@@ -396,9 +396,18 @@ enum {
 };
 /* Segment 10 */
 enum {
+  FN_draw_waypoint_tile = 0x00500000,
+  FN_draw_waypoint_task_tile = 0x005006bc,
+  FN_draw_fleet_location_tile = 0x00501106,
+  FN_draw_fleet_cargo_tile = 0x005012d0,
+  FN_draw_fleet_composition_tile = 0x00501590,
+  FN_can_split_fleet = 0x005019d8,
+  FN_can_split_all = 0x005019fe,
+  FN_can_merge_fleets = 0x00501a38,
   FN_fleet_pane_command = 0x00501aec,
   FN_show_fleet = 0x005026b2,
-  FN_fleet_fuel_capacity = 0x0050292a,
+  FN_select_fleet_in_combo = 0x005028a4,
+  FN_fleet_capacity = 0x0050292a,
   FN_design_capacity = 0x005029a0,
   FN_draw_cargo_gauge = 0x00502ab0,
   FN_draw_fleet_picture = 0x00502d28,
@@ -409,19 +418,42 @@ enum {
   FN_fleet_pane_mouse = 0x00504e38,
   FN_fill_fleet_composition_list = 0x00505a06,
   FN_fill_waypoint_list = 0x00505ab8,
+  FN_fill_task_combos = 0x00505bc4,
   FN_fill_battle_plan_combo = 0x00505faa,
+  FN_fleet_range = 0x00506312,
   FN_fleet_best_warp = 0x0050678c,
+  FN_route_fuel_use = 0x00506948,
   FN_split_fleet_buffers_maybe = 0x00506c1c,
   FN_remove_design_from_fleets = 0x0050748c,
   FN_merge_fleet_into = 0x005078b6,
 };
 /* Segment 11 */
 enum {
+  FN_SCANNERWNDPROC = 0x00580000,
+  FN_map_to_pixels = 0x00580a18,
+  FN_pixels_to_map = 0x00580ab0,
+  FN_draw_scanner_map = 0x00580b46,
+  FN_draw_ship_count = 0x00583414,
+  FN_count_filtered_ships = 0x00583638,
+  FN_add_scanner_circle = 0x005837ba,
+  FN_draw_selection_paths = 0x00583b0c,
   FN_draw_map_status_line = 0x005844bc,
+  FN_set_map_scroll_range = 0x00584c62,
+  FN_scroll_map_by = 0x00584d26,
   FN_show_selection_marks = 0x00584eaa,
   FN_scroll_map_to = 0x00585142,
+  FN_map_to_window = 0x00585270,
+  FN_window_to_map = 0x005852a0,
+  FN_add_waypoint_at = 0x005852ee,
   FN_waypoint_optimal_warp = 0x00585650,
+  FN_waypoint_under_mouse = 0x00585aaa,
+  FN_drag_waypoint = 0x00585b26,
+  FN_select_waypoint = 0x005862b2,
   FN_select_place = 0x005862f2,
+  FN_cycle_selection_at_place = 0x005865c8,
+  FN_fleet_sprite = 0x005869f8,
+  FN_trader_sprite = 0x00586a8a,
+  FN_measure_map_distance = 0x00586b0a,
 };
 /* Segment 12 */
 enum {
@@ -681,6 +713,7 @@ enum {
 };
 /* Segment 30 */
 enum {
+  FN_BATTLEPLANSDLG = 0x00f0049a,
   FN_delete_battle_plan = 0x00f00fe8,
   FN_design_has_weapons = 0x00f0158a,
 };
@@ -705,6 +738,7 @@ enum {
 };
 /* Segment 34 */
 enum {
+  FN_parse_number = 0x0110037a,
   FN_file_length = 0x011003b6,
   FN_find_character = 0x011004b4,
   FN_catch_errors = 0x01100800,

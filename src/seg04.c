@@ -407,7 +407,7 @@ L1ed0:
     L16(-2) = rd16(L16(-6), (uint16_t)(bx + 2));
     if ((L16(-2) | di) == 0) break;
     if (rd16(L16(-2), (uint16_t)(di + 2)) == drd16(0x014c)) {
-      (void)CALL_ORIG(10, 0x26b2, FAR_CDECL, 2, 0, rd16(L16(-2), di));
+      CALL(show_fleet, 0, rd16(L16(-2), di));
       FRAME_LEAVE();
       return 1;
     }
@@ -444,7 +444,7 @@ void sync_selected_object(void)
     if (kind == 0x40) {
       r = CALL(fleet_by_id, drd16(0x251e));
       if (r != 0) {
-        (void)CALL_ORIG(10, 0x26b2, FAR_CDECL, 2, 0, drd16(0x251e));
+        CALL(show_fleet, 0, drd16(0x251e));
         dwr16(0x251a, (uint16_t)(drd16(0x251a) & 0xfe1f));
         goto L19e2;
       }
@@ -1865,11 +1865,11 @@ m102: /* WM_CHAR */
   } else if (si == 0x70) {
     L16(-4) = 0xffff;
   } else if ((si == 0x72 || si == 0x52) && drd16(0x4b74) == 2) {
-    (void)CALL_ORIG(10, 0x1aec, FAR_CDECL, 4, drd16(0x0156), 0, drd16(0x291e), 0);
+    CALL(fleet_pane_command, drd16(0x0156), 0, drd16(0x291e), 0);
   }
   if (L16(-4) == 0 && L16(-2) == 0) goto ret0;
   if (drd16(0x4b74) == 2)
-    (void)CALL_ORIG(10, 0x26b2, FAR_CDECL, 2, L16(-4), L16(-2));
+    CALL(show_fleet, L16(-4), L16(-2));
   else
     CALL(show_planet, L16(-4), L16(-2));
   goto ret0;
@@ -2983,8 +2983,8 @@ L2f54:
   di = GetSubMenu(ax, 3);
   (void)CheckMenuItem(di, (uint16_t)(drd16(0x0576) + 4), 0x0400);
   GetClientRect(drd16(0x0150), bpfp(-0x50));
-  L16(-0x4c) = (uint16_t)((int16_t)(uint16_t)CALL_ORIG(11, 0x0ab0, FAR_CDECL, 1, L16(-0x4c)) >> 1);
-  L16(-0x4a) = (uint16_t)((int16_t)(uint16_t)CALL_ORIG(11, 0x0ab0, FAR_CDECL, 1, L16(-0x4a)) >> 1);
+  L16(-0x4c) = (uint16_t)((int16_t)CALL16(pixels_to_map, L16(-0x4c)) >> 1);
+  L16(-0x4a) = (uint16_t)((int16_t)CALL16(pixels_to_map, L16(-0x4a)) >> 1);
   L16(-4) = drd16(0x27ec);
   L16(-2) = (uint16_t)(drd16(0x00b2) - drd16(0x27ea));
   dwr16(0x0576, (uint16_t)(si - 0x0f41));

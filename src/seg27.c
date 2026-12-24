@@ -1390,9 +1390,9 @@ enum {
 /* More DGROUP data of the panel. */
 #define g_color_btntext_rgb (*(uint32_ua *)&g_color_btntext)           /* COLOR_BTNTEXT as a COLORREF (globals.h types its low word only) */
 #define g_brush_chart_line_maybe g_brush_gray                 /* brush selected for the chart's horizontal 100% line */
-#define g_brush_yellow_maybe g_DAT_1110_59e0                     /* brush that highlights the warp 10 column of the engine chart (the colour set with it is yellow) */
+#define g_brush_yellow_maybe g_minefield_brushes[0]                     /* brush that highlights the warp 10 column of the engine chart (the colour set with it is yellow) */
 #define g_pen_chart_maybe g_DAT_1110_5752                        /* the pen of the engine and planetary charts' curves */
-#define g_pen_default_maybe g_DAT_1110_59f8                      /* the pen selected back after a curve of the planetary chart */
+#define g_pen_default_maybe g_pen_dark_red                      /* the pen selected back after a curve of the planetary chart */
 #define g_font_note_small_maybe g_font_arial_7pt                 /* note text under the stats, line height 14 or less */
 #define g_font_note_large_maybe g_font_arial_6pt                 /* ... and above 14 (DS:0x293a) */
 #define g_palette_bitmaps_maybe g_DAT_1110_2808                  /* DS:0x2808: the picture bitmaps of the items, a word per sheet */

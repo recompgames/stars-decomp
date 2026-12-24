@@ -1429,7 +1429,7 @@ uint16_t order_attack(uint32_t fleet, uint32_t own_fleets, uint32_t enemies, uin
     }
     if (enemy != 0) {
       push32(2); /* the divisor waits on the stack; send_fleet_to_refuel leaves some of these bytes in its waypoint */
-      int32_t tank = (int32_t)CALL(fleet_fuel_capacity, ARG32(fleet), TANK);
+      int32_t tank = (int32_t)CALL(fleet_capacity, ARG32(fleet), TANK);
       drop_words(2);
       if (idiv32(tank, 2) > (int32_t)attacker->fuel && CALL16(send_fleet_to_refuel, ARG32(fleet), 0) != 0) {
         FRAME_LEAVE();
@@ -1809,7 +1809,7 @@ uint16_t order_freighter(uint32_t fleet, uint32_t home)
   struct Freighter f = {.fleet = freighter, .home = home};
   f.scarce = scarce_mineral(FAR_AT(struct Planet, home), &f.mode);
   note_freighters_on_the_way(fleet, home_id);
-  f.capacity = (int32_t)CALL(fleet_fuel_capacity, ARG32(fleet), CARGO_HOLD);
+  f.capacity = (int32_t)CALL(fleet_capacity, ARG32(fleet), CARGO_HOLD);
   int32_t room = (int32_t)CALL(fleet_cargo_room, ARG32(fleet));
   if (f.capacity <= 0) {
     FRAME_LEAVE();
@@ -2438,7 +2438,7 @@ uint16_t order_scout(uint32_t fleet, uint32_t own_fleets, uint32_t enemies, uint
       return answer;
     } else if (enemy != 0) {
       push32(2); /* the divisor waits on the stack; send_fleet_to_refuel leaves some of these bytes in its waypoint */
-      int32_t tank = (int32_t)CALL(fleet_fuel_capacity, ARG32(fleet), TANK);
+      int32_t tank = (int32_t)CALL(fleet_capacity, ARG32(fleet), TANK);
       drop_words(2);
       if (idiv32(tank, 2) > (int32_t)scout->fuel && CALL16(send_fleet_to_refuel, ARG32(fleet), 0) != 0) {
         FRAME_LEAVE();
