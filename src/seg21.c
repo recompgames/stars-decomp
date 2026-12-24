@@ -442,7 +442,7 @@ uint16_t starbase_design_for_planet_maybe(uint32_t rec)
   uint16_t si = (uint16_t)rec, es = (uint16_t)(rec >> 16), ax;
   uint16_t r;
   if ((rd8(es, (uint16_t)(si + 5)) & 2) != 0) goto Lm1;
-  ax = (uint16_t)CALL_ORIG(9, 0x474c, FAR_CDECL, 3, si, es, drd16(0x014c));
+  ax = CALL16(planet_value, si, es, drd16(0x014c));
   if ((int16_t)ax < 0xf) goto Lm1;
   if ((int32_t)rd32(es, (uint16_t)(si + 0x28)) < 0x1f4) goto Lm1;
   (void)CALL(select_object, 1, rd16(es, si));
@@ -482,26 +482,26 @@ uint16_t fn_21_30c2(uint32_t fleet, uint16_t unused, int16_t b, int16_t c, int16
   (void)unused;
   L16(-4) = CALL16(random_below, 0x64);
   di = CALL16(planet_max_mines, si, hi, drd16(0x014c), 0);
-  ax = (uint16_t)CALL_ORIG(9, 0x4b0c, FAR_CDECL, 2, si, hi);
+  ax = CALL16(planet_mines_at_work, si, hi);
   di = (uint16_t)(di - ax);
   if ((int16_t)di >= 0) goto L3104;
   L16(-2) = 0;
   goto L3129;
 L3104:
   di = CALL16(planet_max_mines, si, hi, drd16(0x014c), 0);
-  ax = (uint16_t)CALL_ORIG(9, 0x4b0c, FAR_CDECL, 2, si, hi);
+  ax = CALL16(planet_mines_at_work, si, hi);
   di = (uint16_t)(di - ax);
   L16(-2) = di;
 L3129:
-  di = (uint16_t)CALL_ORIG(9, 0x4c64, FAR_CDECL, 4, si, hi, drd16(0x014c), 0);
-  ax = (uint16_t)CALL_ORIG(9, 0x4b8e, FAR_CDECL, 2, si, hi);
+  di = CALL16(planet_max_factories, si, hi, drd16(0x014c), 0);
+  ax = CALL16(planet_factories_at_work, si, hi);
   di = (uint16_t)(di - ax);
   if ((int16_t)di >= 0) goto L3152;
   di = 0;
   goto L3174;
 L3152:
-  di = (uint16_t)CALL_ORIG(9, 0x4c64, FAR_CDECL, 4, (uint16_t)fleet, (uint16_t)(fleet >> 16), drd16(0x014c), 0);
-  ax = (uint16_t)CALL_ORIG(9, 0x4b8e, FAR_CDECL, 2, (uint16_t)fleet, (uint16_t)(fleet >> 16));
+  di = CALL16(planet_max_factories, (uint16_t)fleet, (uint16_t)(fleet >> 16), drd16(0x014c), 0);
+  ax = CALL16(planet_factories_at_work, (uint16_t)fleet, (uint16_t)(fleet >> 16));
   di = (uint16_t)(di - ax);
 L3174:
   if ((int16_t)L16(-2) < 0x64) goto L3184;
@@ -1432,7 +1432,7 @@ L1f92:
   if (eax != 0x2000) goto L2035;
   ax = CALL16(planet_max_mines, di, rseg, drd16(0x014c), dx);
   L16(-0x7a) = ax;
-  ax = (uint16_t)CALL_ORIG(9, 0x4b0c, FAR_CDECL, 2, di, rseg);
+  ax = CALL16(planet_mines_at_work, di, rseg);
   ax = (uint16_t)(ax - L16(-0x7a));
   ax = (uint16_t)(-(int16_t)ax);
   ax = (uint16_t)(ax - L16(-8));
@@ -1442,7 +1442,7 @@ L1f92:
 L1fec:
   ax = CALL16(planet_max_mines, di, rseg, drd16(0x014c), 0);
   L16(-0x7c) = ax;
-  ax = (uint16_t)CALL_ORIG(9, 0x4b0c, FAR_CDECL, 2, di, rseg);
+  ax = CALL16(planet_mines_at_work, di, rseg);
   ax = (uint16_t)(ax - L16(-0x7c));
   ax = (uint16_t)(-(int16_t)ax);
   ax = (uint16_t)(ax - L16(-8));
@@ -1454,9 +1454,9 @@ L2035:
   eax = drd32((uint16_t)(bx + si)) & 0x1fc00;
   dx = (uint16_t)(eax >> 16);
   if (eax != 0x1c00) goto L20cb;
-  ax = (uint16_t)CALL_ORIG(9, 0x4c64, FAR_CDECL, 4, di, rseg, drd16(0x014c), dx);
+  ax = CALL16(planet_max_factories, di, rseg, drd16(0x014c), dx);
   L16(-0x7e) = ax;
-  ax = (uint16_t)CALL_ORIG(9, 0x4b8e, FAR_CDECL, 2, di, rseg);
+  ax = CALL16(planet_factories_at_work, di, rseg);
   ax = (uint16_t)(ax - L16(-0x7e));
   ax = (uint16_t)(-(int16_t)ax);
   ax = (uint16_t)(ax - L16(-0xa));
@@ -1464,9 +1464,9 @@ L2035:
   L16(-0x12) = 0;
   goto L20ae;
 L2082:
-  ax = (uint16_t)CALL_ORIG(9, 0x4c64, FAR_CDECL, 4, di, rseg, drd16(0x014c), 0);
+  ax = CALL16(planet_max_factories, di, rseg, drd16(0x014c), 0);
   L16(-0x80) = ax;
-  ax = (uint16_t)CALL_ORIG(9, 0x4b8e, FAR_CDECL, 2, di, rseg);
+  ax = CALL16(planet_factories_at_work, di, rseg);
   ax = (uint16_t)(ax - L16(-0x80));
   ax = (uint16_t)(-(int16_t)ax);
   ax = (uint16_t)(ax - L16(-0xa));
@@ -2536,7 +2536,7 @@ L06a9:
   L16(-0x12) = (uint16_t)(L16(-0x12) + 1);
   if ((int16_t)L16(-0x12) < (int16_t)ax) goto L0528;
 L06ba:
-  (void)CALL_ORIG(8, 0xb90e, FAR_CDECL, 1, 0xfc62);
+  CALL(set_progress, 0xfc62);
   L16(-0x12) = 0;
   if ((int16_t)drd16(0x553a) <= 0) goto L0c02;
   L16(-6) = 0;
@@ -2829,7 +2829,7 @@ L0bf1:
   L16(-0x12) = (uint16_t)(L16(-0x12) + 1);
   if ((int16_t)L16(-0x12) < (int16_t)ax) goto L06d8;
 L0c02:
-  (void)CALL_ORIG(8, 0xb90e, FAR_CDECL, 1, 0xfc62);
+  CALL(set_progress, 0xfc62);
   L16(-0x28) = 0;
   if ((int16_t)drd16(0x4b62) <= 0) goto L1054;
   L16(-0x26) = 0;
@@ -2872,7 +2872,7 @@ L0cc3:
   bx = (uint16_t)(bx + 4);
   if ((int16_t)bx < 0x10) goto L0cc3;
   si = L16(-0x16);
-  di = (uint16_t)CALL_ORIG(9, 0x474c, FAR_CDECL, 3, si, L16(-0x14), drd16(0x014c));
+  di = CALL16(planet_value, si, L16(-0x14), drd16(0x014c));
   ax = CALL16(planet_value_for_player, si, L16(-0x14), drd16(0x014c));
   L16(-8) = ax;
   if ((int16_t)di >= 0xa) goto L0d3c;
@@ -3044,12 +3044,12 @@ L1038:
   L16(-0x28) = (uint16_t)(L16(-0x28) + 1);
   if ((int16_t)L16(-0x28) < (int16_t)ax) goto L0c20;
 L1054:
-  (void)CALL_ORIG(8, 0xb90e, FAR_CDECL, 1, 0xfc62);
+  CALL(set_progress, 0xfc62);
   ax = CALL16(newest_station_design, (uint16_t)(rt_bp - 0x74), (uint16_t)(rt_bp - 0x84));
   (void)CALL(plan_planet_production, L16(-0x44), param_1, ax, (uint16_t)(rt_bp - 0x74), (uint16_t)(rt_bp - 0x84));
-  (void)CALL_ORIG(8, 0xb90e, FAR_CDECL, 1, 0xfc62);
+  CALL(set_progress, 0xfc62);
   (void)call21(0x123e, 0, NULL);
-  (void)CALL_ORIG(8, 0xb90e, FAR_CDECL, 1, 0xfc62);
+  CALL(set_progress, 0xfc62);
   (void)call21(0x1e2a, 0, NULL);
   FRAME_LEAVE();
 }

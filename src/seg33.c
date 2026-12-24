@@ -411,7 +411,7 @@ int16_t fn_33_01a0(int16_t x, int16_t y, int32_t r2)
 }
 
 /* 33:0x02d6 (Ghidra FUN_1100_02d6), 383 bytes. ENTER 0x2c,0; PUSH DI; PUSH SI.
- * fn_33_02d6(hdc, prect, obj, mode): FAR CDECL, hdc at [BP+6], prect (a near pointer to a RECT) at
+ * draw_packet_gauge(hdc, prect, obj, mode): FAR CDECL, hdc at [BP+6], prect (a near pointer to a RECT) at
  * [BP+8], obj (far pointer to a map object) at [BP+0xA], mode at [BP+0xE]. Draws one text line of
  * the minefield window: selects the font DS:0x2930, asks 8:0x9874 to format the value (the
  * object's word +0xE & 0x3FFF, times 10, or the signed word +8 + 2 * mode for mode 0 to 2; mode 3
@@ -424,8 +424,8 @@ int16_t fn_33_01a0(int16_t x, int16_t y, int32_t r2)
  * is replaced by 0. Other modes (below 0 or above 5) leave the two local arrays uninitialised in
  * the original, as they are here (the same stack bytes). wsprintf's argument words are written
  * where the original pushes them, just below the frame. */
-DECOMP(33, 0x02d6, fn_33_02d6, FAR_CDECL)
-void fn_33_02d6(uint16_t hdc, uint16_t prect, uint32_t obj, int16_t mode)
+DECOMP(33, 0x02d6, draw_packet_gauge, FAR_CDECL)
+void draw_packet_gauge(uint16_t hdc, uint16_t prect, uint32_t obj, int16_t mode)
 {
   FRAME_ENTER_REGS(0x2c, 2);
   uint16_t di = FP_OFF(obj), oseg = FP_SEG(obj);
@@ -455,7 +455,7 @@ void fn_33_02d6(uint16_t hdc, uint16_t prect, uint32_t obj, int16_t mode)
     }
     kind = 3;
   }
-  uint32_t r = CALL_ORIG(8, 0x9874, FAR_CDECL, 7, hdc, prect, kind, vals, arr, (uint16_t)v, (uint16_t)(v >> 16));
+  uint32_t r = CALL(draw_stacked_bar, hdc, prect, kind, vals, arr, (uint16_t)v, (uint16_t)(v >> 16));
   uint32_t shown = r;                                  /* [bp-6] */
   uint16_t old = (uint16_t)SetBkMode(hdc, 1);          /* [bp-0xc] */
   if (flag != 0) shown = 0;
@@ -473,7 +473,7 @@ void fn_33_02d6(uint16_t hdc, uint16_t prect, uint32_t obj, int16_t mode)
   uint32_t ext = GetTextExtent(hdc, MK_FP(MEM_SEL_DGROUP, 0x5866), n);
   uint16_t left = drd16(prect), right = drd16((uint16_t)(prect + 4));
   if ((int16_t)(uint16_t)(right - left - 3) > (int16_t)(uint16_t)ext)
-    CALL_ORIG(8, 0x9318, FAR_CDECL, 4, hdc, prect, (uint16_t)0x5866, (uint16_t)n);
+    CALL(draw_text_in_rect, hdc, prect, (uint16_t)0x5866, (uint16_t)n);
   (void)SetBkMode(hdc, (int16_t)old);
   FRAME_LEAVE();
 }

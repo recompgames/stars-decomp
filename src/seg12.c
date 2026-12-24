@@ -79,7 +79,7 @@ uint32_t heap_new_segment(uint16_t size, int16_t heap)
   if (minsz > di) di = minsz;
   uint16_t h = GlobalAlloc(0x22, di);
   if (h == 0) {
-    CALL_ORIG(8, 0x8d94, FAR_CDECL, 2, 0x1a, 0x10);
+    CALL(show_message, 0x1a, 0x10);
     CALL_ORIG(34, 0x0825, FAR_CDECL, 2, g_catch_buffer, 0xffff);
   }
   uint32_t fp = GlobalLock(h);
@@ -128,7 +128,7 @@ uint32_t heap_grow_segment(uint32_t p)
     failed = (si == 0);
   }
   if (failed) {
-    CALL_ORIG(8, 0x8d94, FAR_CDECL, 2, 0x1a, 0x10);
+    CALL(show_message, 0x1a, 0x10);
     CALL_ORIG(34, 0x0825, FAR_CDECL, 2, g_catch_buffer, 0xffff);
   }
   uint32_t np = GlobalLock(si);

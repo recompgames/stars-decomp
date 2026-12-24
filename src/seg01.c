@@ -432,7 +432,7 @@ void fn_01_0d90(void)
   load_rect(0xb1, 0x165e);
   /* "Resolution": a warning box unless it is set, or the display is 800x600 or larger */
   if (ini_int(0xad, 0) == 0 && ((int16_t)drd16(0x54f6) <= 4 || (drd8(0x0791) & 0xc0) == 0))
-    (void)CALL_ORIG(8, 0x8d94, FAR_CDECL, 2, 0x02b9, 0x0010);
+    CALL(show_message, 0x02b9, 0x0010);
   /* "Layout" 0..2 */
   v = ini_int(0xa3, 1);
   dwr16(0x255e, v);
@@ -825,7 +825,7 @@ static uint16_t pattern_brush(uint32_t name)
 /* 8:0xad28(id): loads the resource id (a string or bitmap holder); the result goes to DS:dest. */
 static uint16_t load_res(uint16_t id, uint16_t dest)
 {
-  uint16_t h = (uint16_t)CALL_ORIG(8, 0xad28, FAR_CDECL, 1, id);
+  uint16_t h = CALL16(load_bitmap, id);
   dwr16(dest, h);
   return h;
 }
@@ -868,10 +868,10 @@ uint16_t fn_01_0000(void)
   dwr16(0x543e, CreateRectRgn(-10, -10, 2000, 2000));
   dwr16(0x253e, CreateRectRgn(0, 0, 10, 10));
   for (i = 0; i < sizeof brushes1 / sizeof brushes1[0]; i++)
-    dwr16(brushes1[i].dest, (uint16_t)CALL_ORIG(8, 0xa4ae, FAR_CDECL, 2, (uint16_t)brushes1[i].value, (uint16_t)(brushes1[i].value >> 16)));
+    dwr16(brushes1[i].dest, CALL16(get_color_brush, (uint16_t)brushes1[i].value, (uint16_t)(brushes1[i].value >> 16)));
   dwr16(0x5750, 0);
   for (i = 0; i < sizeof brushes2 / sizeof brushes2[0]; i++)
-    dwr16(brushes2[i].dest, (uint16_t)CALL_ORIG(8, 0xa4ae, FAR_CDECL, 2, (uint16_t)brushes2[i].value, (uint16_t)(brushes2[i].value >> 16)));
+    dwr16(brushes2[i].dest, CALL16(get_color_brush, (uint16_t)brushes2[i].value, (uint16_t)(brushes2[i].value >> 16)));
   for (i = 0; i < sizeof pens1 / sizeof pens1[0]; i++)
     dwr16(pens1[i].dest, CreatePen((int16_t)pens1[i].style, 1, pens1[i].color));
   dwr16(0x5740, 0);
@@ -897,7 +897,7 @@ uint16_t fn_01_0000(void)
   }
   for (i = 0; i < 7; i++)
     if (load_res((uint16_t)(i + 0x1f4), (uint16_t)(0x2808 + 2 * i)) == 0) failed = 1;
-  dwr16(0x54f8, (uint16_t)CALL_ORIG(8, 0xa910, FAR_CDECL, 1, drd16(0x4d8e)));
+  dwr16(0x54f8, CALL16(bitmap_palette, drd16(0x4d8e)));
   (void)load_res(0x85, 0x565a);
   (void)load_res(0x50, 0x2880);
   (void)load_res(0x4f, 0x287e);
@@ -914,7 +914,7 @@ uint16_t fn_01_0000(void)
     dwr16(procs[i].dest, (uint16_t)pi);
     dwr16((uint16_t)(procs[i].dest + 2), (uint16_t)(pi >> 16));
   }
-  (void)CALL_ORIG(8, 0xb6b6, FAR_CDECL, 0);
+  CALL(identify_computer);
   alloc_far(0x0800, 9, 0x53ea);
   alloc_far(0x0800, 9, 0x176e);
   alloc_far(0x0800, 9, 0x1772);
@@ -925,7 +925,7 @@ uint16_t fn_01_0000(void)
     FRAME_LEAVE();
     return 1;
   }
-  (void)CALL_ORIG(8, 0x8d94, FAR_CDECL, 2, 0x17, 0x10);
+  CALL(show_message, 0x17, 0x10);
   FRAME_LEAVE();
   return 0;
 }

@@ -335,7 +335,11 @@ static void scenarios(void)
       uint32_ua *amounts = (uint32_ua *)LINN(g_live_args[2]);
       for (unsigned m = 0; m < MINERAL_COUNT; m++) amounts[m] = 1000 + rn(rn(2) ? 30000 : 3000);
       for (unsigned n = 0; n < g_planet_count; n++)
-        if (rn(2)) ((struct Planet *)live_planet(n))->turn = (uint16_t)(g_current_turn - rn(4)), ((struct Planet *)live_planet(n))->owner = (uint16_t)rn(8);
+        if (rn(2)) {
+          struct Planet *other = (struct Planet *)live_planet(n);
+          other->turn = (uint16_t)(g_current_turn - rn(4)), other->owner = (uint16_t)rn(8);
+          if (DS_D(0x10c + 4 * other->owner) == 0) other->flags &= (uint8_t)~PLANET_FLAG_HAS_STARBASE; /* that player has no starbase designs */
+        }
     }
     DIFF(18, 0x4cf4, FAR_CDECL, LA3);
   }

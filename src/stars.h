@@ -93,9 +93,11 @@ enum {
   BLK_PLAYER = 6,       /* 14:0x0508 (header byte 0x18), 14:0x32a0 writes it: Player */
   BLK_GAME_HEADER = 7,  /* 15:0x1334 block(7, 0x40, DS:0x70): GameHeader */
   BLK_FILE_HEADER = 8,  /* 14:0x579a / 14:0x305a special-case it: FileHeader */
+  BLK_ORDERS_INFO = 9,  /* 9:0x7d1e: the length of the order log, the key and the computer; first in an orders file */
   BLK_MESSAGE = 12,     /* 6:0x8308 writes message buffer chunks with type 12 */
   BLK_PLANET_13 = 13,   /* FULL planet form: the same body as type 14 plus the 8 improvement bytes (Planet +0x14), the starbase dword (+0x2C) and route_target (+0x30). Decided from re/decomp/seg14/4926_FUN_1068_4926.c:139-163 (those fields are written only under "param_2 != 0xe" and the block is emitted as type 0xd) and re/decomp/seg14/1f0c_FUN_1068_1f0c.c:165 (the reader skips them when the block type is 14); 14:0x35b0 emits it for a planet whose kind byte is 7 */
   BLK_PLANET = 14,      /* REDUCED planet form (14:0x0508 header byte 0x38): ids, owner, info_level, the 3+3+3 environment/mineral bytes, +0x12 and the four surface amounts, but not the fields named under BLK_PLANET_13; 4926 lines 36 and 177 (the block type 0xe is also the only one whose info_level is clamped to 3 or 4) */
+  BLK_PLANET_OLD = 15,  /* 9:0x80da: a planet of which less than info_level 3 is known, in a history file */
   BLK_FLEET = 16,       /* 14:0x4c86 (layout version 7); 14:0x235e requires it when version >= 7 */
   BLK_FLEET_OLD = 17,   /* 14:0x4c86 (older layout) */
   BLK_WAYPOINT_19 = 19, /* 14:0x235e accepts 19 and 20 as waypoint blocks: Waypoint */
@@ -104,10 +106,24 @@ enum {
   BLK_DESIGN = 26,      /* 14:0x342a, reader 14:0x0000 (header byte 0x68): ShipDesign */
   BLK_PROD_QUEUE = 28,  /* 14:0x35b0 (count << 2 bytes), 14:0x0508 (header byte 0x70) */
   BLK_BATTLE_PLAN = 30, /* 14:0x50d6, reader 14:0x271a (header byte 0x78): BattlePlan */
+  BLK_HISTORY = 32,     /* 9:0x80da: the numbers of planets and fleets; first in a history file */
+  BLK_MESSAGE_FILTER = 33, /* 9:0x80da: the bits of DS:0x5508 */
   BLK_36 = 36,          /* 14:0x35b0 writes 4 bytes from DS:0x31C; 14:0x0508 (header byte 0x90) reads them */
   BLK_MESSAGE_OUT = 40, /* 6:0x8308, 9:0x7d1e write type 40 */
+  BLK_NOTES = 41,       /* 9:0x80da: the table at DS:0x1604 that a computer player keeps, in pieces of 1023 bytes */
   BLK_MAP_OBJECT = 43,  /* 14:0x35b0 (0x12-byte records, preceded by a 2-byte count block), 14:0x0508 (0xAC): MapObject */
-  BLK_45 = 45           /* 14:0x35b0 writes 0x18-byte ScoreRecord entries from DS:0x177A; 14:0x0508 (header byte 0xB4) reads them */
+  BLK_SCORE = 45           /* 14:0x35b0 writes 0x18-byte ScoreRecord entries from DS:0x177A; 14:0x0508 (header byte 0xB4) reads them */
+};
+
+/* Kinds of orders: the block types of the records in the order log and in an orders file (9:0x6372 log_order writes them,
+ * 9:0x651e carry_out_order reads them). */
+enum {
+  LOG_CARGO_BYTES = 1, LOG_CARGO_WORDS = 2, LOG_CARGO_LONGS = 25, /* cargo moves between two things; the size of an amount differs */
+  LOG_DELETE_WAYPOINT = 3, LOG_ADD_WAYPOINT = 4, LOG_CHANGE_WAYPOINT = 5,
+  LOG_REPEAT_ORDERS = 10, LOG_WAYPOINT_TASK = 11,
+  LOG_MOVE_SHIPS = 23, LOG_SPLIT_FLEET = 24, LOG_MERGE_FLEETS = 37, LOG_FLEET_PLAN = 42, LOG_FLEET_NAME = 44,
+  LOG_DESIGN = 27, LOG_BATTLE_PLAN = 30, LOG_RESEARCH = 34, LOG_PASSWORD = 36, LOG_RELATIONS = 38, LOG_ZIP_PRODUCTION = 46,
+  LOG_PRODUCTION = 29, LOG_PLANET_SETTINGS = 35, LOG_DETONATE = 43
 };
 
 /* Game-file name patterns (strings in DGROUP, formatted with _wsprintf). Offsets are DS offsets; the
@@ -179,7 +195,7 @@ struct GameHeader {
   uint16_t player_count;             /* +0x08 (2): 14:0x0508: loop bound over the 0xC0-byte player table */
   uint16_t planet_count;             /* +0x0A (2): 14:0x0508: loop bound filling the planet x/y tables (DS:0x31BA) */
   uint16_t fld_0c;                   /* +0x0C (2): meaning not proven: only these accesses found: 15:0x1334 (multiplied into a count), 15:0x6ab2 writes 1 or 2 */
-  uint16_t fld_0e;                   /* +0x0E (2): meaning not proven: only these accesses found: 14:0x0508 and 14:0x2992 clear it; 9:0x641c */
+  uint16_t unsaved_changes;          /* +0x0E (2): 9:0x641c: not 0 while orders are not saved yet; 14:0x0508 and 14:0x2992 clear it */
   uint8_t flags_80;                  /* +0x10 (1): 14:0x0508/14:0x35b0/14:0x2caa: bit tests (0x04, 0x08); 14:0x2caa rewrites bits 1-3 */
   uint8_t flags_81;                  /* +0x11 (1): 14:0x2caa, 15:0x1334 */
   uint16_t turn;                     /* +0x12 (2): 14:0x0508: loaded from the file header; 14:0x1f0c/14:0x235e stamp records with it; 14:0x2992 clears */
@@ -194,7 +210,7 @@ STATIC_OFFSET(struct GameHeader, fld_06, 0x6);
 STATIC_OFFSET(struct GameHeader, player_count, 0x8);
 STATIC_OFFSET(struct GameHeader, planet_count, 0xA);
 STATIC_OFFSET(struct GameHeader, fld_0c, 0xC);
-STATIC_OFFSET(struct GameHeader, fld_0e, 0xE);
+STATIC_OFFSET(struct GameHeader, unsaved_changes, 0xE);
 STATIC_OFFSET(struct GameHeader, flags_80, 0x10);
 STATIC_OFFSET(struct GameHeader, flags_81, 0x11);
 STATIC_OFFSET(struct GameHeader, turn, 0x12);
@@ -216,7 +232,7 @@ struct Player {
   uint8_t status_flags;              /* +0x07 (1): 14:0x0508/14:0x35b0: bit 0 and bit 1 tested; 18:0x098a */
   uint16_t home_planet_id;           /* +0x08 (2): the id of the home planet, 0xffff = none: 18:0x3c64 */
   uint16_t fld_0a;                   /* +0x0A (2): meaning not proven: only these accesses found: 23:0x3b78 copies this word (DS:0x5A6E + i*0xC0) into ScoreRecord.rank for every player */
-  uint32_t fld_0c;                   /* +0x0C (4): meaning not proven: only these accesses found: 14:0x0508: DS:0x31C = this (of the current player) */
+  uint32_t password;                 /* +0x0C (4): the hash of the password, 0 = none: 9:0x651e takes it from the order, 14:0x0508 copies it to DS:0x31C */
   int8_t env_center[3];              /* +0x10 (3): the ideal value of each environment axis (gravity, temperature, radiation): 18:0x5584 compares Planet.env_current with it */
   int8_t env_low[3];                 /* +0x13 (3): the lowest habitable value of each axis: 9:0x462a */
   int8_t env_high[3];                /* +0x16 (3): the highest habitable value of each axis: 9:0x462a */
@@ -230,8 +246,8 @@ struct Player {
   uint8_t unknown_4D[1];             /* +0x4D (1): no access found in re/decomp; kept as padding */
   uint32_t trait_bits;               /* +0x4E (4): 28:0x2230 tests bit n in the words at +0x4E/+0x50; 28:0x2254 sets/clears (race wizard) */
   uint8_t unknown_52[2];             /* +0x52 (2): no access found in re/decomp; kept as padding */
-  uint16_t fld_54;                   /* +0x54 (2): meaning not proven: only these accesses found: 14:0x0370 masks it with 7; 14:0x0508 tests bit 0 of its low byte (DS:0x5AB8); 9:0x78a0 */
-  uint8_t unknown_56[26];            /* +0x56 (26): no access found in re/decomp; kept as padding */
+  uint16_t turn_flags;               /* +0x54 (2): bit 0 = the player is out of the game (9:0x07e0 shows him as deceased), bit 1 = no orders to read or orders sent in (9:0x78a0, 22:0x1f18), bit 2 = his orders key is bad (22:0x1f18); 14:0x0370 keeps these three bits */
+  uint8_t zip_production[26];        /* +0x56 (26): the kind, count and items of the default ZipPreset (DS:0x2584), which the host gives to new planets: 9:0x651e, 9:0x7d1e */
   uint8_t relations[16];             /* +0x70 (16): 14:0x0370 copies block[0x70] bytes from block+0x71 to +0x70 (extent up to the name at +0x80) */
   uint8_t name[32];                  /* +0x80 (32): 14:0x0370 (plain or compressed string, <= 0x20 bytes, via 8:0xa666) */
   uint8_t plural_name[32];           /* +0xA0 (32): 14:0x0370 (same decoding) */
@@ -245,7 +261,7 @@ STATIC_OFFSET(struct Player, record_flags, 0x6);
 STATIC_OFFSET(struct Player, status_flags, 0x7);
 STATIC_OFFSET(struct Player, home_planet_id, 0x8);
 STATIC_OFFSET(struct Player, fld_0a, 0xA);
-STATIC_OFFSET(struct Player, fld_0c, 0xC);
+STATIC_OFFSET(struct Player, password, 0xC);
 STATIC_OFFSET(struct Player, env_center, 0x10);
 STATIC_OFFSET(struct Player, env_low, 0x13);
 STATIC_OFFSET(struct Player, env_high, 0x16);
@@ -259,8 +275,8 @@ STATIC_OFFSET(struct Player, attrs, 0x3E);
 STATIC_OFFSET(struct Player, unknown_4D, 0x4D);
 STATIC_OFFSET(struct Player, trait_bits, 0x4E);
 STATIC_OFFSET(struct Player, unknown_52, 0x52);
-STATIC_OFFSET(struct Player, fld_54, 0x54);
-STATIC_OFFSET(struct Player, unknown_56, 0x56);
+STATIC_OFFSET(struct Player, turn_flags, 0x54);
+STATIC_OFFSET(struct Player, zip_production, 0x56);
 STATIC_OFFSET(struct Player, relations, 0x70);
 STATIC_OFFSET(struct Player, name, 0x80);
 STATIC_OFFSET(struct Player, plural_name, 0xA0);
@@ -337,11 +353,13 @@ STATIC_OFFSET(struct Waypoint, cargo_orders, 0x8);
 /* WaypointListHdr (4 bytes)
 Header of a fleet's waypoint list (Fleet.waypoints): 4 bytes, then Waypoint[count + 1]. */
 struct WaypointListHdr {
-  uint8_t unknown_00[3];             /* +0x00 (3): no access found in re/decomp; kept as padding */
+  uint8_t unknown_00[2];             /* +0x00 (2): no access found in re/decomp; kept as padding */
+  uint8_t capacity;                  /* +0x02 (1): 9:0x651e makes the list larger when this many waypoints are in it */
   uint8_t count;                     /* +0x03 (1): 14:0x235e stores the waypoint count at +3; 9:0x651e */
 };
 STATIC_SIZE(struct WaypointListHdr, 0x4);
 STATIC_OFFSET(struct WaypointListHdr, unknown_00, 0x0);
+STATIC_OFFSET(struct WaypointListHdr, capacity, 0x2);
 STATIC_OFFSET(struct WaypointListHdr, count, 0x3);
 
 /* Fleet: see docs/FILE_FORMATS.md section 5. */
@@ -372,7 +390,7 @@ struct Fleet {
   FARPTR waypoints;                  /* +0x64 (4): 14:0x235e: far pointer (offset +0x64, selector +0x66) to a WaypointListHdr */
   FARPTR next;                       /* +0x68 (4): the next fleet of a list the caller chains (fleets at one place: src/seg07.c; the own and the enemy fleets of 18:0x1434), 0 = the last one */
   uint8_t unknown_6C[8];             /* +0x6C (8): no access found in re/decomp; kept as padding */
-  uint32_t fld_74;                   /* +0x74 (4): meaning not proven: only these accesses found: 14:0x235e/14:0x4c86 (old version-< 7 layout) */
+  uint32_t state_flags;              /* +0x74 (4): marks of the turn: bit 21 = a split or a merge made the fleet what it is (9:0x651e); also 14:0x235e/14:0x4c86 (old version-< 7 layout) */
   FARPTR name;                       /* +0x78 (4): 14:0x235e allocates the name string; 14:0x4c86 passes it to 14:0x4fa2 */
 };
 STATIC_SIZE(struct Fleet, 0x7C);
@@ -394,7 +412,7 @@ STATIC_OFFSET(struct Fleet, waypoint_count, 0x62);
 STATIC_OFFSET(struct Fleet, waypoints, 0x64);
 STATIC_OFFSET(struct Fleet, next, 0x68);
 STATIC_OFFSET(struct Fleet, unknown_6C, 0x6C);
-STATIC_OFFSET(struct Fleet, fld_74, 0x74);
+STATIC_OFFSET(struct Fleet, state_flags, 0x74);
 STATIC_OFFSET(struct Fleet, name, 0x78);
 
 /* DesignSlot (4 bytes)
@@ -555,7 +573,7 @@ STATIC_OFFSET(struct ZipPreset, count, 0xF);
 STATIC_OFFSET(struct ZipPreset, items, 0x10);
 
 /* ScoreRecord (24 bytes)
-Per-player record of the type-45 block (BLK_45), far array DS:0x177A, one entry per player, stride 0x18
+Per-player record of the type-45 block (BLK_SCORE), far array DS:0x177A, one entry per player, stride 0x18
 (14:0x0508 allocates player_count * 0x18, stores the block at index id & 0x1f; 14:0x35b0 writes 0x18
 bytes per player; 23:0x3b78 fills it each turn; 32:0x158e and 32:0x0fa8 show it, one column per field
 index 0..8). Names follow the column order and are inferred from it, not read from strings. */
@@ -1169,5 +1187,37 @@ _Static_assert(IDD_ABOUT == 90 && IDD_SERIAL == 86 && IDD_ORDERING == 97 && IDD_
 uint16_t toolbar_item_is_on(uint16_t item); /* 13:0x0902 (fn_13_0902): is toolbar item `item` on (src/seg13.c) */
 uint16_t fleet_has_colony_hull(uint32_t fleet); /* 16:0x16f6 (fn_16_16f6): does the fleet hold a ship of hull 14 or 15 (the colony ships) (src/seg16.c) */
 uint16_t fleet_has_scout_frigate_destroyer(uint32_t fleet); /* 16:0x175c (fn_16_175c): does the fleet hold a ship of hull 4, 5 or 6 (scout, frigate, destroyer) (src/seg16.c) */
+
+/* What 7:0x294e (find_nearest_object) finds at or near a place of the map; the selected place DS:0x4b7c is such a record too. */
+struct NearestHit {
+  uint32_ua position;    /* +0: x (low word) and y */
+  uint16_t first_kind;   /* +4: the kind that made the hit (1, 2, 4 or 8; 0 = nothing found) */
+  uint16_t kinds;        /* +6: all kinds found at the position */
+  uint16_t planet;       /* +8: index in the position table, or 0xffff */
+  uint16_t fleet;        /* +0xA: index in the fleet table, or 0xffff */
+  uint16_t waypoint;     /* +0xC: waypoint number, or 0xffff */
+  uint16_t map_object;   /* +0xE: map object number, or 0xffff */
+};
+STATIC_SIZE(struct NearestHit, 0x10);
+/* What it looks for. */
+enum {
+  NEAREST_PLANETS = 1, NEAREST_FLEETS = 2, NEAREST_WAYPOINTS = 4, NEAREST_MAP_OBJECTS = 8,
+  NEAREST_ALL_KINDS = 0xf, NEAREST_NO_SECOND_ROUND = 0x20, NEAREST_NEAR_ONLY = 0x40, NEAREST_EXACT = 0x80
+};
+
+/* The record in the key table (g_player_key_table, 16 bytes per player) that the orders file reader 9:0x78a0 / 9:0x649a fills. */
+#pragma pack(push, 1)
+struct OrdersKey {
+  uint32_t key;      /* 0xffffffff before the file is read and when no file was found */
+  uint8_t proof[11]; /* what the file carries besides the key; two players with the same key must carry the same bytes */
+  uint8_t spare;
+};
+#pragma pack(pop)
+_Static_assert(sizeof(struct OrdersKey) == 16, "OrdersKey is 16 bytes");
+static inline struct OrdersKey *orders_key(uint16_t player)
+{
+  const uint32_t table = g_player_key_table;
+  return FAR_REC(struct OrdersKey, FP_SEG(table), (uint16_t)(FP_OFF(table) + (uint16_t)(player * sizeof(struct OrdersKey))));
+}
 
 #endif /* STARS_SRC_STARS_H */

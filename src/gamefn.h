@@ -85,7 +85,7 @@ enum {
   FN_kind8000_record = 0x001050ca,
   FN_set_item_and_check = 0x001050d8,
   FN_check_item_usable = 0x001050f8,
-  FN_find_highest_usable_kind8000 = 0x00105842,
+  FN_best_planet_scanner = 0x00105842,
   FN_check_tech_requirements = 0x0010587a,
 };
 /* Segment 3 */
@@ -184,7 +184,7 @@ enum {
   FN_planet_copy_with_queue = 0x00380092,
   FN_map_object_by_id = 0x003801a0,
   FN_planet_by_id = 0x003801e4,
-  FN_fleet_decay_factors_maybe = 0x00380262,
+  FN_planet_defense_leaks = 0x00380262,
   FN_planet_record_io = 0x00380358,
   FN_fleet_slot_damage_points_maybe = 0x00380526,
   FN_map_object_record_io = 0x00380598,
@@ -223,7 +223,7 @@ enum {
   FN_find_nearest_object = 0x0038294e,
   FN_recompute_design_stats = 0x00382dbe,
   FN_pack_count_with_exponent = 0x00382ffe,
-  FN_planet_defense_value_maybe = 0x0038302e,
+  FN_planet_scanner_range = 0x0038302e,
   FN_fleet_ratings_maybe = 0x003831a2,
   FN_fleet_ratings_slow_maybe = 0x003832a6,
   FN_design_ratings_maybe = 0x0038336a,
@@ -275,39 +275,153 @@ enum {
   FN_drop_last_spaces = 0x004092f4,
   FN_draw_text_in_rect = 0x00409318,
   FN_draw_text_right = 0x00409398,
+  FN_draw_text_diagonal = 0x00409482,
   FN_inflate_rect = 0x004096e6,
   FN_offset_rect = 0x00409700,
   FN_rect_around_points = 0x0040971a,
   FN_window_place = 0x004097a2,
   FN_draw_stacked_bar = 0x00409874,
+  FN_draw_edge = 0x00409958,
+  FN_init_button = 0x00409aea,
+  FN_track_button = 0x00409b74,
+  FN_draw_button = 0x00409cbe,
+  FN_left_button_down = 0x0040a2c6,
+  FN_right_button_down = 0x0040a30c,
+  FN_invert_frame = 0x0040a352,
+  FN_cut_text_to_width = 0x0040a42e,
+  FN_get_color_brush = 0x0040a4ae,
+  FN_release_color_brush = 0x0040a542,
+  FN_pack_text = 0x0040a57e,
+  FN_unpack_text = 0x0040a666,
+  FN_packed_code = 0x0040a77e,
+  FN_packed_character = 0x0040a842,
+  FN_bitmap_colors = 0x0040a8b0,
+  FN_bitmap_palette = 0x0040a910,
+  FN_black_palette = 0x0040a9d2,
+  FN_bitmap_color_bytes = 0x0040aa22,
+  FN_draw_bitmap = 0x0040aa4e,
+  FN_bitmap_from_screen = 0x0040aad8,
+  FN_load_bitmap = 0x0040ad28,
+  FN_read_far_block = 0x0040adc4,
+  FN_route_in_circle = 0x0040ae30,
+  FN_roman_number = 0x0040b168,
+  FN_ask_password = 0x0040b1ec,
+  FN_password_hash = 0x0040b28a,
+  FN_PASSWORDDLG = 0x0040b2ea,
+  FN_NEWPASSWORDDLG = 0x0040b49e,
+  FN_identify_computer = 0x0040b6b6,
+  FN_open_progress_window = 0x0040b8cc,
+  FN_close_progress_window = 0x0040b8f6,
+  FN_set_progress = 0x0040b90e,
+  FN_PROGRESSGAUGEDLG = 0x0040b96a,
+  FN_draw_progress = 0x0040ba82,
   FN_distance_squared = 0x0040bc50,
+  FN_next_line = 0x0040bc98,
+  FN_parse_numbers = 0x0040bd02,
+  FN_make_font = 0x0040bdc8,
 };
 /* Segment 9 */
 enum {
+  FN_PLANETWNDPROC = 0x00480000,
+  FN_draw_pane = 0x004807e0,
+  FN_draw_tile_frame = 0x00480a18,
+  FN_draw_minerals_tile = 0x00480b9e,
+  FN_draw_status_tile = 0x00480ee0,
+  FN_best_planet_defense = 0x00481586,
+  FN_draw_starbase_tile = 0x004815fe,
+  FN_draw_warp_bar = 0x00481c74,
+  FN_draw_production_tile = 0x00481d64,
   FN_production_item_finish_turns = 0x00482112,
+  FN_draw_picture_tile = 0x00482280,
+  FN_draw_fleets_tile = 0x00482586,
+  FN_set_pane_title = 0x00482a0e,
   FN_select_object = 0x00482a74,
+  FN_fill_fleets_combo = 0x00482d54,
+  FN_show_planet = 0x00482ed8,
+  FN_neighbour_with_dock = 0x00483082,
+  FN_planet_pane_click = 0x0048316c,
+  FN_planet_pane_mouse = 0x00483644,
+  FN_set_compact_pane = 0x00483aa8,
+  FN_restack_tiles = 0x00483be8,
+  FN_best_terraform_axis = 0x00483d50,
+  FN_environment_text = 0x00483e72,
+  FN_gravity_text = 0x00483ebe,
+  FN_draw_item_focus = 0x00483f16,
+  FN_draw_list_item = 0x00483f3c,
+  FN_draw_list_line = 0x00483fd8,
+  FN_fill_production_list = 0x0048431c,
   FN_planet_capacity_percent = 0x004845aa,
   FN_planet_value_for_player = 0x0048462a,
+  FN_planet_value = 0x0048474c,
+  FN_planet_capacity = 0x004848cc,
+  FN_planet_full_mines = 0x004849ea,
   FN_planet_max_mines = 0x00484a62,
+  FN_planet_mines_at_work = 0x00484b0c,
+  FN_planet_factories_at_work = 0x00484b8e,
+  FN_planet_full_factories = 0x00484bec,
+  FN_planet_max_factories = 0x00484c64,
+  FN_planet_full_defenses = 0x00484d0e,
+  FN_planet_max_defenses = 0x00484d56,
   FN_planet_resources_per_year = 0x00484de8,
   FN_planet_mass_driver_warp = 0x00484f76,
+  FN_stargate_range = 0x00485078,
+  FN_production_item_terraforms = 0x00485174,
+  FN_terraform_steps_left = 0x004851bc,
+  FN_terraform_limits = 0x00485220,
+  FN_abandon_planet = 0x0048553a,
+  FN_design_cloak_percent = 0x004855f4,
+  FN_log_split_fleet = 0x00485768,
+  FN_log_merge_fleets = 0x00485798,
   FN_log_design_change = 0x004857f6,
+  FN_rename_fleet = 0x0048589c,
+  FN_log_fleet_changes = 0x004859d2,
+  FN_log_relations = 0x00485d32,
+  FN_log_battle_plan = 0x00485d8a,
+  FN_log_planet_changes = 0x00485db4,
+  FN_log_map_object_changes = 0x00486078,
+  FN_log_transfer = 0x00486136,
+  FN_log_ship_move = 0x004862ac,
+  FN_take_back_last_order = 0x0048635e,
   FN_log_order = 0x00486372,
+  FN_set_game_changed = 0x0048641c,
+  FN_read_last_order = 0x0048643e,
+  FN_replay_orders = 0x0048649a,
+  FN_carry_out_order = 0x0048651e,
+  FN_load_orders = 0x004878a0,
+  FN_check_orders_file = 0x00487c26,
+  FN_save_orders = 0x00487d1e,
+  FN_write_tutorial_file = 0x00487eea,
+  FN_write_history_file = 0x004880da,
+  FN_for_each_order = 0x00488432,
 };
 /* Segment 10 */
 enum {
+  FN_fleet_pane_command = 0x00501aec,
+  FN_show_fleet = 0x005026b2,
   FN_fleet_fuel_capacity = 0x0050292a,
   FN_design_capacity = 0x005029a0,
+  FN_draw_cargo_gauge = 0x00502ab0,
+  FN_draw_fleet_picture = 0x00502d28,
+  FN_open_cargo_dialog = 0x0050319a,
   FN_fleet_cargo_room = 0x00503a80,
   FN_fleet_fuel_room = 0x00503ac6,
   FN_change_cargo = 0x00503aec,
+  FN_fleet_pane_mouse = 0x00504e38,
+  FN_fill_fleet_composition_list = 0x00505a06,
+  FN_fill_waypoint_list = 0x00505ab8,
+  FN_fill_battle_plan_combo = 0x00505faa,
   FN_fleet_best_warp = 0x0050678c,
   FN_split_fleet_buffers_maybe = 0x00506c1c,
+  FN_remove_design_from_fleets = 0x0050748c,
   FN_merge_fleet_into = 0x005078b6,
 };
 /* Segment 11 */
 enum {
+  FN_draw_map_status_line = 0x005844bc,
+  FN_show_selection_marks = 0x00584eaa,
+  FN_scroll_map_to = 0x00585142,
   FN_waypoint_optimal_warp = 0x00585650,
+  FN_select_place = 0x005862f2,
 };
 /* Segment 12 */
 enum {
@@ -340,9 +454,22 @@ enum {
 };
 /* Segment 14 */
 enum {
+  FN_read_design = 0x00700000,
+  FN_read_battle_plan = 0x0070271a,
+  FN_report_file_error = 0x00702c60,
+  FN_open_player_file = 0x00702caa,
+  FN_read_block = 0x0070305a,
   FN_open_file_to_read = 0x00703100,
   FN_close_read_file = 0x007031c2,
   FN_read_file = 0x007031da,
+  FN_write_player = 0x007032a0,
+  FN_write_design = 0x0070342a,
+  FN_write_password_to_file = 0x007035b0,
+  FN_write_planet = 0x00704926,
+  FN_write_battle_plan = 0x007050d6,
+  FN_create_player_file = 0x0070538c,
+  FN_write_block = 0x0070579a,
+  FN_write_file = 0x00705836,
 };
 /* Segment 16 */
 enum {
@@ -509,6 +636,10 @@ enum {
   FN_layout_resource_info = 0x00c025a2,
   FN_layout_text_tooltip = 0x00c02738,
 };
+/* Segment 25 */
+enum {
+  FN_open_ship_designer = 0x00c80000,
+};
 /* Segment 26 */
 enum {
   FN_production_dialog = 0x00d00000,
@@ -544,16 +675,29 @@ enum {
   FN_race_attribute = 0x00e021ee,
   FN_race_has_trait = 0x00e02230,
 };
+/* Segment 29 */
+enum {
+  FN_wait_milliseconds = 0x00e8251e,
+};
 /* Segment 30 */
 enum {
+  FN_delete_battle_plan = 0x00f00fe8,
   FN_design_has_weapons = 0x00f0158a,
+};
+/* Segment 31 */
+enum {
+  FN_next_tutorial_step = 0x00f861b0,
+};
+/* Segment 32 */
+enum {
+  FN_report_changed = 0x01005308,
 };
 /* Segment 33 */
 enum {
   FN_fn_33_0000 = 0x01080000,
   FN_fn_33_015a = 0x0108015a,
   FN_fn_33_01a0 = 0x010801a0,
-  FN_fn_33_02d6 = 0x010802d6,
+  FN_draw_packet_gauge = 0x010802d6,
   FN_fn_33_0456 = 0x01080456,
   FN_wormhole_instability = 0x01080742,
   FN_fn_33_0784 = 0x01080784,
@@ -562,8 +706,11 @@ enum {
 /* Segment 34 */
 enum {
   FN_file_length = 0x011003b6,
+  FN_find_character = 0x011004b4,
   FN_catch_errors = 0x01100800,
   FN_throw_error = 0x01100825,
+  FN_find_first_file = 0x01100958,
+  FN_get_disk_free = 0x011009d2,
   FN_far_memmove = 0x01100c98,
 };
 

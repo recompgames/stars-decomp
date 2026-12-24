@@ -1052,10 +1052,7 @@ int main(void) {
   stubs_init();
   stub_install(31, 0x61b0, 17, 0);
   stub_install(10, 0x606a, 4, 1);
-  stub_install(9, 0x07e0, 6, 2);
   stub_install(32, 0x5418, 7, 5);
-  stub_install(8, 0x86cc, 11, 2);
-  stub_install(8, 0x8d94, 14, 2);
   stub_install(8, 0xb28a, 15, 1);
   stub_watch(15, true, 0x2560, 16); /* the -p name is copied to DS:0x2560 before 8:0xb28a is called */
   if (want("0c7a")) t_0c7a();

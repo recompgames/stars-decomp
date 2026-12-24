@@ -9,6 +9,10 @@ static const LiveTarget targets[] = {
     {0x8ae6, 2}, {0x8b46, 2}, {0x8b56, 1}, {0x8c92, 2}, {0x8d94, 2}, {0x8dc0, 2}, {0x8df4, 1}, {0x8ef0, 2}, {0x8f18, 3}, {0x8f42, 3},
     {0x8ff4, 3}, {0x9072, 5}, {0x90b0, 6}, {0x90fe, 10}, {0x9286, 2}, {0x92a4, 2}, {0x92f4, 2}, {0x9318, 4}, {0x9398, 6}, {0x9482, 4},
     {0x96e6, 3}, {0x9700, 3}, {0x971a, 3}, {0x97a2, 3}, {0x9874, 7},
+    {0x9958, 3}, {0x9aea, 9}, {0x9b74, 1}, {0x9cbe, 5}, {0xa2c6, 1}, {0xa30c, 1}, {0xa352, 2}, {0xa42e, 3}, {0xa4ae, 2}, {0xa542, 1},
+    {0xa57e, 5}, {0xa666, 6}, {0xa77e, 1}, {0xa842, 1}, {0xa8b0, 2}, {0xa910, 1}, {0xa9d2, 0}, {0xaa22, 2}, {0xaa4e, 12}, {0xaad8, 5},
+    {0xad28, 1}, {0xadc4, 5}, {0xae30, 11}, {0xb168, 2}, {0xb1ec, 0}, {0xb28a, 1}, {0xb2ea, 5}, {0xb49e, 5}, {0xb6b6, 0}, {0xb8cc, 0},
+    {0xb8f6, 0}, {0xb90e, 1}, {0xb96a, 5}, {0xba82, 3}, {0xbc50, 4}, {0xbc98, 1}, {0xbd02, 4}, {0xbdc8, 3},
 };
 
 static uint16_t g_window, g_dc;
@@ -208,6 +212,303 @@ static void seed_dialog(void)
   }
 }
 
+/* ---- part 2: buttons, brushes, packed text, bitmaps, passwords, the progress window ---- */
+
+static uint16_t lo(uint32_t v) { return (uint16_t)v; }
+static uint16_t hi(uint32_t v) { return (uint16_t)(v >> 16); }
+
+static void buttons(void)
+{
+  for (unsigned i = 0; i < 60; i++) {
+    int side = i < 20 ? 6 + (int)i : 10 + (int)rn(40);
+    uint16_t r = put_rect((int)rn(50), (int)rn(50), 60 + side, 60 + side), text = i % 3 == 0 ? put_text("Button") : 0;
+    if (live_want("9958")) DIFF(8, 0x9958, FAR_CDECL, g_dc, r, rn(5) - 2);
+    if (live_want("a352")) DIFF(8, 0xa352, FAR_CDECL, g_dc, r);
+    if (live_want("9cbe")) {
+      DIFF(8, 0x9cbe, FAR_CDECL, g_dc, r, i % 32, i / 32 % 2, text);
+      DIFF(8, 0x9cbe, FAR_CDECL, g_dc, r, rn(256), rn(2), text);
+    }
+    if (live_want("9aea")) DIFF(8, 0x9aea, FAR_CDECL, room(WORDS), g_window, rn(3) ? g_dc : 0, r, rn(256), rnd(), rn(4), rn(4), text);
+  }
+}
+/* The messages of a mouse: moves inside and outside of the button, other messages, then the release. */
+static void queue_mouse(unsigned moves, uint16_t release)
+{
+  uint32_t at = MK_FP(MEM_SEL_DGROUP, room(POINTS));
+  for (unsigned n = 0; n < 100 && PeekMessage(at, 0, 0, 0, PM_REMOVE); n++) (void)DispatchMessage(at); /* the paint messages have to be answered */
+  for (unsigned i = 0; i < moves; i++) {
+    PostMessage(g_window, WM_USER + 1, 0, 0);
+    PostMessage(g_window, WM_MOUSEMOVE, 0, rn(2) ? 0x00200020 : 0x01000100);
+  }
+  if (release != 0) PostMessage(g_window, release, 0, 0x00210021);
+}
+static void mouse(void)
+{
+  for (unsigned i = 0; i < 40; i++) {
+    uint16_t release = i % 2 ? WM_LBUTTONUP : WM_RBUTTONUP;
+    queue_mouse(rn(3), rn(3) ? release : 0);
+    if (live_want("a2c6")) DIFF(8, 0xa2c6, FAR_CDECL, room(WORDS));
+    if (live_want("a30c")) DIFF(8, 0xa30c, FAR_CDECL, room(WORDS));
+    if (!live_want("9b74")) continue;
+    uint16_t button = room(WORDS), r = put_rect(0x10, 0x10, 0x40, 0x30);
+    (void)rt_call_orig(8, 0x9aea, FAR_CDECL, 9, button, g_window, g_dc, r, rn(4), 100 + rn(900), rn(2), rn(2), rn(2) ? put_text("Go") : 0);
+    if (i % 4 == 0) {
+      DIFF(8, 0x9b74, FAR_CDECL, button);
+      continue;
+    }
+    DS_W(button + 0x16) = (uint16_t)((DS_W(button + 0x16) & ~3u) | (rn(2) << 1));
+    DS_D(button + 0x12) = i % 4 == 1 ? 0 : 0x7fffffff;
+    queue_mouse(rn(6), WM_LBUTTONUP);
+    DIFF(8, 0x9b74, FAR_CDECL, button);
+  }
+}
+
+static void packed_text(void)
+{
+  for (unsigned c = 0; c < 256; c++)
+    if (live_want("a77e")) DIFF(8, 0xa77e, FAR_CDECL, c);
+  for (unsigned c = 0; c < 0x1000; c += c < 256 ? 1 : 37)
+    if (live_want("a842")) DIFF(8, 0xa842, FAR_CDECL, c);
+  for (unsigned i = 0; i < 80; i++) {
+    char *text = (char *)LINN(put_words(1 + rn(12)));
+    for (unsigned k = 0; text[k] != 0; k++)
+      if (rn(4) == 0) text[k] = (char)(rn(3) ? 0x20 + rn(0x60) : 1 + rn(255));
+    if (i == 0) *text = 0;
+    uint16_t size = room(WORDS), out = room(POINTS);
+    DS_W(size) = rn(5) == 0 ? (uint16_t)rn(20) : 0x100;
+    if (live_want("a57e")) DIFF(8, 0xa57e, FAR_CDECL, room(TEXT), MEM_SEL_DGROUP, out, MEM_SEL_DGROUP, size);
+    DS_W(size) = 0x100;
+    (void)rt_call_orig(8, 0xa57e, FAR_CDECL, 5, room(TEXT), MEM_SEL_DGROUP, out, MEM_SEL_DGROUP, size);
+    uint16_t bytes = DS_W(size);
+    DS_W(size) = rn(5) == 0 ? (uint16_t)rn(20) : 0x1ff;
+    if (live_want("a666")) DIFF(8, 0xa666, FAR_CDECL, out, MEM_SEL_DGROUP, i % 7 == 0 ? rn(bytes + 1u) : bytes, room(TEXT), MEM_SEL_DGROUP, size);
+  }
+  if (live_want("a57e")) { /* longer than the buffer of 1024 bytes */
+    uint32_t big = GlobalLock(GlobalAlloc(GPTR, 40000));
+    for (unsigned n = 600; n < 1500; n += 82) {
+      memset(LIN(big), n % 3 == 0 ? 'A' : 1, n);
+      ((char *)LIN(big))[n] = 0;
+      DS_W(room(WORDS)) = 0x7fff;
+      DIFF(8, 0xa57e, FAR_CDECL, lo(big), hi(big), 0x8000, hi(big), room(WORDS));
+    }
+  }
+}
+
+static void brushes_and_fonts(void)
+{
+  for (unsigned i = 0; i < 80; i++) {
+    uint32_t color = 0x010203u * rn(i < 60 ? 45 : 6);
+    if (i % 3 != 2) (void)rt_call_orig(8, 0xa4ae, FAR_CDECL, 2, lo(color), hi(color));
+    if (live_want("a4ae")) DIFF(8, 0xa4ae, FAR_CDECL, lo(color), hi(color));
+    uint16_t brush = *(uint16_ua *)LINN(0x54a8 + 2 * rn(32));
+    if (live_want("a542") && brush != 0) DIFF(8, 0xa542, FAR_CDECL, brush);
+    if (i % 5 == 4 && brush != 0) (void)rt_call_orig(8, 0xa542, FAR_CDECL, 1, brush);
+  }
+  if (live_want("a542")) DIFF(8, 0xa542, FAR_CDECL, CreateSolidBrush(0x123456));
+  memset(LINN(0x2792), 1, 32); /* a full table */
+  DS_W(0x1556) = 32;
+  if (live_want("a4ae")) DIFF(8, 0xa4ae, FAR_CDECL, 0x9999, 0x99);
+  for (unsigned i = 0; i < 12; i++) {
+    if (live_want("bdc8")) DIFF(8, 0xbdc8, FAR_CDECL, g_dc, 5 + 2 * i, i % 3 == 0 ? 0 : room(WORDS));
+    if (live_want("a42e")) DIFF(8, 0xa42e, FAR_CDECL, put_words(1 + i), MEM_SEL_DGROUP, i == 0 ? 0 : 20 * i);
+  }
+}
+
+static void bitmaps(void)
+{
+  uint16_t header = room(POINTS);
+  for (unsigned i = 0; i < 40; i++) {
+    static const uint16_t depths[] = {1, 4, 8, 24, 2, 0, 9, 256};
+    memset(LINN(header), 0, 40);
+    DS_D(header) = i % 2 ? 12 : 40;
+    DS_W(header + (i % 2 ? 0xa : 0xe)) = depths[i / 2 % 8];
+    if (i >= 32) DS_D(header + 0x20) = rnd() % 300;
+    if (live_want("a8b0")) DIFF(8, 0xa8b0, FAR_CDECL, header, MEM_SEL_DGROUP);
+    if (live_want("aa22")) DIFF(8, 0xaa22, FAR_CDECL, header, MEM_SEL_DGROUP);
+  }
+  if (live_want("a9d2")) DIFF(8, 0xa9d2, FAR_CDECL);
+  uint16_t loaded = 0;
+  for (uint16_t id = 0x80; id < 0x90; id++) {
+    uint16_t h = (uint16_t)rt_call_orig(8, 0xad28, FAR_CDECL, 1, id);
+    if (h != 0) loaded = h;
+    if (live_want("ad28")) DIFF(8, 0xad28, FAR_CDECL, id);
+    if (live_want("a910") && h != 0) DIFF(8, 0xa910, FAR_CDECL, h);
+  }
+  CHECK(loaded != 0);
+  if (live_want("a910")) DIFF(8, 0xa910, FAR_CDECL, 0);
+  if (live_want("aa4e")) {
+    DIFF(8, 0xaa4e, FAR_CDECL, g_dc, 5, 6, 40, 30, loaded, 0, 0, 20, 20, 0x0020, 0x00cc);
+    DIFF(8, 0xaa4e, FAR_CDECL, g_dc, 5, 6, 40, 30, 0, 0, 0, 20, 20, 0x0021, 0x00f0);
+    DIFF(8, 0xaa4e, FAR_CDECL, g_dc, 5, 6, 40, 30, 0xfff0, 0, 0, 20, 20, 0x0021, 0x00f0);
+  }
+  if (live_want("aad8")) {
+    uint16_t bitmap = CreateCompatibleBitmap(g_dc, 33, 21);
+    DIFF(8, 0xaad8, FAR_CDECL, 0, 0, 0, 0, 0);
+    DIFF(8, 0xaad8, FAR_CDECL, bitmap, 0, 0, 0, 0);
+    DIFF(8, 0xaad8, FAR_CDECL, bitmap, 0, 0, 8, 0);
+    DIFF(8, 0xaad8, FAR_CDECL, bitmap, 0, 0, 4, GetStockObject(DEFAULT_PALETTE));
+    DIFF(8, 0xaad8, FAR_CDECL, bitmap, 1, 0, 8, 0);
+  }
+  if (live_want("adc4")) {
+    uint32_t block = GlobalLock(GlobalAlloc(GPTR, 150000));
+    static const uint32_t sizes[] = {0, 1, 29999, 30000, 30001, 70000, 140000, 0x7fffffff};
+    for (unsigned i = 0; i < 8; i++) {
+      uint16_t file = OpenFile(far_text(POINTS, "BIG.BIN"), MK_FP(MEM_SEL_DGROUP, room(TEXT)), 0x1000);
+      _lwrite(file, block, 60000), _lwrite(file, block, 60000), _lwrite(file, block, 30000);
+      _lclose(file);
+      file = OpenFile(far_text(POINTS, "BIG.BIN"), MK_FP(MEM_SEL_DGROUP, room(TEXT)), 0);
+      DIFF(8, 0xadc4, FAR_CDECL, file, lo(block), hi(block), lo(sizes[i]), hi(sizes[i]));
+      _lclose(file);
+    }
+  }
+}
+
+static void geometry(void)
+{
+  for (unsigned i = 0; i < 400; i++) {
+    int span = i % 4 == 0 ? 3000 : 300;
+    int x1 = 1000 + (int)rn((unsigned)span), y1 = 1000 + (int)rn((unsigned)span), x2 = i % 9 == 0 ? x1 : 1000 + (int)rn((unsigned)span), y2 = 1000 + (int)rn((unsigned)span);
+    int x = 1000 + (int)rn((unsigned)span), y = 1000 + (int)rn((unsigned)span);
+    if (i % 3 == 0) x = (x1 + x2) / 2 + (int)rn(9), y = (y1 + y2) / 2 + (int)rn(9);
+    if (x1 == x2 && y1 == y2) y2++;
+    uint32_t radius = (1 + rn(200)) * (1 + rn(200));
+    if (live_want("ae30")) DIFF(8, 0xae30, FAR_CDECL, x1, y1, x2, y2, x, y, lo(radius), hi(radius), 1 + rn((unsigned)span), room(WORDS), room(WORDS + 2));
+    if (live_want("bc50")) DIFF(8, 0xbc50, FAR_CDECL, x1, y1, i % 5 ? x2 : (uint16_t)rnd(), i % 5 ? y2 : (uint16_t)rnd());
+  }
+  if (live_want("b168"))
+    for (int n = -2; n < 60; n++) DIFF(8, 0xb168, FAR_CDECL, n, room(TEXT));
+  static const char *const lines[] = {"", " ", "12 34", "  7  8 9", "1 2 3 4 5 6", "12x", "99999999999", "5 ", "x", "  a line\r\nnext", "one\ntwo", "one\rtwo", "\n"};
+  for (unsigned i = 0; i < sizeof lines / sizeof lines[0]; i++) {
+    uint32_t text = far_text(TEXT, lines[i]);
+    for (int most = -1; most < 5; most++)
+      if (live_want("bd02")) DIFF(8, 0xbd02, FAR_CDECL, lo(text), hi(text), room(WORDS), most);
+    DS_D(room(WORDS)) = text;
+    if (live_want("bc98")) DIFF(8, 0xbc98, FAR_CDECL, room(WORDS));
+  }
+}
+
+static uint16_t g_answer; /* the button that ends the next modal dialog */
+static bool end_dialog(void)
+{
+  uint16_t window = GetActiveWindow();
+  return window != 0 && PostMessage(window, WM_COMMAND, g_answer, 0) != 0;
+}
+/* Overwrites a function with one that copies words from `from` in DGROUP to its near pointer argument at [BP+arg] and returns the word behind
+ * them: PUSH BP; MOV BP,SP; MOV BX,[BP+arg]; (MOV AX,[from+2n]; MOV [BX+at],AX) ...; MOV AX,[from+2*count]; POP BP; RETF. It has to be done before
+ * the function runs for the first time (the emulator keeps translated code). */
+static void stub_copying(uint16_t segment, uint16_t offset, uint8_t arg, uint16_t from, const uint8_t *at, unsigned count)
+{
+  uint8_t *code = LIN(MK_FP(SEG_SEL(segment), offset));
+  static const uint8_t start[] = {0x55, 0x8b, 0xec, 0x8b, 0x5e};
+  memcpy(code, start, sizeof start);
+  code += sizeof start;
+  *code++ = arg;
+  for (unsigned n = 0; n <= count; n++) {
+    *code++ = 0xa1;
+    memcpy(code, &(uint16_t){(uint16_t)(from + 2 * n)}, 2);
+    code += 2;
+    if (n < count) *code++ = 0x89, *code++ = 0x47, *code++ = at[n];
+  }
+  *code++ = 0x5d;
+  *code = 0xcb;
+}
+static void passwords(void)
+{
+  static const char *const typed[] = {"", "a", "ab", "abc", "secret", "Another Password", "\xe4\xf6", "-"};
+  uint16_t dialog = CreateWindow(far_text(POINTS, "STATIC"), 0, WS_CHILD, 0, 0, 200, 100, g_window, 7, 0x1234, 0);
+  uint16_t first = CreateWindow(far_text(POINTS, "EDIT"), 0, WS_CHILD, 0, 0, 100, 20, dialog, 0x10c, 0x1234, 0);
+  uint16_t second = CreateWindow(far_text(POINTS, "EDIT"), 0, WS_CHILD, 0, 0, 100, 20, dialog, 0x10d, 0x1234, 0);
+  uint16_t prompt = CreateWindow(far_text(POINTS, "STATIC"), 0, WS_CHILD, 0, 0, 100, 20, dialog, 0x7e2, 0x1234, 0);
+  CHECK(dialog != 0 && first != 0 && second != 0 && prompt != 0);
+  *(uint8_t *)LIN(MK_FP(SEG_SEL(29), 0x251e)) = 0xcb; /* the wait returns at once: the clock of the runtime stands still */
+  stub_copying(14, 0x35b0, 6, room(RECT), NULL, 0); /* the game file is always written; the stand-in fails now and then */
+  user_wait_hook = press_enter;
+  static const uint16_t messages[] = {WM_ERASEBKGND, WM_CTLCOLOR, WM_INITDIALOG, WM_CLOSE, WM_COMMAND, WM_COMMAND, WM_COMMAND, WM_COMMAND};
+  static const uint16_t commands[] = {0, 0, 0, 0, IDOK, IDCANCEL, 0x76, 5};
+  for (unsigned i = 0; i < 64; i++) {
+    const char *text = typed[i % 8];
+    if (live_want("b28a")) DIFF(8, 0xb28a, FAR_CDECL, put_text(text));
+    SetWindowText(first, far_text(TEXT, text));
+    if (i % 3 != 0) text = typed[rn(8)];
+    SetWindowText(second, far_text(TEXT, text));
+    DS_D(0x31c) = i % 5 == 0 ? rnd() : rt_call_orig(8, 0xb28a, FAR_CDECL, 1, put_text(typed[i % 8]));
+    DS_D(0x320) = 0;
+    DS_W(0x15b8) = (uint16_t)(i < 20 ? i : 90 + i - 20);
+    DS_B(0x795) = (uint8_t)(i % 7 == 0 ? 2 : 0);
+    uint16_t message = messages[i % 8 < 4 && i < 32 ? i % 4 : 4 + i / 8 % 4], command = message == WM_COMMAND ? commands[4 + i / 8 % 4] : g_dc;
+    if (i >= 32) message = WM_COMMAND, command = IDOK;
+    if (live_want("b2ea")) DIFF(8, 0xb2ea, FAR_PASCAL, dialog, message, command, i % 16 < 8 ? 6 : 5, 0);
+    DS_W(0x14c) = i / 8 % 2 == 0 ? 0xffff : 0;
+    DS_W(room(RECT)) = i % 2;
+    if (live_want("b49e")) DIFF(8, 0xb49e, FAR_PASCAL, dialog, message, command, i % 16 < 8 ? 6 : 5, 0);
+  }
+  user_wait_hook = end_dialog;
+  if (live_want("b1ec"))
+    for (unsigned i = 0; i < 14; i++) {
+      DS_D(0x31c) = i == 0 ? 0 : 0x195;
+      DS_D(0x320) = i == 1 ? 0x195 : 7;
+      DS_W(0x15fe) = i == 2;
+      strcpy((char *)LINN(0x27c2), i == 3 ? "ab" : i == 4 ? "zz" : "");
+      DS_D(0x31c) = i == 3 ? rt_call_orig(8, 0xb28a, FAR_CDECL, 1, 0x27c2) : DS_D(0x31c);
+      DS_W(0x312) = i % 2 ? g_window : 0;
+      g_answer = IDCANCEL;
+      DIFF(8, 0xb1ec, FAR_CDECL);
+    }
+  DS_W(0x312) = 0;
+  DS_W(0x15fe) = 0;
+  user_wait_hook = NULL;
+}
+
+/* Stand-ins for what the runtime has none of: a hard disk D:, volume labels, and other sizes of disks. */
+static uint16_t g_drive_types[4];
+static uint16_t drive_type(uint16_t drive) { return g_drive_types[drive % 4]; }
+static void drive_type_handler(HCall *c) { c->ret = drive_type(hcall_word(c, 0)); }
+static void computer(void)
+{
+  if (!live_want("b6b6")) return;
+  static const uint8_t label_at[] = {0x16, 0x18, 0x1e, 0x20, 0x22, 0x24, 0x26}, space_at[] = {0, 2, 4, 6}; /* time, date, name; see find_t, diskfree_t */
+  uint16_ua *label = (uint16_ua *)LINN(room(WORDS)), *space = (uint16_ua *)LINN(room(POINTS));
+  stub_copying(34, 0x0958, 10, room(WORDS), label_at, 7);
+  stub_copying(34, 0x09d2, 8, room(POINTS), space_at, 4);
+  harness_register("KERNEL", 136, drive_type_handler);
+  byname_drivetype_hook = drive_type;
+  for (unsigned i = 0; i < 40; i++) {
+    g_drive_types[2] = i % 7 == 6 ? 2 : 3;
+    g_drive_types[3] = i % 5 == 4 ? 4 : 3;
+    label[0] = (uint16_t)rnd(), label[1] = (uint16_t)rnd();
+    for (unsigned n = 2; n < 6; n++) label[n] = (uint16_t)((0x20 + rn(0x60)) | (0x20 + rn(0x60)) << 8);
+    if (i % 3 == 0) label[2 + rn(4)] = (uint16_t)(rn(2) ? 0 : 0x41);
+    label[6] = 0;
+    label[7] = i % 11 == 10; /* no label */
+    space[0] = (uint16_t)(rn(3) ? rn(9000) : rnd()), space[1] = 7, space[2] = (uint16_t)(1u << rn(7)), space[3] = 512;
+    space[4] = i % 13 == 12; /* no disk */
+    DIFF(8, 0xb6b6, FAR_CDECL);
+  }
+}
+
+static void progress(void)
+{
+  DS_W(0x15ba) = 0;
+  if (live_want("b8f6")) DIFF(8, 0xb8f6, FAR_CDECL);
+  if (live_want("b90e")) DIFF(8, 0xb90e, FAR_CDECL, 5);
+  if (live_want("ba82")) DIFF(8, 0xba82, FAR_CDECL, 0, 1, 0);
+  if (live_want("b8cc")) DIFF(8, 0xb8cc, FAR_CDECL);
+  (void)rt_call_orig(8, 0xb8cc, FAR_CDECL, 0);
+  uint16_t window = DS_W(0x15ba);
+  CHECK(window != 0);
+  for (unsigned i = 0; i < 40; i++) {
+    static const uint16_t values[] = {0, 1, 500, 1000, 1001, 0xfc62, 0xfc61, 0xffff, 2000, 999};
+    static const uint16_t messages[] = {WM_PAINT, WM_ERASEBKGND, WM_CTLCOLOR, WM_INITDIALOG, WM_CLOSE};
+    DS_B(0x793) = (uint8_t)(i / 10 % 2 ? 4 : 0);
+    DS_W(0x539c) = (uint16_t)(i % 7 == 0 ? 0 : rn(1000));
+    if (live_want("b90e")) DIFF(8, 0xb90e, FAR_CDECL, values[i % 10]);
+    if (live_want("ba82")) DIFF(8, 0xba82, FAR_CDECL, i % 3 ? g_dc : 0, i / 2 % 2, i % 5 == 0 ? 12 * i : 0);
+    if (live_want("b8cc") && i == 0) DIFF(8, 0xb8cc, FAR_CDECL);
+    if (live_want("b96a") && i < 20) DIFF(8, 0xb96a, FAR_PASCAL, window, messages[i % 5], g_dc, 0, 0);
+  }
+  if (live_want("b8f6")) DIFF(8, 0xb8f6, FAR_CDECL);
+}
+
 static void scenarios(void)
 {
   g_window = DS_W(0x2806);
@@ -221,6 +522,15 @@ static void scenarios(void)
   diagonal_text();
   seed_dialog();
   files_and_dialogs();
+  buttons();
+  mouse();
+  packed_text();
+  brushes_and_fonts();
+  bitmaps();
+  geometry();
+  progress();
+  passwords();
+  computer();
 }
 
 int main(void) { return live_main(8, targets, sizeof targets / sizeof targets[0], play, scenarios); }

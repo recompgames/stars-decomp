@@ -546,9 +546,9 @@ uint16_t research_dialog_click(uint16_t hwnd, int16_t x, int16_t y, uint16_t mod
   }
   /* an arrow button: repeat while the button is held */
   GetClientRect(hwnd, BP_FP(-0x12));
-  (void)CALL_ORIG(8, 0x9aea, FAR_CDECL, 9, (uint16_t)(rt_bp - 0x2a), hwnd, 0, arrow_rect, frame_id, 0x50, 0, 0, 0);
+  CALL(init_button, (uint16_t)(rt_bp - 0x2a), hwnd, 0, arrow_rect, frame_id, 0x50, 0, 0, 0);
   const int16_t step = (modifiers & 4) == 0 ? 1 : 10;
-  while ((uint16_t)CALL_ORIG(8, 0x9b74, FAR_CDECL, 1, (uint16_t)(rt_bp - 0x2a)) != 0) {
+  while (CALL16(track_button, (uint16_t)(rt_bp - 0x2a)) != 0) {
     int16_t percent = (int16_t)((int16_t)(step * direction) + (int16_t)g_research_percent_edit_maybe);
     if (percent < 0) percent = 0;
     if (percent > 100) percent = 100;
@@ -627,7 +627,7 @@ static void research_dialog_init(uint16_t hwnd)
                      (int16_t)(BP_LOCAL(int16_ua, -0x1c) - BP_LOCAL(int16_ua, -0x20) - BP_LOCAL(int16_ua, -0x14) + (int16_t)g_research_label_width_maybe +
                                (int16_t)g_research_column_x_maybe),
                      (int16_t)(y - BP_LOCAL(int16_ua, -0x1e) - BP_LOCAL(int16_ua, -0x12) + BP_LOCAL(int16_ua, -0x1a)), SWP_NOMOVE | SWP_NOZORDER);
-  (void)CALL_ORIG(8, 0x97a2, FAR_CDECL, 3, hwnd, DS_RESEARCH_DLG_POS, 1);
+  CALL(window_place, hwnd, DS_RESEARCH_DLG_POS, 1);
   (void)SelectObject(hdc, old_font);
   (void)ReleaseDC(hwnd, hdc);
   g_research_resources_total_maybe = 0;
@@ -675,14 +675,14 @@ static uint16_t research_dialog_command(uint16_t hwnd, uint16_t id, uint32_t lPa
       bits = (uint8_t)((bits & 0xf) | (uint8_t)(next_field << 4));
       *player_research_field_bits(g_current_player) = bits;
       BP_LOCAL(uint16_ua, -0xa) = (uint16_t)((uint16_t)(bits << 8) + g_research_percent_edit_maybe);
-      (void)CALL(log_order, 0x22, 2, (uint16_t)(rt_bp - 0xa));
+      (void)CALL(log_order, LOG_RESEARCH, 2, (uint16_t)(rt_bp - 0xa));
       changed = 1;
       if ((g_ui_flags_b_maybe & 8) != 0 && g_current_player == 0) {
         g_frame_flags_a_maybe |= 4;
         (void)CALL_ORIG(31, 0x61b0, FAR_CDECL, 0);
       }
     }
-    (void)CALL_ORIG(8, 0x97a2, FAR_CDECL, 3, hwnd, DS_RESEARCH_DLG_POS, 0);
+    CALL(window_place, hwnd, DS_RESEARCH_DLG_POS, 0);
     (void)EndDialog(hwnd, (int16_t)changed);
     g_research_percent_edit_maybe = 0xffff;
     if ((g_ui_flags_b_maybe & 8) != 0) (void)CALL_ORIG(31, 0x61b0, FAR_CDECL, 0);
@@ -821,7 +821,7 @@ void paint_research_dialog(uint16_t hwnd, uint16_t hdc, uint16_t clip_rect, uint
     (void)SetRect(BP_FP(-0x22), 8, LINE, (int16_t)(g_research_column_x_maybe - 8), (int16_t)(13 * LINE));
     if ((what_lo & PAINT_LEVELS_BOX) != 0) {
       /* the box with the six tech levels */
-      (void)CALL_ORIG(8, 0x9958, FAR_CDECL, 3, hdc, (uint16_t)(rt_bp - 0x22), 0xffff);
+      CALL(draw_edge, hdc, (uint16_t)(rt_bp - 0x22), 0xffff);
       uint16_t length = CALL16(load_string_near, 0x44, DS_TEXT_BUFFER);
       BP_LOCAL(uint16_ua, -4) = length;
       text_out_ds(hdc, (int16_t)(BOX.left + 8), (int16_t)(BOX.top - (LINE >> 1)), DS_TEXT_BUFFER, (int16_t)length);
@@ -833,26 +833,26 @@ void paint_research_dialog(uint16_t hwnd, uint16_t hdc, uint16_t clip_rect, uint
       text_out_ds(hdc, (int16_t)(BOX.left + 0x1a), BOX.top, label, 0xe);
       int16_t level_x = (int16_t)(BOX.right - (title_width >> 1) - 8);
       BP_LOCAL(int16_ua, -6) = level_x;
-      (void)CALL_ORIG(8, 0x9072, FAR_CDECL, 5, hdc, (uint16_t)level_x, (uint16_t)BOX.top, DS_STR_LEVEL, 5);
+      CALL(draw_text_centred, hdc, (uint16_t)level_x, (uint16_t)BOX.top, DS_STR_LEVEL, 5);
       (void)PatBlt(hdc, (int16_t)(BOX.left + 8), (int16_t)(BOX.top + LINE), (int16_t)(BOX.right - BOX.left - 0x10), 1, BLACKNESS);
       BOX.top = (int16_t)(BOX.top + (LINE >> 2) + LINE + 2);
       for (uint16_t field = 0; field < TECH_FIELD_COUNT; field++) {
         push_word((uint16_t)(int16_t)*player_tech_level(g_current_player, field));
         int16_t written = _wsprintf(ds_far(DS_TEXT_BUFFER), ds_far(g_fmt_int), MK_FP(rt_ss, rt_sp));
         pop_words(1);
-        (void)CALL_ORIG(8, 0x9072, FAR_CDECL, 5, hdc, (uint16_t)level_x, (uint16_t)BOX.top, DS_TEXT_BUFFER, (uint16_t)written);
+        CALL(draw_text_centred, hdc, (uint16_t)level_x, (uint16_t)BOX.top, DS_TEXT_BUFFER, (uint16_t)written);
         BOX.top = (int16_t)(BOX.top + three_halves(LINE));
       }
     }
     (void)SetRect(BP_FP(-0x22), 8, (int16_t)(three_halves(LINE) + BOX.bottom), (int16_t)(g_research_column_x_maybe - 8),
                   (int16_t)(NEAR_AT(int16_ua, (uint16_t)(clip_rect + 6)) - 8));
     if ((what_lo & PAINT_INVALIDATE_ONLY) != 0 && (what_lo & PAINT_LEVELS_BOX) == 0) {
-      (void)CALL_ORIG(8, 0x96e6, FAR_CDECL, 3, (uint16_t)(rt_bp - 0x22), 0xfffa, (uint16_t)-(LINE >> 1));
+      CALL(inflate_rect, (uint16_t)(rt_bp - 0x22), 0xfffa, (uint16_t)-(LINE >> 1));
       BOX.top = (int16_t)(BOX.top + (LINE >> 1));
       InvalidateRect(hwnd, BP_FP(-0x22), 1);
     } else {
       /* the box with the items still to come, by the level they need */
-      (void)CALL_ORIG(8, 0x9958, FAR_CDECL, 3, hdc, (uint16_t)(rt_bp - 0x22), 0xffff);
+      CALL(draw_edge, hdc, (uint16_t)(rt_bp - 0x22), 0xffff);
       uint16_t length = CALL16(load_string_near, 0x45, DS_TEXT_BUFFER);
       text_out_ds(hdc, (int16_t)(BOX.left + 8), (int16_t)(BOX.top - (LINE >> 1)), DS_TEXT_BUFFER, (int16_t)length);
       const uint16_t displayed_field = *player_research_field_bits(g_current_player) & 0xf;
@@ -917,7 +917,7 @@ void paint_research_dialog(uint16_t hwnd, uint16_t hdc, uint16_t clip_rect, uint
   const int16_t value_x = (int16_t)(BOX.left + g_research_label_width_copy_maybe + 8);
   const int16_t value_x2 = (int16_t)(value_x + text_width(hdc, DS_STR_999999, 6));
   if ((what_lo & PAINT_INVALIDATE_ONLY) != 0 && (what_lo & PAINT_LEVELS_BOX) == 0) {
-    (void)CALL_ORIG(8, 0x96e6, FAR_CDECL, 3, (uint16_t)(rt_bp - 0x22), 0xfffa, (uint16_t)-(LINE >> 1));
+    CALL(inflate_rect, (uint16_t)(rt_bp - 0x22), 0xfffa, (uint16_t)-(LINE >> 1));
     BOX.top = (int16_t)(BOX.top + (LINE >> 1));
     InvalidateRect(hwnd, BP_FP(-0x22), 1);
   } else {
@@ -942,7 +942,7 @@ void paint_research_dialog(uint16_t hwnd, uint16_t hdc, uint16_t clip_rect, uint
         (void)PatBlt(hdc, value_x, BOX.top, (int16_t)(value_x2 - value_x), LINE, PATCOPY);
         (void)SelectObject(hdc, old_brush);
       } else {
-        (void)CALL_ORIG(8, 0x9958, FAR_CDECL, 3, hdc, (uint16_t)(rt_bp - 0x22), 0xffff);
+        CALL(draw_edge, hdc, (uint16_t)(rt_bp - 0x22), 0xffff);
         uint16_t length = CALL16(load_string_near, 0x46, DS_TEXT_BUFFER);
         text_out_ds(hdc, (int16_t)(BOX.left + 8), (int16_t)(BOX.top - (LINE >> 1)), DS_TEXT_BUFFER, (int16_t)length);
         BOX.top = (int16_t)(BOX.top + LINE);
@@ -953,13 +953,13 @@ void paint_research_dialog(uint16_t hwnd, uint16_t hdc, uint16_t clip_rect, uint
         {
           int16_t written = _wsprintf(ds_far(DS_TEXT_BUFFER), ds_far(DS_FMT_TECH_LEVEL), MK_FP(rt_ss, rt_sp));
           pop_words(3);
-          (void)CALL_ORIG(8, 0x9398, FAR_CDECL, 6, hdc, (uint16_t)value_x, (uint16_t)BOX.top, DS_TEXT_BUFFER, (uint16_t)written, 0);
+          CALL(draw_text_right, hdc, (uint16_t)value_x, (uint16_t)BOX.top, DS_TEXT_BUFFER, (uint16_t)written, 0);
         }
         BOX.top = (int16_t)(BOX.top + three_halves(LINE));
         push_dword(0);
         uint16_t label_a = CALL16(string_by_number, 0x4c);
         pop_words(2);
-        (void)CALL_ORIG(8, 0x9398, FAR_CDECL, 6, hdc, (uint16_t)value_x, (uint16_t)BOX.top, label_a, 0, 0);
+        CALL(draw_text_right, hdc, (uint16_t)value_x, (uint16_t)BOX.top, label_a, 0, 0);
         push_dword(cost);
         int16_t written = _wsprintf(ds_far(DS_TEXT_BUFFER), ds_far(g_fmt_long), MK_FP(rt_ss, rt_sp));
         pop_words(2);
@@ -974,7 +974,7 @@ void paint_research_dialog(uint16_t hwnd, uint16_t hdc, uint16_t clip_rect, uint
         push_dword(0);
         uint16_t label_b = CALL16(string_by_number, 0x4d);
         pop_words(2);
-        (void)CALL_ORIG(8, 0x9398, FAR_CDECL, 6, hdc, (uint16_t)value_x, (uint16_t)BOX.top, label_b, 0, 0);
+        CALL(draw_text_right, hdc, (uint16_t)value_x, (uint16_t)BOX.top, label_b, 0, 0);
       }
       /* the turns the research of the next level takes at the budget */
       bool show_turns = false;
@@ -1005,7 +1005,7 @@ void paint_research_dialog(uint16_t hwnd, uint16_t hdc, uint16_t clip_rect, uint
       push_dword(0);
       uint16_t next_label = CALL16(string_by_number, 0x52);
       pop_words(2);
-      (void)CALL_ORIG(8, 0x9398, FAR_CDECL, 6, hdc, (uint16_t)(value_x - 0x3c), (uint16_t)(BOX.top + LINE + 5), next_label, 0, 0);
+      CALL(draw_text_right, hdc, (uint16_t)(value_x - 0x3c), (uint16_t)(BOX.top + LINE + 5), next_label, 0, 0);
       GetClientRect(GetDlgItem(hwnd, CMD_RESEARCH_NEXT_COMBO), BP_FP(-0x32));
       MapWindowPoints(GetDlgItem(hwnd, CMD_RESEARCH_NEXT_COMBO), hwnd, BP_FP(-0x32), 2);
       if ((int16_t)(value_x - BP_LOCAL(int16_ua, -0x32)) != 0x3c) {
@@ -1016,7 +1016,7 @@ void paint_research_dialog(uint16_t hwnd, uint16_t hdc, uint16_t clip_rect, uint
     BOX.top = (int16_t)(three_halves(LINE) + BOX.bottom);
     BOX.bottom = (int16_t)((LINE << 3) + BOX.top);
     if ((what_hi & (PAINT_RESOURCES_BOX >> 8)) != 0) {
-      (void)CALL_ORIG(8, 0x9958, FAR_CDECL, 3, hdc, (uint16_t)(rt_bp - 0x22), 0xffff);
+      CALL(draw_edge, hdc, (uint16_t)(rt_bp - 0x22), 0xffff);
       uint16_t length = CALL16(load_string_near, 0x47, DS_TEXT_BUFFER);
       text_out_ds(hdc, (int16_t)(BOX.left + 8), (int16_t)(BOX.top - (LINE >> 1)), DS_TEXT_BUFFER, (int16_t)length);
     }
@@ -1025,22 +1025,22 @@ void paint_research_dialog(uint16_t hwnd, uint16_t hdc, uint16_t clip_rect, uint
       push_dword(0);
       uint16_t label = CALL16(string_by_number, 0x4e);
       pop_words(2);
-      (void)CALL_ORIG(8, 0x9398, FAR_CDECL, 6, hdc, (uint16_t)value_x, (uint16_t)BOX.top, label, 0, 0);
+      CALL(draw_text_right, hdc, (uint16_t)value_x, (uint16_t)BOX.top, label, 0, 0);
       push_dword(g_research_resources_total_maybe);
       int16_t written = _wsprintf(ds_far(DS_TEXT_BUFFER), ds_far(g_fmt_long), MK_FP(rt_ss, rt_sp));
       pop_words(2);
-      (void)CALL_ORIG(8, 0x9398, FAR_CDECL, 6, hdc, (uint16_t)value_x2, (uint16_t)BOX.top, DS_TEXT_BUFFER, (uint16_t)written, 0);
+      CALL(draw_text_right, hdc, (uint16_t)value_x2, (uint16_t)BOX.top, DS_TEXT_BUFFER, (uint16_t)written, 0);
     }
     BOX.top = (int16_t)(BOX.top + three_halves(LINE));
     if ((what_hi & (PAINT_RESOURCES_SPENT >> 8)) != 0) {
       push_dword(0);
       uint16_t label = CALL16(string_by_number, 0x4f);
       pop_words(2);
-      (void)CALL_ORIG(8, 0x9398, FAR_CDECL, 6, hdc, (uint16_t)value_x, (uint16_t)BOX.top, label, 0, 0);
+      CALL(draw_text_right, hdc, (uint16_t)value_x, (uint16_t)BOX.top, label, 0, 0);
       push_dword(*(uint32_ua *)LINN((uint16_t)(player_row_at(g_current_player) + offsetof(struct PlayerResearch, research_resources_maybe))));
       int16_t written = _wsprintf(ds_far(DS_TEXT_BUFFER), ds_far(g_fmt_long), MK_FP(rt_ss, rt_sp));
       pop_words(2);
-      (void)CALL_ORIG(8, 0x9398, FAR_CDECL, 6, hdc, (uint16_t)value_x2, (uint16_t)BOX.top, DS_TEXT_BUFFER, (uint16_t)written, 0);
+      CALL(draw_text_right, hdc, (uint16_t)value_x2, (uint16_t)BOX.top, DS_TEXT_BUFFER, (uint16_t)written, 0);
     }
     BOX.top = (int16_t)(BOX.top + three_halves(LINE));
     int16_t percent_width = 0;
@@ -1048,14 +1048,14 @@ void paint_research_dialog(uint16_t hwnd, uint16_t hdc, uint16_t clip_rect, uint
       push_dword(0);
       uint16_t label = CALL16(string_by_number, 0x50);
       pop_words(2);
-      (void)CALL_ORIG(8, 0x9398, FAR_CDECL, 6, hdc, (uint16_t)value_x, (uint16_t)BOX.top, label, 0, 0);
+      CALL(draw_text_right, hdc, (uint16_t)value_x, (uint16_t)BOX.top, label, 0, 0);
     } else if ((what_hi & (PAINT_PERCENT_VALUE >> 8)) != 0 && (what_lo & PAINT_BOX_ANY) == 0) {
       percent_width = text_width(hdc, DS_STR_100, 3);
     }
     push_word(g_research_percent_edit_maybe);
     int16_t written = _wsprintf(ds_far(DS_TEXT_BUFFER), ds_far(g_fmt_int), MK_FP(rt_ss, rt_sp));
     pop_words(1);
-    (void)CALL_ORIG(8, 0x9398, FAR_CDECL, 6, hdc, (uint16_t)value_x2, (uint16_t)BOX.top, DS_TEXT_BUFFER, (uint16_t)written, (uint16_t)percent_width);
+    CALL(draw_text_right, hdc, (uint16_t)value_x2, (uint16_t)BOX.top, DS_TEXT_BUFFER, (uint16_t)written, (uint16_t)percent_width);
     if (!((what_hi & (PAINT_PERCENT_VALUE >> 8)) != 0 && (what_lo & PAINT_BOX_ANY) == 0)) {
       /* the percent sign and the two arrow buttons beside it */
       int16_t sign_width = text_width(hdc, DS_STR_PERCENT_SIGN, 1);
@@ -1072,20 +1072,20 @@ void paint_research_dialog(uint16_t hwnd, uint16_t hdc, uint16_t clip_rect, uint
       down->right = up->right;
       down->bottom = up->bottom;
       OffsetRect(ds_far(DS_RESEARCH_DOWN_RECT), 0, (int16_t)(up->bottom - up->top - 1));
-      (void)CALL_ORIG(8, 0x9cbe, FAR_CDECL, 5, hdc, DS_RESEARCH_UP_RECT, 0xa0, 0, 0);
-      (void)CALL_ORIG(8, 0x9cbe, FAR_CDECL, 5, hdc, DS_RESEARCH_DOWN_RECT, 0xa1, 0, 0);
+      CALL(draw_button, hdc, DS_RESEARCH_UP_RECT, 0xa0, 0, 0);
+      CALL(draw_button, hdc, DS_RESEARCH_DOWN_RECT, 0xa1, 0, 0);
     }
     BOX.top = (int16_t)(BOX.top + three_halves(LINE));
     if (!((what_hi & (PAINT_PERCENT_VALUE >> 8)) != 0 && (what_lo & PAINT_BOX_ANY) == 0)) {
       push_dword(0);
       uint16_t label = CALL16(string_by_number, 0x51);
       pop_words(2);
-      (void)CALL_ORIG(8, 0x9398, FAR_CDECL, 6, hdc, (uint16_t)value_x, (uint16_t)BOX.top, label, 0, 0);
+      CALL(draw_text_right, hdc, (uint16_t)value_x, (uint16_t)BOX.top, label, 0, 0);
     }
     push_dword(g_research_budget_maybe);
     written = _wsprintf(ds_far(DS_TEXT_BUFFER), ds_far(g_fmt_long), MK_FP(rt_ss, rt_sp));
     pop_words(2);
-    (void)CALL_ORIG(8, 0x9398, FAR_CDECL, 6, hdc, (uint16_t)value_x2, (uint16_t)BOX.top, DS_TEXT_BUFFER, (uint16_t)written, (uint16_t)(value_x2 - value_x));
+    CALL(draw_text_right, hdc, (uint16_t)value_x2, (uint16_t)BOX.top, DS_TEXT_BUFFER, (uint16_t)written, (uint16_t)(value_x2 - value_x));
     if (CALL16(race_has_trait, player_row_at(g_current_player), 4) == 0 &&
         CALL16(race_has_trait, player_row_at(g_current_player), 0xc) == 0) {
       g_research_info_top_maybe = 0xffff;
@@ -1128,7 +1128,7 @@ enum { BROWSER_STEP_LIMIT = 0x15e }; /* BROWSERDLG gives up stepping through the
  * 0x100) in submenu 5 of the main window's menu. WM_DESTROY and the close button both do it. */
 static void browser_forget_dialog(uint16_t hwnd)
 {
-  (void)CALL_ORIG(8, 0x97a2, FAR_CDECL, 3, hwnd, DS_BROWSER_DLG_POS, 0);
+  CALL(window_place, hwnd, DS_BROWSER_DLG_POS, 0);
   g_hwnd_modeless_dialog = 0;
   g_tech_pending_flag_maybe = 0;
   const uint16_t menu_args[2] = {g_main_window, 5};
@@ -1316,7 +1316,7 @@ uint16_t BROWSERDLG(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lPara
       height = (int16_t)(height + GetSystemMetrics(4));
       height = (int16_t)(height + (int16_t)(line * 16 - line) + (int16_t)g_cell_height_10pt + 0x67);
       (void)SetWindowPos(hwnd, 0, 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER);
-      (void)CALL_ORIG(8, 0x97a2, FAR_CDECL, 3, hwnd, DS_BROWSER_DLG_POS, 1);
+      CALL(window_place, hwnd, DS_BROWSER_DLG_POS, 1);
       uint16_t hdc = GetDC(hwnd);
       uint16_t old_font = SelectObject(hdc, g_font_arial_bold_8pt);
       uint16_t combo = GetDlgItem(hwnd, CMD_BROWSER_KIND_COMBO);
@@ -1389,7 +1389,7 @@ enum {
 };
 /* More DGROUP data of the panel. */
 #define g_color_btntext_rgb (*(uint32_ua *)&g_color_btntext)           /* COLOR_BTNTEXT as a COLORREF (globals.h types its low word only) */
-#define g_brush_chart_line_maybe g_DAT_1110_0022                 /* brush selected for the chart's horizontal 100% line */
+#define g_brush_chart_line_maybe g_brush_gray                 /* brush selected for the chart's horizontal 100% line */
 #define g_brush_yellow_maybe g_DAT_1110_59e0                     /* brush that highlights the warp 10 column of the engine chart (the colour set with it is yellow) */
 #define g_pen_chart_maybe g_DAT_1110_5752                        /* the pen of the engine and planetary charts' curves */
 #define g_pen_default_maybe g_DAT_1110_59f8                      /* the pen selected back after a curve of the planetary chart */
@@ -1422,20 +1422,20 @@ static inline uint16_t string_load(uint16_t id, uint16_t buffer) { return CALL16
  *   8:0x90b0 text at *x, y, advancing *x   8:0x90fe wrapped text in a column   8:0x96e6 shrink a rect
  *   8:0x9482 text centred in a rect   8:0x9958 / 8:0x9cbe draw a box / a button frame */
 static inline void draw_text_centered(uint16_t hdc, int16_t x, int16_t y, uint16_t text, uint16_t length) {
-  (void)CALL_ORIG(8, 0x9072, FAR_CDECL, 5, hdc, (uint16_t)x, (uint16_t)y, text, length);
+  CALL(draw_text_centred, hdc, (uint16_t)x, (uint16_t)y, text, length);
 }
 static inline void draw_text_at(uint16_t hdc, int16_t x, int16_t y, uint16_t text, uint16_t length, uint16_t flag) {
-  (void)CALL_ORIG(8, 0x9398, FAR_CDECL, 6, hdc, (uint16_t)x, (uint16_t)y, text, length, flag);
+  CALL(draw_text_right, hdc, (uint16_t)x, (uint16_t)y, text, length, flag);
 }
 static inline void draw_text_run(uint16_t hdc, uint16_t x_ptr, int16_t y, uint16_t text, uint16_t length, uint16_t flag) {
-  (void)CALL_ORIG(8, 0x90b0, FAR_CDECL, 6, hdc, x_ptr, (uint16_t)y, text, length, flag);
+  CALL(draw_text_and_advance, hdc, x_ptr, (uint16_t)y, text, length, flag);
 }
 static inline void draw_text_flow(uint16_t hdc, uint16_t x_ptr, uint16_t y_ptr, uint16_t text, uint16_t length, int16_t left, int16_t width,
                                   uint16_t flag_lo, uint16_t flag_hi) {
-  (void)CALL_ORIG(8, 0x90fe, FAR_CDECL, 10, hdc, x_ptr, y_ptr, text, length, (uint16_t)left, (uint16_t)width, 0, flag_lo, flag_hi);
+  CALL(draw_text_wrapped, hdc, x_ptr, y_ptr, text, length, (uint16_t)left, (uint16_t)width, 0, flag_lo, flag_hi);
 }
 static inline void shrink_rect(uint16_t rect_ptr, int16_t dx, int16_t dy) {
-  (void)CALL_ORIG(8, 0x96e6, FAR_CDECL, 3, rect_ptr, (uint16_t)dx, (uint16_t)dy);
+  CALL(inflate_rect, rect_ptr, (uint16_t)dx, (uint16_t)dy);
 }
 
 #define PANEL BP_LOCAL(RECT16, -0x34)             /* the text box the lines of the item go in (left, top, right, bottom) */
@@ -2406,7 +2406,7 @@ void paint_tech_item_panel(uint16_t hdc, int16_t width, int16_t height, uint16_t
     /* no item: "None Available" in the middle */
     (void)SetRect(BP_FP(-0x34), 5, 5, (int16_t)(width - 5), (int16_t)(height - 5));
     uint16_t text = (uint16_t)PENDING(1, string_near(0x33c));
-    (void)CALL_ORIG(8, 0x9482, FAR_CDECL, 4, hdc, (uint16_t)(rt_bp - 0x34), text, 0x000e);
+    CALL(draw_text_diagonal, hdc, (uint16_t)(rt_bp - 0x34), text, 0x000e);
     FRAME_LEAVE();
     return;
   }
@@ -2426,8 +2426,7 @@ void paint_tech_item_panel(uint16_t hdc, int16_t width, int16_t height, uint16_t
     const uint8_t shifted = (uint8_t)((uint8_t)(picture & 0xf8) << 3);
     const uint16_t source_y = (uint16_t)((uint8_t)(0xc7 - shifted) & 0xc0);
     const uint16_t sheet = NEAR_AT(uint16_ua, (uint16_t)(0x2808 + ((int16_t)(picture & 0xffef) >> 4)));
-    (void)CALL_ORIG(8, 0xaa4e, FAR_CDECL, 12, hdc, 5, (uint16_t)(g_cell_height_10pt + 5), 0x40, 0x40, sheet, source_x, source_y, 0x40, 0x40,
-                    (uint16_t)SRCCOPY, (uint16_t)(SRCCOPY >> 16));
+    CALL(draw_bitmap, hdc, 5, (uint16_t)(g_cell_height_10pt + 5), 0x40, 0x40, sheet, source_x, source_y, 0x40, 0x40, (uint16_t)SRCCOPY, (uint16_t)(SRCCOPY >> 16));
   } else {
     (void)CALL_ORIG(10, 0x2d28, FAR_CDECL, 11, 0, 0, hdc, 5, (uint16_t)(g_cell_height_10pt + 5), 0, record_word(req, 0x32), 0, 0, 0xffff, 0);
   }
@@ -2550,7 +2549,7 @@ void paint_tech_item_panel(uint16_t hdc, int16_t width, int16_t height, uint16_t
   shrink_rect((uint16_t)(rt_bp - 0x34), -3, -3);
   if ((g_ui_flags_d_maybe & 0x40) != 0 && cost == 0) {
     (void)SetTextColor(hdc, g_color_btnhighlight);
-    (void)CALL_ORIG(8, 0x9482, FAR_CDECL, 4, hdc, (uint16_t)(rt_bp - 0x34), DS_STR_BLEEDING_EDGE, 0xd);
+    CALL(draw_text_diagonal, hdc, (uint16_t)(rt_bp - 0x34), DS_STR_BLEEDING_EDGE, 0xd);
     (void)SetTextColor(hdc, g_color_windowtext);
   }
   DESCRIPTION = NO_DESCRIPTION;

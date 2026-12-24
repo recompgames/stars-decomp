@@ -194,8 +194,7 @@ void toolbar_paint_button(uint16_t hdc, uint16_t x, uint16_t y, uint16_t item, u
     (void)PatBlt(hdc, (int16_t)x2, (int16_t)(uint16_t)(y + 0x19), (int16_t)w4, 2, ROP_PAT);
     (void)PatBlt(hdc, (int16_t)(uint16_t)(xe - 3), (int16_t)y2, 2, 0x18, ROP_PAT);
   }
-  CALL_ORIG(8, 0xaa4e, FAR_CDECL, 12, hdc, (uint16_t)(state + x + 2), (uint16_t)(state + y + 2), gw, 0x17,
-            drd16(0x5a4e), (uint16_t)((int16_t)item * 0x18), 0, gw, 0x17, 0x0020, 0x00cc);
+  CALL(draw_bitmap, hdc, (uint16_t)(state + x + 2), (uint16_t)(state + y + 2), gw, 0x17, drd16(0x5a4e), (uint16_t)((int16_t)item * 0x18), 0, gw, 0x17, 0x0020, 0x00cc);
   if ((int16_t)state > 1) {
     (void)SelectObject(hdc, drd16(0x14));
     (void)PatBlt(hdc, (int16_t)xe2, (int16_t)y1a, 1, 1, ROP_PAT);
@@ -822,7 +821,7 @@ uint32_t TBWNDPROC(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lParam
       (void)SetCapture(hwnd);
       uint16_t last = 0xffff;                                        /* [BP-8] */
       uint16_t cur = 0;                                              /* SI */
-      if ((uint16_t)CALL_ORIG(8, 0xa2c6, FAR_CDECL, 1, (uint16_t)(rt_bp - 0x12)) != 0) {
+      if (CALL16(left_button_down, (uint16_t)(rt_bp - 0x12)) != 0) {
         do {
           cur = PtInRect(BPFP(-0x1e), rd32(rt_ss, (uint16_t)(rt_bp - 0x12)));
           if (cur != last) {
@@ -831,7 +830,7 @@ uint32_t TBWNDPROC(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lParam
             (void)rt_call_far((uint32_t)FN_toolbar_paint_button, FAR_CDECL, a, 5);
             last = cur;
           }
-        } while ((uint16_t)CALL_ORIG(8, 0xa2c6, FAR_CDECL, 1, (uint16_t)(rt_bp - 0x12)) != 0);
+        } while (CALL16(left_button_down, (uint16_t)(rt_bp - 0x12)) != 0);
         BP_LOCAL(uint16_ua, -2) = cur;
       }
       ReleaseCapture();

@@ -363,13 +363,7 @@ static inline uint16_t byname_TranslateMessage(uint32_t msg) {
 static inline uint32_t byname_DispatchMessage(uint32_t msg) {
   const uint16_t w[] = {BYNAME_HI(msg), BYNAME_LO(msg)};
   size_t i = harness_log_begin("USER", 114, w, 2);
-  /* The import thunk is entered with the message pointer and the return address (8 bytes) on the
-   * emulated stack; the window procedure is called below them. Lower rt_sp by 8 so a decompiled
-   * caller's C frame gives the procedure the same stack layout (stars-n7l). */
-  uint16_t sv_sp = rt_sp;
-  if (rt_sp != 0) rt_sp = (uint16_t)(rt_sp - 8);
   uint32_t r = (DispatchMessage)(msg);
-  rt_sp = sv_sp;
   harness_log_end(i, r);
   return r;
 }
@@ -1359,10 +1353,12 @@ static inline HANDLE16 byname_FindResource(HANDLE16 hInstance, FARPTR lpName, FA
   harness_log_end(i, r);
   return r;
 }
+/* Test hook as for PrintDlg above: the runtime knows only the hard disk C:. */
+extern uint16_t (*byname_drivetype_hook)(uint16_t drive);
 static inline uint16_t byname_GetDriveType(uint16_t nDrive) {
   const uint16_t a[] = {nDrive};
   size_t i = harness_log_begin("KERNEL", 136, a, 1);
-  uint16_t r = (GetDriveType)(nDrive);
+  uint16_t r = byname_drivetype_hook ? byname_drivetype_hook(nDrive) : (GetDriveType)(nDrive);
   harness_log_end(i, r);
   return r;
 }

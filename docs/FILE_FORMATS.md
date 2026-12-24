@@ -123,7 +123,7 @@ Block types with a name in `src/stars.h` (`BLK_*`). Sizes are body sizes.
 | 36 | BLK_36 | 4 bytes from DS:0x31c | 14:0x35b0 | 14:0x0508 |
 | 40 | BLK_MESSAGE_OUT | message record | 6:0x8308, 9:0x7d1e | 9:0x78a0 |
 | 43 | BLK_MAP_OBJECT | `struct MapObject`, 0x12; preceded by a 2-byte count block | 14:0x35b0 | 14:0x0508 |
-| 45 | BLK_45 | `struct ScoreRecord`, 0x18 bytes, one per player, from DS:0x177a (record index = low 5 bits of word 0) | 14:0x35b0, 9:0x80da | 14:0x0508 |
+| 45 | BLK_SCORE | `struct ScoreRecord`, 0x18 bytes, one per player, from DS:0x177a (record index = low 5 bits of word 0) | 14:0x35b0, 9:0x80da | 14:0x0508 |
 
 Block types seen in the code that `src/stars.h` has no name for:
 

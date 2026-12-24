@@ -40,46 +40,7 @@
  * functions of this segment that mirror a frame are reached through rt_call_far. */
 #include <string.h>
 
-#include "src/stars.h"
-
-/* ---- the descriptor DS:0x0BC0 (written by 5:0x2ab4) ------------------------------------------------ */
-
-/* Fields of the descriptor, as offsets from DS:0x0BC0 (22 bytes; the strings of DGROUP follow at
- * DS:0x0BD6). Each kind uses the fields differently, see the cases of paint_info_popup. */
-enum {
-  DS_INFO = 0x0bc0,
-  INFO_KIND = 0x00,     /* word: what the pop-up shows, INFO_KIND_* (1 to 14) */
-  INFO_ID = 0x02,       /* word: id of the thing; for the kinds 3, 11 and 14 the offset of a far pointer to its record */
-  INFO_ARG_4 = 0x04,    /* word: second argument, for the kinds 5 and 7 the index of the environment value / planet field */
-  INFO_ARG_6 = 0x06,    /* word or dword: third argument (low word of a dword in the kinds 1 and 5) */
-  INFO_ARG_8 = 0x08,    /* word: high word of INFO_ARG_6, or a column width that show_info_popup stores for kind 3 */
-  INFO_ARG_A = 0x0a,    /* word or dword */
-  INFO_ARG_C = 0x0c,    /* word: high word of INFO_ARG_A */
-  INFO_ARG_E = 0x0e,    /* word or dword */
-  INFO_ARG_10 = 0x10,   /* word: high word of INFO_ARG_E */
-  INFO_ARG_12 = 0x12,   /* dword (kind 1: the mining rate per year); INFO_ARG_14 is its high word */
-  INFO_ARG_14 = 0x14
-};
-#define INFO_WORD(field) NEAR_AT(uint16_ua, DS_INFO + (field))
-#define INFO_DWORD(field) NEAR_AT(uint32_ua, DS_INFO + (field))
-
-/* The kinds of pop-up (the word at INFO_KIND): the jump tables of 24:0x00ca and 24:0x091e. */
-enum {
-  INFO_KIND_PLANET_MINERAL = 1,  /* one mineral of a planet: concentration, surface amount, mining rate */
-  INFO_KIND_PLAYER = 2,          /* a player: the name and "Player #n" */
-  INFO_KIND_FLEET = 3,           /* a fleet: its ships, with the damage of each design */
-  INFO_KIND_PLACE = 4,           /* the selected place: planet name, id and position */
-  INFO_KIND_ENVIRONMENT = 5,     /* one environment value of a planet and what terraforming does to it */
-  INFO_KIND_ZIP_ORDER_HELP = 6,  /* the help text of the ZipOrd transport order sets */
-  INFO_KIND_COLONISTS = 7,       /* the colonists of a planet now and in the future */
-  INFO_KIND_MINE_FACTORY = 8,    /* the mines or factories of a planet */
-  INFO_KIND_TECH_ITEM = 9,       /* one tech item, painted by 27:0x1e06 */
-  INFO_KIND_TEXT = 10,           /* a text, the near pointer is in INFO_ARG_4 */
-  INFO_KIND_DESIGN = 11,         /* a ship design picture and details */
-  INFO_KIND_RESOURCES = 12,      /* the resources of a planet */
-  INFO_KIND_EMPTY = 13,          /* an empty box */
-  INFO_KIND_DESIGN_B = 14        /* like INFO_KIND_DESIGN, from another source (27:0x0000 passes a copy) */
-};
+#include "src/info.h"
 
 /* ---- strings of the string table (8:0x8df4 / 8:0x8dc0), named by their text -------------------------- */
 
@@ -281,27 +242,22 @@ static inline uint16_t string_text(uint16_t id) { return CALL16(string_by_number
 static inline uint16_t copy_string_text(uint16_t id, uint16_t dest) { return CALL16(load_string_near, id, dest); }
 /* 8:0x90b0: one piece of text at the cursor: draws str (len characters, 0 = all) at (*x, y) when draw is non-zero and moves *x on by its width. */
 static inline uint16_t draw_text_advance(uint16_t hdc, uint16_t x_slot, int16_t y, uint16_t str, uint16_t len, uint16_t draw) {
-  return (uint16_t)CALL_ORIG(8, 0x90b0, FAR_CDECL, 6, hdc, x_slot, (uint16_t)y, str, len, draw);
+  return CALL16(draw_text_and_advance, hdc, x_slot, (uint16_t)y, str, len, draw);
 }
 /* 8:0x90fe: wrapped text: lays out str (len characters, 0 = all) from the cursor (*x, *y) in lines of
  * `width` pixels with the left margin `margin`; draws it when draw is non-zero; *max_x (when not 0) is raised to the widest line;
  * `newline_first` starts on a new line. */
-static inline void draw_text_wrapped(uint16_t hdc, uint16_t x_slot, uint16_t y_slot, uint16_t str, uint16_t len, uint16_t margin,
-                                     uint16_t width, uint16_t max_x_slot, uint16_t newline_first, uint16_t draw) {
-  (void)CALL_ORIG(8, 0x90fe, FAR_CDECL, 10, hdc, x_slot, y_slot, str, len, margin, width, max_x_slot, newline_first, draw);
-}
 /* 8:0x9072: str (len characters, 0 = all) centred on x at height y. */
 static inline void draw_text_centered(uint16_t hdc, int16_t x, int16_t y, uint16_t str, uint16_t len) {
-  (void)CALL_ORIG(8, 0x9072, FAR_CDECL, 5, hdc, (uint16_t)x, (uint16_t)y, str, len);
+  CALL(draw_text_centred, hdc, (uint16_t)x, (uint16_t)y, str, len);
 }
 /* 8:0x9398: str (len characters, 0 = all, 0xffff = "None") right-aligned at x, y; a field of `field_width` is cleared first. */
 static inline void draw_text_right_aligned(uint16_t hdc, int16_t x, int16_t y, uint16_t str, uint16_t len, uint16_t field_width) {
-  (void)CALL_ORIG(8, 0x9398, FAR_CDECL, 6, hdc, (uint16_t)x, (uint16_t)y, str, len, field_width);
+  CALL(draw_text_right, hdc, (uint16_t)x, (uint16_t)y, str, len, field_width);
 }
 /* 7:0x1cce: the name of the planet with that id (a near pointer to a DS buffer). */
 static inline uint16_t planet_name(uint16_t id) { return CALL16(table_string_text, id); }
 /* 9:0x3e72: the text of an environment value (axis, value), for instance "35C". */
-static inline uint16_t environment_text(uint16_t axis, uint16_t value) { return (uint16_t)CALL_ORIG(9, 0x3e72, FAR_CDECL, 2, axis, value); }
 /* 28:0x21ee: the attribute `index` of the player record at DS offset row. */
 static inline uint16_t player_attribute(uint16_t row, uint16_t index) { return CALL16(race_attribute, row, index); }
 static inline uint16_t current_player_row(void) { return (uint16_t)((uint16_t)(g_current_player * PLAYER_ROW_SIZE) + DS_PLAYERS); }
@@ -320,10 +276,9 @@ static inline void planet_view_copy(uint16_t id, uint16_t copy) { (void)CALL(pla
 static inline uint32_t planet_growth(uint16_t off, uint16_t seg) { return (uint32_t)CALL(planet_population_change, off, seg, 0); }
 /* 9:0x474c: the habitability in percent of the planet record at off:seg for the player. */
 static inline int16_t planet_habitability(uint16_t off, uint16_t seg, uint16_t player) {
-  return (int16_t)(uint16_t)CALL_ORIG(9, 0x474c, FAR_CDECL, 3, off, seg, player);
+  return (int16_t)CALL16(planet_value, off, seg, player);
 }
 /* 9:0x48cc: the population (dword) the planet supports for the player. */
-static inline uint32_t planet_capacity(uint16_t id, uint16_t player) { return (uint32_t)CALL_ORIG(9, 0x48cc, FAR_CDECL, 2, id, player); }
 /* 25:0x185e / 25:0x2ed6: draw the picture and the details of a ship design into the rectangle at the near pointer. */
 static inline void draw_design_picture(uint16_t hwnd, uint16_t hdc, uint16_t rect) { (void)CALL_ORIG(25, 0x185e, FAR_CDECL, 4, hwnd, hdc, rect, 0xffff); }
 static inline void draw_design_details(uint16_t hwnd, uint16_t hdc, uint16_t rect) { (void)CALL_ORIG(25, 0x2ed6, FAR_CDECL, 4, hwnd, hdc, 0xffff, rect); }
@@ -1010,7 +965,7 @@ uint32_t layout_environment_info(uint16_t hdc, uint16_t draw)
   (void)ADVANCE(string_text(STR_CURRENTLY_IS), 0);
   (void)SelectObject(hdc, g_font_arial_bold_8pt);
   if ((int16_t)INFO_WORD(INFO_ARG_6) >= 0) {
-    (void)ADVANCE(environment_text(INFO_WORD(INFO_ARG_4), INFO_WORD(INFO_ARG_6)), 0);
+    (void)ADVANCE(CALL16(environment_text, INFO_WORD(INFO_ARG_4), INFO_WORD(INFO_ARG_6)), 0);
   } else {
     (void)ADVANCE(string_text(STR_UNKNOWN), 0);
   }
@@ -1035,11 +990,11 @@ uint32_t layout_environment_info(uint16_t hdc, uint16_t draw)
     (void)ADVANCE(ENV_AXIS_NAME, 0);
     (void)ADVANCE(string_text(STR_IS_BETWEEN), 0);
     (void)SelectObject(hdc, g_font_arial_bold_8pt);
-    (void)ADVANCE(environment_text(INFO_WORD(INFO_ARG_4), INFO_WORD(INFO_ARG_E)), 0);
+    (void)ADVANCE(CALL16(environment_text, INFO_WORD(INFO_ARG_4), INFO_WORD(INFO_ARG_E)), 0);
     (void)SelectObject(hdc, g_font_arial_8pt);
     (void)ADVANCE(string_text(STR_AND), 5);
     (void)SelectObject(hdc, g_font_arial_bold_8pt);
-    (void)ADVANCE(environment_text(INFO_WORD(INFO_ARG_4), INFO_WORD(INFO_ARG_10)), 0);
+    (void)ADVANCE(CALL16(environment_text, INFO_WORD(INFO_ARG_4), INFO_WORD(INFO_ARG_10)), 0);
     (void)SelectObject(hdc, g_font_arial_8pt);
     (void)ADVANCE(DS_STR_PERIOD_C, 1);
   }
@@ -1060,11 +1015,11 @@ uint32_t layout_environment_info(uint16_t hdc, uint16_t draw)
     NEW_LINE();
     (void)ADVANCE(string_text(STR_WITHIN_THE_RANGE_OF), 0);
     (void)SelectObject(hdc, g_font_arial_bold_8pt);
-    (void)ADVANCE(environment_text(INFO_WORD(INFO_ARG_4), INFO_WORD(INFO_ARG_8)), 0);
+    (void)ADVANCE(CALL16(environment_text, INFO_WORD(INFO_ARG_4), INFO_WORD(INFO_ARG_8)), 0);
     (void)SelectObject(hdc, g_font_arial_8pt);
     (void)ADVANCE(string_text(STR_TO), 4);
     (void)SelectObject(hdc, g_font_arial_bold_8pt);
-    (void)ADVANCE(environment_text(INFO_WORD(INFO_ARG_4), INFO_WORD(INFO_ARG_A)), 0);
+    (void)ADVANCE(CALL16(environment_text, INFO_WORD(INFO_ARG_4), INFO_WORD(INFO_ARG_A)), 0);
     (void)SelectObject(hdc, g_font_arial_8pt);
     (void)ADVANCE(DS_STR_PERIOD_D, 1);
     if ((int16_t)widest < ENV_X) widest = (uint16_t)ENV_X;
@@ -1094,20 +1049,21 @@ uint32_t layout_environment_info(uint16_t hdc, uint16_t draw)
       if (after > before) {
         uint16_t wrap_width = (uint16_t)(widest - POPUP_MARGIN);
         uint16_t len = copy_string_text(STR_IF_YOU_TERRAFORM, DS_TEXT_BUFFER_OFF);
-        draw_text_wrapped(hdc, bp_near(ENV_X_AT), bp_near(ENV_Y_AT), DS_TEXT_BUFFER_OFF, len, POPUP_MARGIN, wrap_width, 0, 0, draw);
+        CALL(draw_text_wrapped, hdc, bp_near(ENV_X_AT), bp_near(ENV_Y_AT), DS_TEXT_BUFFER_OFF, len, POPUP_MARGIN, wrap_width, 0, 0, draw);
         (void)SelectObject(hdc, g_font_arial_bold_8pt);
-        draw_text_wrapped(hdc, bp_near(ENV_X_AT), bp_near(ENV_Y_AT), ENV_AXIS_NAME, 0, POPUP_MARGIN, wrap_width, 0, 0, draw);
+        CALL(draw_text_wrapped, hdc, bp_near(ENV_X_AT), bp_near(ENV_Y_AT), ENV_AXIS_NAME, 0, POPUP_MARGIN, wrap_width, 0, 0, draw);
         (void)SelectObject(hdc, g_font_arial_8pt);
-        draw_text_wrapped(hdc, bp_near(ENV_X_AT), bp_near(ENV_Y_AT), string_text(STR_TO), 4, POPUP_MARGIN, wrap_width, 0, 0, draw);
+        CALL(draw_text_wrapped, hdc, bp_near(ENV_X_AT), bp_near(ENV_Y_AT), string_text(STR_TO), 4, POPUP_MARGIN, wrap_width, 0, 0, draw);
         (void)SelectObject(hdc, g_font_arial_bold_8pt);
-        draw_text_wrapped(hdc, bp_near(ENV_X_AT), bp_near(ENV_Y_AT), environment_text(INFO_WORD(INFO_ARG_4), best), 0, POPUP_MARGIN, wrap_width,
+        uint16_t best_text = CALL16(environment_text, INFO_WORD(INFO_ARG_4), best);
+        CALL(draw_text_wrapped, hdc, bp_near(ENV_X_AT), bp_near(ENV_Y_AT), best_text, 0, POPUP_MARGIN, wrap_width,
                           0, 0, draw);
         (void)SelectObject(hdc, g_font_arial_8pt);
         len = copy_string_text(STR_VALUE_WOULD_IMPROVE, DS_TEXT_BUFFER_OFF);
-        draw_text_wrapped(hdc, bp_near(ENV_X_AT), bp_near(ENV_Y_AT), DS_TEXT_BUFFER_OFF, len, POPUP_MARGIN, wrap_width, 0, 0, draw);
+        CALL(draw_text_wrapped, hdc, bp_near(ENV_X_AT), bp_near(ENV_Y_AT), DS_TEXT_BUFFER_OFF, len, POPUP_MARGIN, wrap_width, 0, 0, draw);
         (void)SelectObject(hdc, g_font_arial_bold_8pt);
         len = format_ds1(DS_FMT_PERCENT_PERIOD, (uint16_t)after);
-        draw_text_wrapped(hdc, bp_near(ENV_X_AT), bp_near(ENV_Y_AT), DS_TEXT_BUFFER_OFF, len, POPUP_MARGIN, wrap_width, 0, 0, draw);
+        CALL(draw_text_wrapped, hdc, bp_near(ENV_X_AT), bp_near(ENV_Y_AT), DS_TEXT_BUFFER_OFF, len, POPUP_MARGIN, wrap_width, 0, 0, draw);
       }
     }
   }
@@ -1133,7 +1089,7 @@ uint32_t layout_environment_info(uint16_t hdc, uint16_t draw)
     (void)copy_string_text(format_id, DS_TEXT_BUFFER_OFF);
     uint16_t len = format_text(bp_far(ENV_TEXT_AT), ds_far(DS_TEXT_BUFFER_OFF), 1, (const uint16_t[]){(uint16_t)away});
     (void)SelectObject(hdc, g_font_arial_8pt);
-    draw_text_wrapped(hdc, bp_near(ENV_X_AT), bp_near(ENV_Y_AT), bp_near(ENV_TEXT_AT), len, POPUP_MARGIN, (uint16_t)(widest - POPUP_MARGIN), 0, 0,
+    CALL(draw_text_wrapped, hdc, bp_near(ENV_X_AT), bp_near(ENV_Y_AT), bp_near(ENV_TEXT_AT), len, POPUP_MARGIN, (uint16_t)(widest - POPUP_MARGIN), 0, 0,
                       draw);
   }
   if (ENV_X > POPUP_MARGIN) ENV_Y = (int16_t)(uint16_t)(ENV_Y + line_height());
@@ -1195,7 +1151,7 @@ uint32_t layout_colonist_info(uint16_t hdc, uint16_t draw)
   FRAME_ENTER_REGS(COLONIST_FRAME, 2);
 #define ADVANCE(str, len) draw_text_advance(hdc, bp_near(COLONIST_X_AT), COLONIST_Y, (str), (len), draw)
 #define WRAP(str, len) \
-  draw_text_wrapped(hdc, bp_near(COLONIST_X_AT), bp_near(COLONIST_Y_AT), (str), (len), POPUP_MARGIN, widest, 0, 0, draw)
+  CALL(draw_text_wrapped, hdc, bp_near(COLONIST_X_AT), bp_near(COLONIST_Y_AT), (str), (len), POPUP_MARGIN, widest, 0, 0, draw)
 #define NEW_LINE() (COLONIST_X = POPUP_MARGIN, COLONIST_Y = (int16_t)(uint16_t)(COLONIST_Y + line_height()))
   uint16_t widest = POPUP_MARGIN;
   COLONIST_X = POPUP_MARGIN;
@@ -1240,7 +1196,7 @@ uint32_t layout_colonist_info(uint16_t hdc, uint16_t draw)
   NEW_LINE();
   int16_t habitability = 0;
   if (COLONIST_PLANET.info_level >= PLANET_INFO_LEVEL_POPULATION) {
-    uint32_t capacity = planet_capacity(INFO_WORD(INFO_ID), g_current_player);
+    uint32_t capacity = CALL(planet_capacity, INFO_WORD(INFO_ID), g_current_player);
     habitability = planet_habitability(bp_near(COLONIST_PLANET_AT), rt_ss, g_current_player);
     if (habitability < 0) {
       /* the colonists would die: x.y percent of them each turn */
@@ -1445,7 +1401,7 @@ uint32_t layout_mine_factory_info(uint16_t hdc, uint16_t width, uint16_t draw)
   if (player_attribute(current_player_row(), PLAYER_ATTR_RACE) == RACE_VALUE_NO_FACTORIES) {
     (void)SelectObject(hdc, g_font_arial_8pt);
     uint16_t message = string_text((uint16_t)(STR_NO_FACTORIES + (INFO_WORD(INFO_ARG_A) == 0 ? 1 : 0)));
-    draw_text_wrapped(hdc, bp_near(MINES_X_AT), bp_near(MINES_Y_AT), message, 0, POPUP_MARGIN, text_width, bp_near(MINES_MAX_X_AT), 0, draw);
+    CALL(draw_text_wrapped, hdc, bp_near(MINES_X_AT), bp_near(MINES_Y_AT), message, 0, POPUP_MARGIN, text_width, bp_near(MINES_MAX_X_AT), 0, draw);
   } else {
     for (uint16_t piece = 0; piece <= 8; piece++) {
       (void)SelectObject(hdc, g_font_arial_bold_8pt);
@@ -1473,7 +1429,7 @@ uint32_t layout_mine_factory_info(uint16_t hdc, uint16_t width, uint16_t draw)
         line_id++;
         break;
       }
-      draw_text_wrapped(hdc, bp_near(MINES_X_AT), bp_near(MINES_Y_AT), text, 0, POPUP_MARGIN, text_width, bp_near(MINES_MAX_X_AT), 0, draw);
+      CALL(draw_text_wrapped, hdc, bp_near(MINES_X_AT), bp_near(MINES_Y_AT), text, 0, POPUP_MARGIN, text_width, bp_near(MINES_MAX_X_AT), 0, draw);
     }
   }
   uint32_t size = layout_result_below((uint16_t)MINES_MAX_X, (uint16_t)MINES_Y);
@@ -1554,7 +1510,7 @@ uint32_t layout_resource_info(uint16_t hdc, uint16_t width, uint16_t draw)
       line_id++;
       break;
     }
-    draw_text_wrapped(hdc, bp_near(RESOURCE_X_AT), bp_near(RESOURCE_Y_AT), text, 0, POPUP_MARGIN, text_width, bp_near(RESOURCE_MAX_X_AT), 0, draw);
+    CALL(draw_text_wrapped, hdc, bp_near(RESOURCE_X_AT), bp_near(RESOURCE_Y_AT), text, 0, POPUP_MARGIN, text_width, bp_near(RESOURCE_MAX_X_AT), 0, draw);
   }
   uint32_t size = layout_result_below((uint16_t)RESOURCE_MAX_X, (uint16_t)RESOURCE_Y);
   FRAME_LEAVE();
@@ -1589,7 +1545,7 @@ uint32_t layout_text_tooltip(uint16_t hdc, uint16_t width, uint16_t draw)
   TOOLTIP_X = POPUP_MARGIN;
   TOOLTIP_Y = 2;
   (void)SelectObject(hdc, g_font_arial_8pt);
-  draw_text_wrapped(hdc, bp_near(TOOLTIP_X_AT), bp_near(TOOLTIP_Y_AT), INFO_WORD(INFO_ARG_4), 0, POPUP_MARGIN, (uint16_t)(width - 8),
+  CALL(draw_text_wrapped, hdc, bp_near(TOOLTIP_X_AT), bp_near(TOOLTIP_Y_AT), INFO_WORD(INFO_ARG_4), 0, POPUP_MARGIN, (uint16_t)(width - 8),
                     bp_near(TOOLTIP_MAX_X_AT), 0, draw);
   uint32_t size = layout_result_below((uint16_t)TOOLTIP_MAX_X, (uint16_t)TOOLTIP_Y);
   FRAME_LEAVE();

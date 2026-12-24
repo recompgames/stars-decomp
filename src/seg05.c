@@ -530,7 +530,7 @@ void planet_mineral_output(uint16_t off, uint16_t seg, uint16_t out, uint32_t d,
       FRAME_LEAVE();
       return;
     }
-    rate = (int32_t)(int16_t)(uint16_t)CALL_ORIG(9, 0x4b0c, FAR_CDECL, 2, off, seg);
+    rate = (int32_t)(int16_t)CALL16(planet_mines_at_work, off, seg);
     if (special == 0) {
       factor = (int32_t)(int16_t)CALL16(race_attribute, (uint16_t)(0x5a64 + rd16(seg, (uint16_t)(off + 2)) * 0xc0), 4);
     } else {
@@ -915,7 +915,7 @@ void info_on_click(uint32_t pt, uint16_t msg, uint16_t wparam)
     dwr16(0xbc6, LB(-0x4a) < 3 ? 0xffff : (uint16_t)(int16_t)(int8_t)LB((int16_t)(-0x42 + k)));
     bool ok = false;
     if (LB(-0x4a) >= 3) {
-      uint16_t r = (uint16_t)CALL_ORIG(9, 0x5220, FAR_CDECL, 6, BPN(-0x4e), rt_ss, BPN(-0xc), BPN(-6), BPN(-0x16), 1);
+      uint16_t r = CALL16(terraform_limits, BPN(-0x4e), rt_ss, BPN(-0xc), BPN(-6), BPN(-0x16), 1);
       if (r != 0) {
         dwr16(0xbc8, LW((int16_t)(-0xc + 2 * k)));
         dwr16(0xbca, LW((int16_t)(-6 + 2 * k)));
@@ -1194,7 +1194,7 @@ static int16_t wsprintf_va(uint32_t out, uint32_t fmt, uint16_t n, const uint16_
 static uint16_t str_copy(uint16_t id, uint16_t dest) { return CALL16(load_string_near, id, dest); }
 static uint16_t str_near(uint16_t id) { return CALL16(string_by_number, id); }
 #define TEXT_LINE(hdc, x, y, text, len, flag) \
-  (void)CALL_ORIG(8, 0x9398, FAR_CDECL, 6, (hdc), U16(x), U16(y), U16(text), U16(len), (flag))
+  CALL(draw_text_right, (hdc), U16(x), U16(y), U16(text), U16(len), (flag))
 /* The string id the original computes with SBB and AND AL,0xA8 from the bit 3 of DS:0x792: k when it is set,
  * k - 0x58 when it is clear (only the low byte of the mask is applied, so the high byte stays 0xFF). */
 static uint16_t id792(uint16_t k) { return (drd8(0x792) & 8) ? k : U16(k - 0x58); }
@@ -1203,7 +1203,7 @@ static uint16_t shl_ax_cl(uint16_t v, uint16_t cl) { return (uint16_t)((uint32_t
 
 /* The sprite blit 8:0xaa4e (hdc, x, y, w, h, source, xs, ys, w, h, rop low, rop high). */
 #define SPRITE(hdc, x, y, w, h, src, xs, ys, w2, h2) \
-  (void)CALL_ORIG(8, 0xaa4e, FAR_CDECL, 12, (hdc), U16(x), U16(y), (w), (h), (src), U16(xs), U16(ys), (w2), (h2), 0x0020, 0x00cc)
+  CALL(draw_bitmap, (hdc), U16(x), U16(y), (w), (h), (src), U16(xs), U16(ys), (w2), (h2), 0x0020, 0x00cc)
 
 /* Mode 2 of 5:0x04e8: the selected fleet DS:0x4B86 (0x56a to 0xca8). */
 static void panel_fleet(uint16_t hdc, uint16_t rect)
@@ -1263,7 +1263,7 @@ static void panel_fleet(uint16_t hdc, uint16_t rect)
       y = U16(y + h + 2);
       (void)TextOut(hdc, I16(drd16(rect) + 0x56), I16(y), DSP(0x5866), (int16_t)len2);
       (void)CALL_ORIG(10, 0x2ab0, FAR_CDECL, 5, hdc, BPN(-0x4c), fo, fs, 4);
-      (void)CALL_ORIG(8, 0x9700, FAR_CDECL, 3, BPN(-0x4c), 0, U16(h + 4));
+      CALL(offset_rect, BPN(-0x4c), 0, U16(h + 4));
       (void)CALL_ORIG(10, 0x2ab0, FAR_CDECL, 5, hdc, BPN(-0x4c), fo, fs, 5);
       y = U16(y + h + 2);
     }
@@ -1381,7 +1381,7 @@ static void panel_object(uint16_t hdc, uint16_t rect)
     (void)PatBlt(hdc, I16(x0 + 2), I16(y1), 0x42, 0x42, 0x42);
   }
   (void)SelectObject(hdc, old_brush);
-  (void)CALL_ORIG(8, 0xaa4e, FAR_CDECL, 12, hdc, U16(x0 + 2), y1, 0x40, 0x40, drd16(0x26ae), U16(di << 6), 0, 0x40, 0x40, 0x20, 0xcc);
+  CALL(draw_bitmap, hdc, U16(x0 + 2), y1, 0x40, 0x40, drd16(0x26ae), U16(di << 6), 0, 0x40, 0x40, 0x20, 0xcc);
   kind = U16((rd8(mseg, U16(mo + 1)) & 0xe0) << 8);
   if (kind == 0x2000) {
     x = U16(x + 0x50);
@@ -1565,7 +1565,7 @@ static int16_t panel_planet(uint16_t hdc, uint16_t rect)
     uint16_t ew = (uint16_t)GetTextExtent(hdc, DSP(0x5866), (int16_t)len);
     (void)SetTextColor(hdc, drd32(0x2870));
     (void)TextOut(hdc, I16(valx), I16(y), DSP(0x5866), (int16_t)len);
-    int16_t hab = (int16_t)(uint16_t)CALL_ORIG(9, 0x474c, FAR_CDECL, 3, REC, rt_ss, drd16(0x014c));
+    int16_t hab = (int16_t)CALL16(planet_value, REC, rt_ss, drd16(0x014c));
     len = (uint16_t)WSP1(DSP(0x5866), DSP(drd16(0x0178)), hab);
     (void)SetTextColor(hdc, hab < 0 ? 0x000000ffu : 0x00007f00u);
     (void)TextOut(hdc, I16(valx + ew), I16(y), DSP(0x5866), (int16_t)len);
@@ -1587,8 +1587,8 @@ static int16_t panel_planet(uint16_t hdc, uint16_t rect)
     uint32_t v = rd32(rt_ss, BPN(-0x80)) * 100u;             /* the population in hundreds */
     uint16_t slen = ds_strlen(TXTBUF);
     pushw(0);
-    uint16_t n = (uint16_t)CALL_ORIG(8, 0x8ff4, FAR_CDECL, 3, U16(TXTBUF + slen), (uint16_t)v, (uint16_t)(v >> 16));
-    (void)CALL_ORIG(8, 0x9398, FAR_CDECL, 5, hdc, rightx, y, TXTBUF, U16(slen + n));
+    uint16_t n = CALL16(format_with_commas, U16(TXTBUF + slen), (uint16_t)v, (uint16_t)(v >> 16));
+    CALL(draw_text_right, hdc, rightx, y, TXTBUF, U16(slen + n));
     popw(1);
   } else if (owner == -1) {
     TEXT_LINE(hdc, rightx, y, str_near(0x220), 0xb, 0);
@@ -1604,14 +1604,14 @@ static int16_t panel_planet(uint16_t hdc, uint16_t rect)
       } else {
         add = str_copy(0x4e1, U16(0x5866 + len));
       }
-      (void)CALL_ORIG(8, 0x9398, FAR_CDECL, 5, hdc, rightx, y, 0x5866, U16(len + add));
+      CALL(draw_text_right, hdc, rightx, y, 0x5866, U16(len + add));
       popw(1);
     }
     (void)SetTextColor(hdc, 0xff);
     pushw(0);
     pushw(0);
     uint16_t nm = CALL16(format_player_name, LW(-0xa6), 0, 1, 0, 0, 0);
-    (void)CALL_ORIG(8, 0x9398, FAR_CDECL, 4, hdc, rightx, U16(y + h - 2), nm);
+    CALL(draw_text_right, hdc, rightx, U16(y + h - 2), nm);
     popw(2);
   }
   y = U16(y + h - 2);
@@ -1647,7 +1647,7 @@ static int16_t panel_planet(uint16_t hdc, uint16_t rect)
   PB(valx, rows3 + y, si, 1);
   (void)SetTextColor(hdc, drd32(0x2870));
   (void)SetBkMode(hdc, 1);
-  const uint16_t have_ranges = (uint16_t)CALL_ORIG(9, 0x5220, FAR_CDECL, 6, REC, rt_ss, BPN(-0x44), BPN(-0x3e), BPN(-0x38), 1);
+  const uint16_t have_ranges = CALL16(terraform_limits, REC, rt_ss, BPN(-0x44), BPN(-0x3e), BPN(-0x38), 1);
   const uint16_t barw = w2;                                                                          /* [BP-0xE] */
   const uint16_t toff = U16((int16_t)U16(rowh - h) >> 1);                                           /* [BP-0x1e] */
   for (uint16_t i = 0; i < 3; i++) {
@@ -1657,7 +1657,7 @@ static int16_t panel_planet(uint16_t hdc, uint16_t rect)
     uint16_t label = narrow ? drd16(U16(0x4a2 + 2 * i)) : drd16(U16(0x48e + 2 * i));                  /* [BP-6] */
     TEXT_LINE(hdc, valx - 2, y + toff, label, 0, 0);
     if (LB(-0xa4) >= 3) {
-      uint16_t str = (uint16_t)CALL_ORIG(9, 0x3e72, FAR_CDECL, 2, i, (uint16_t)env);
+      uint16_t str = CALL16(environment_text, i, (uint16_t)env);
       uint16_t slen = ds_strlen(str);
       (void)SelectObject(hdc, drd16(0x292e));
       (void)TextOut(hdc, I16(rightx + 2), I16(y + toff), DSP(str), (int16_t)slen);
@@ -1746,7 +1746,7 @@ static int16_t panel_planet(uint16_t hdc, uint16_t rect)
         uint16_t tx = U16((uint16_t)pos + valx);
         PB(tx, ry + 2, 1, rows3 - 1);
         n = WSP1(DSP(0x5866), DSP(drd16(0x016a)), U16(k * (uint16_t)unit));
-        (void)CALL_ORIG(8, 0x9072, FAR_CDECL, 5, hdc, tx, tick_y, 0x5866, (uint16_t)n);
+        CALL(draw_text_centred, hdc, tx, tick_y, 0x5866, (uint16_t)n);
         k = U16(k + 1);
         if (!((int16_t)k <= ticks)) break;
       }
@@ -1926,7 +1926,7 @@ uint32_t MINEWNDPROC(uint16_t hwnd, uint16_t msg, uint16_t wparam, uint32_t lpar
     uint16_t hdc = BeginPaint(hwnd, SSP(BPN(-0x3e)));
     GetClientRect(hwnd, SSP(BPN(-0x1e)));
     SetRect(SSP(BPN(-0x16)), 4, 4, I16(LW(-0x1a) - 4), I16((drd16(0x267a) - 2) * 2));
-    (void)CALL_ORIG(8, 0x9958, FAR_CDECL, 3, hdc, BPN(-0x16), 0);
+    CALL(draw_edge, hdc, BPN(-0x16), 0);
     uint32_t old_fg = SetTextColor(hdc, drd32(0x2870));                    /* [BP-0xA] */
     uint32_t old_bk = SetBkColor(hdc, drd32(0x253a));                      /* [BP-0xE] */
     const uint16_t limit = U16(LW(-0x12) - LW(-0x16) - 0x18);              /* [BP-6] */
@@ -1941,7 +1941,7 @@ uint32_t MINEWNDPROC(uint16_t hwnd, uint16_t msg, uint16_t wparam, uint32_t lpar
       }
     }
     LW(-0x12) = U16(LW(-0x12) - 8);
-    (void)CALL_ORIG(8, 0x9318, FAR_CDECL, 4, hdc, BPN(-0x16), 0x2816, si);
+    CALL(draw_text_in_rect, hdc, BPN(-0x16), 0x2816, si);
     LW(-0x12) = U16(LW(-0x12) + 8);
     (void)SetTextColor(hdc, old_fg);
     (void)SetBkColor(hdc, old_bk);
@@ -1980,7 +1980,7 @@ uint32_t MINEWNDPROC(uint16_t hwnd, uint16_t msg, uint16_t wparam, uint32_t lpar
       uint16_t at = U16(drd16(DS_MO_OFF) + (uint16_t)(drd16(0x4b8a) * 0x12));
       LW(-4) = rd16(drd16(DS_MO_SEG), at);
       LW(-2) = checked;
-      (void)CALL(log_order, 0x002b, 0x0004, BPN(-4));
+      (void)CALL(log_order, LOG_DETONATE, 0x0004, BPN(-4));
       at = U16((uint16_t)(drd16(0x4b8a) * 0x12) + drd16(DS_MO_OFF));
       wr8(drd16(DS_MO_SEG), U16(at + 0xd), (uint8_t)checked);
     }

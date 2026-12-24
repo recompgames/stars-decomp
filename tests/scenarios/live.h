@@ -464,7 +464,9 @@ static void live_mutate(unsigned mask, unsigned nargs) {
             uint32_t v = live_amount();
             uint16_t owner = (uint16_t)(rn(2) ? me : rn(3) == 0 ? 0xffff : rn(DS_W(0x78)));
             switch (rn(6)) {
-              case 0: memcpy(pl + 2, &owner, 2); break;
+              case 0: /* a starbase needs an owner who has a table of starbase designs */
+                if ((pl[5] & 2) == 0 || owner == 0xffff || DS_D(0x10c + 4 * owner) != 0) memcpy(pl + 2, &owner, 2);
+                break;
               case 1: pl[0x09 + rn(3)] = (uint8_t)rn(121); break;
               case 2: pl[0x0c + rn(6)] = (uint8_t)rn(101); break;
               case 3: memcpy(pl + 0x1c + 4 * rn(4), &v, 4); break;

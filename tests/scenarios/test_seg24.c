@@ -210,6 +210,7 @@ static uint32_t g_dsg;     /* a ship design table (16 designs of 0x8d bytes) */
 /* The fonts, the brush and the text metrics the pop-up code uses: two different fonts, so that the
  * widths of the bold and the plain text differ. */
 static void world_gdi(void) {
+  DS_W(0x1df0) = 3; /* the processor type that the start code finds: the sine and cosine of 34:0x0daa need it */
   DS_W(0x0010) = GetStockObject(0);
   static const uint16_t fonts[] = {10, 11, 12, 13, 14, 16}; /* OEM_FIXED, ANSI_FIXED, ANSI_VAR, SYSTEM, DEVICE_DEFAULT, SYSTEM_FIXED */
   DS_W(0x292e) = GetStockObject(fonts[rn(6)]);
@@ -490,6 +491,7 @@ static void t_18a4(void) {
     g_rng = 0x18a40001u + 0x9e3779b9u * (it + 1);
     stubs_clear_all();
     world_gdi();
+    world_designs(); /* 9:0x48cc reads the starbase design of an owner whose race lives in starbases */
     world_rows(false);
     world_planets(NPLAN);
     uint16_t me = (uint16_t)rn(16);

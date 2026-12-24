@@ -747,7 +747,7 @@ void move_map_objects(uint16_t phase)
 }
 /* ---- 22:0x1f18 move_fleets ---- */
 
-/* The bookkeeping fields at the end of a fleet record that 22:0x1f18 uses (struct Fleet has them as padding, fld_74 and the far
+/* The bookkeeping fields at the end of a fleet record that 22:0x1f18 uses (struct Fleet has them as padding, state_flags and the far
  * pointer next): a far pointer to the fleet that this one follows (found by 7:0x14a8, +0x68), the distance it may still move
  * in the passes (+0x6c), the distance already moved (+0x6e), the fuel used so far (+0x70), the heading vector (two bytes at +0x74,
  * the direction of the move plus 0x7f) and the byte at +0x76 (low nibble: the warp, bit 4: moved this turn). */
@@ -1006,10 +1006,10 @@ static bool fleet_jumps_at_warp_10(uint16_t fseg, uint16_t foff)
 }
 
 
-/* The low byte of Player.fld_54 (DS:0x5ab8 + 0xc0 * player): bit 2 marks the computer players that 22:0x1f18 staggers. */
+/* The low byte of Player.turn_flags (DS:0x5ab8 + 0xc0 * player): bit 2 marks the computer players that 22:0x1f18 staggers. */
 static inline uint8_t player_flags_byte(uint16_t player)
 {
-  return (uint8_t)FAR_REC(struct Player, MEM_SEL_DGROUP, (uint16_t)(DS_PLAYERS + (uint16_t)(player * sizeof(struct Player))))->fld_54;
+  return (uint8_t)FAR_REC(struct Player, MEM_SEL_DGROUP, (uint16_t)(DS_PLAYERS + (uint16_t)(player * sizeof(struct Player))))->turn_flags;
 }
 /* Signed bytes of a player record at +0x15 and +0x18 (struct Player lists them as padding): 22:0x1f18 sums them for the colonists that die
  * on a long trip. */
@@ -1506,9 +1506,7 @@ uint16_t fleet_hits_minefield(uint32_t fleet, uint16_t range_ptr, uint32_t minef
       if (player_relation(obj_owner, owner) == 1) continue;
       const uint32_t radius_sq = minefield_radius_sq(object_seg, cur);
       const uint32_t center = FAR_REC(struct MapObject, object_seg, cur)->xy;
-      if ((uint16_t)CALL_ORIG(8, 0xae30, FAR_CDECL, 11, start_x, start_y, end_x, end_y, (uint16_t)center, (uint16_t)(center >> 16),
-                              (uint16_t)radius_sq, (uint16_t)(radius_sq >> 16), range, (uint16_t)(rt_bp - 0x32),
-                              (uint16_t)(rt_bp - 0x30)) == 0)
+      if (CALL16(route_in_circle, start_x, start_y, end_x, end_y, (uint16_t)center, (uint16_t)(center >> 16), (uint16_t)radius_sq, (uint16_t)(radius_sq >> 16), range, (uint16_t)(rt_bp - 0x32), (uint16_t)(rt_bp - 0x30)) == 0)
         continue;
       mine_crossing_add(&crossings, minefield_type(object_seg, cur), (int16_t)ENTRY_DIST, (int16_t)EXIT_DIST);
     }
@@ -1792,13 +1790,9 @@ enum {
   DSSTR_DOT_HST_BACKUP = 0x09a5,        /* ".hst" again, for the backup path */
   DS_KEY_TABLE = 0x0980,                /* far pointer to the OrdersKey of each player (g_player_key_table) */
   DS_PLANET_WORD_TABLE_maybe = 0x0984,  /* far pointer to a word per planet, cleared when the turn starts (22:0x3ec6 reads it) */
-  DS_WORK_TABLE_12000_maybe = 0x0988,   /* far pointers to two work tables of 12000 and 25000 bytes */
-  DS_WORK_TABLE_25000_maybe = 0x098c
+  DS_LANDINGS = 0x0988,                 /* g_landings, g_foreign_transfers: far pointers to two work tables of 12000 and 25000 bytes */
+  DS_FOREIGN_TRANSFERS = 0x098c
 };
-/* State words that only this function sets or clears. */
-#define g_turn_flag_5a5a_maybe g_DAT_1110_5a5a
-#define g_turn_flag_573e_maybe g_DAT_1110_573e
-#define g_turn_in_progress_maybe g_DAT_1110_0970
 static inline void dwr32(uint16_t off, uint32_t v) { wr32(MEM_SEL_DGROUP, off, v); }
 
 /* Bits and values that the generation uses. */
@@ -1813,7 +1807,7 @@ enum {
   RANDOM_TAG_MASK = 0x0e,
   PLAYER_NUMBER_BITS = 0xf8,            /* Player.record_flags bits 3 to 7: the player's number (set for older files) */
   PLAYER_STATUS_COMPUTER_maybe = 0x02,  /* Player.status_flags bit 1: a computer player */
-  ORDERS_NONE_maybe = 0x02,             /* low byte of Player.fld_54, bit 1: the player has no orders file to check */
+  ORDERS_NONE_maybe = 0x02,             /* low byte of Player.turn_flags, bit 1: the player has no orders file to check */
   ORDERS_KEY_PROBLEM = 0x04,            /* the same byte, bit 2: his orders key is bad or clashes with another player's */
   FLEET_SUBJECT_FLAG = 0x8000,          /* or-ed into a fleet id to make the subject of a message "this fleet" */
   FLEET_FLAG_HIT_MINEFIELD = 0x40,      /* Fleet.flags bit 6, set by 22:0x30b6 */
@@ -1863,25 +1857,11 @@ enum {
   MSG_SUBJECT_PLAYERS_maybe = 0xfffb
 };
 
-/* The record in the key table (g_player_key_table, 16 bytes per player) that the orders file reader 9:0x78a0 / 9:0x649a fills. */
-#pragma pack(push, 1)
-struct OrdersKey {
-  uint32_t key;      /* 0xffffffff before the file is read and when no file was found */
-  uint8_t proof[11]; /* what the file carries besides the key; two players with the same key must carry the same bytes */
-  uint8_t spare;
-};
-#pragma pack(pop)
-_Static_assert(sizeof(struct OrdersKey) == 16, "OrdersKey is 16 bytes");
 enum { ORDERS_KEY_NONE = 0xffffffffu };
 
 static inline uint16_t player_row_address(uint16_t player) { return (uint16_t)(DS_PLAYERS + (uint16_t)(player * sizeof(struct Player))); }
-/* The low byte of Player.fld_54: the orders flags above. */
-static inline uint8_t *player_orders_flags(uint16_t player) { return (uint8_t *)player_row(player) + FLD(struct Player, fld_54); }
-static inline struct OrdersKey *orders_key(uint16_t player)
-{
-  const uint32_t table = g_player_key_table;
-  return FAR_REC(struct OrdersKey, FP_SEG(table), (uint16_t)(FP_OFF(table) + (uint16_t)(player * sizeof(struct OrdersKey))));
-}
+/* The low byte of Player.turn_flags: the orders flags above. */
+static inline uint8_t *player_orders_flags(uint16_t player) { return (uint8_t *)player_row(player) + FLD(struct Player, turn_flags); }
 /* The planet a player starts at: the word at Player+8. */
 static inline uint16_t player_home_planet_maybe(uint16_t player) { return drd16((uint16_t)(player_row_address(player) + 8)); }
 /* The byte at Player+0x19. */
@@ -1893,11 +1873,11 @@ static inline void set_design_rating_maybe(struct ShipDesign *design, uint32_t r
 
 /* ---- the game's calls ---- */
 static void forget_loaded_game(void) { (void)CALL_ORIG(14, 0x2992, FAR_CDECL, 0); }
-static void seed_random_maybe(uint32_t seed) { (void)CALL_ORIG(8, 0x8672, FAR_CDECL, 2, (uint16_t)seed, (uint16_t)(seed >> 16)); }
+static void seed_random_maybe(uint32_t seed) { CALL(seed_random, (uint16_t)seed, (uint16_t)(seed >> 16)); }
 static bool load_game_file(uint16_t name, uint16_t extension) { return (uint16_t)CALL_ORIG(14, 0x0508, FAR_CDECL, 2, name, extension) != 0; }
 /* The catch frame of the C runtime (34:0x0800): 0 when it is set, nonzero when a Throw comes back to it. */
 static uint16_t catch_here(uint16_t buffer) { return (uint16_t)CALL_ORIG(34, 0x0800, FAR_CDECL, 1, buffer); }
-static void show_progress(uint16_t position) { (void)CALL_ORIG(8, 0xb90e, FAR_CDECL, 1, position); }
+static void show_progress(uint16_t position) { CALL(set_progress, position); }
 /* The share of a progress step that each of the players and the host file gets: step / (player count + 1). */
 static uint16_t progress_share(uint16_t step) { return (uint16_t)((int16_t)step / (int16_t)(uint16_t)(g_player_count + 1)); }
 static uint32_t heap_alloc_zone6(uint16_t size)
@@ -1915,7 +1895,7 @@ static void heap_free_zone6(uint16_t table)
 static void remove_file(uint16_t path) { (void)CALL_ORIG(34, 0x0922, FAR_CDECL, 1, path); }
 static void rename_file(uint16_t from, uint16_t to) { (void)CALL_ORIG(34, 0x08f6, FAR_CDECL, 2, from, to); }
 static bool file_exists(uint16_t path) { return (uint16_t)CALL_ORIG(34, 0x084e, FAR_CDECL, 2, path, 0) != 0xffff; }
-static void copy_file(uint16_t from, uint16_t to) { (void)CALL_ORIG(8, 0x8c92, FAR_CDECL, 2, from, to); }
+static void copy_file(uint16_t from, uint16_t to) { CALL(copy_game_file, from, to); }
 static uint16_t last_backslash(uint16_t path) { return (uint16_t)CALL_ORIG(34, 0x0578, FAR_CDECL, 2, path, '\\'); }
 static uint16_t race_points_maybe(uint16_t player) { return (uint16_t)CALL_ORIG(28, 0x2d30, FAR_CDECL, 1, player_row_address(player)); }
 /* Zero-terminated strings in the data segment (the stack is in the same segment): length, copy and append. */
@@ -1975,8 +1955,8 @@ static void number_players_of_old_file(void)
 /* The work tables of the turn: two blocks of 12000 and 25000 bytes, a cleared word per planet, and the keys of the players' orders. */
 static void allocate_turn_tables(void)
 {
-  dwr32(DS_WORK_TABLE_12000_maybe, heap_alloc_zone6(12000));
-  dwr32(DS_WORK_TABLE_25000_maybe, heap_alloc_zone6(25000));
+  dwr32(DS_LANDINGS, heap_alloc_zone6(12000));
+  dwr32(DS_FOREIGN_TRANSFERS, heap_alloc_zone6(25000));
   const uint16_t planet_bytes = (uint16_t)(g_planet_count_in_game + g_planet_count_in_game);
   const uint32_t words = heap_alloc_zone6(planet_bytes);
   dwr32(DS_PLANET_WORD_TABLE_maybe, words);
@@ -1987,8 +1967,8 @@ static void release_turn_tables(void)
 {
   heap_free_zone6(DS_PLANET_WORD_TABLE_maybe);
   heap_free_zone6(DS_KEY_TABLE);
-  heap_free_zone6(DS_WORK_TABLE_12000_maybe);
-  heap_free_zone6(DS_WORK_TABLE_25000_maybe);
+  heap_free_zone6(DS_LANDINGS);
+  heap_free_zone6(DS_FOREIGN_TRANSFERS);
 }
 
 /* Read the orders file of every player (9:0x78a0 finds and reads it, 9:0x649a checks it) into the key table. False when a file
@@ -2000,8 +1980,8 @@ static bool read_orders_files(void)
     format_ds(DS_ORDERS_FILE_NAME, DSSTR_X_N, words, 3);
     g_current_player = player;
     orders_key(player)->key = ORDERS_KEY_NONE;
-    if ((uint16_t)CALL_ORIG(9, 0x78a0, FAR_CDECL, 1, DS_ORDERS_FILE_NAME) != 0 && (uint16_t)CALL_ORIG(9, 0x649a, FAR_CDECL, 0) == 0) {
-      (void)CALL_ORIG(8, 0x8d94, FAR_CDECL, 2, ERROR_CANNOT_READ_ORDERS_maybe, MB_ICONHAND_);
+    if (CALL16(load_orders, DS_ORDERS_FILE_NAME) != 0 && CALL16(replay_orders) == 0) {
+      CALL(show_message, ERROR_CANNOT_READ_ORDERS_maybe, MB_ICONHAND_);
       return false;
     }
     show_progress((uint16_t)(MulDiv(PROGRESS_ORDERS_SPAN, (int16_t)(player + 1), (int16_t)g_player_count) + PROGRESS_FIRST_ORDERS));
@@ -2261,7 +2241,7 @@ static void rate_designs(uint16_t player)
     struct ShipDesign *design = design_of(starbases, slot);
     if ((design->flags & DESIGN_FLAG_FREE) != 0) continue;
     const uint16_t at = (uint16_t)(FP_OFF(starbases) + (uint16_t)(slot * sizeof(struct ShipDesign)));
-    const uint16_t answer = (uint16_t)CALL_ORIG(9, 0x55f4, FAR_CDECL, 4, at, FP_SEG(starbases), player, 0);
+    const uint16_t answer = CALL16(design_cloak_percent, at, FP_SEG(starbases), player, 0);
     const int32_t shortfall = (int16_t)(uint16_t)(100 - answer);
     set_design_rating_maybe(design, (uint32_t)(shortfall * shortfall));
   }
@@ -2347,7 +2327,7 @@ static void generate_and_write_turn(void)
   back_up_old_files(name_end, backup, backup_end, had_no_orders_file);
   write_new_files(had_no_orders_file);
   show_progress(PROGRESS_FILES_WRITTEN);
-  g_turn_in_progress_maybe = 0;
+  g_order_log_length = 0;
 }
 
 /* generate_turn: generate one turn of the game whose name is in DS:0x5764.
@@ -2387,8 +2367,8 @@ uint16_t generate_turn(void)
     show_progress(PROGRESS_TABLES_READY);
     g_ui_flags_a_maybe = (uint8_t)(g_ui_flags_a_maybe | UI_FLAG_BUSY);
     g_ui_flags_b_maybe = (uint8_t)(g_ui_flags_b_maybe | UI_FLAG_BUSY);
-    g_turn_flag_5a5a_maybe = 0;
-    g_turn_flag_573e_maybe = 0;
+    g_landing_count = 0;
+    g_foreign_transfer_count = 0;
     g_message_buffer_used = 0;
     if (read_orders_files()) {
       g_current_player = NO_PLAYER;
@@ -2458,7 +2438,7 @@ enum {
   SCRAP_LOOP_END_maybe = 3,         /* the loop counter over the minerals that the original leaves in a stack slot a message reads */
   DS_DESIGN_TALLY_maybe = 0x27d6,
   DESIGN_TALLY_BYTES_maybe = 19,
-  PLAYER_NO_TRANSFER_maybe = 0x01,  /* low byte of Player.fld_54, bit 0: the player cannot be given a fleet */
+  PLAYER_NO_TRANSFER_maybe = 0x01,  /* low byte of Player.turn_flags, bit 0: the player cannot be given a fleet */
   FLEETS_PER_PLAYER_MAX_maybe = 0x200,
   DESIGN_SLOT_BITS_maybe = 0x7c     /* ShipDesign.flags bits 2 to 6: the slot the design is in */
 };

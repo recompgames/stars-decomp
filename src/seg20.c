@@ -838,7 +838,7 @@ void ai5_turn(uint16_t turn_arg)
       if ((int16_t)QUOTA > 0x0a) QUOTA = 0x0a;
     }
   }
-  (void)CALL_ORIG(8, 0xb90e, FAR_CDECL, 1, 0xfc62);
+  CALL(set_progress, 0xfc62);
   /* rate the other players' planets in the info array (+0xa: rank, +9: seen) */
   for (uint16_t off = g_planet_table, end = (uint16_t)(g_planet_table + (uint16_t)(g_planet_count * sizeof(struct Planet))); end > off;
        off = (uint16_t)(off + sizeof(struct Planet))) {
@@ -1068,7 +1068,7 @@ void ai5_turn(uint16_t turn_arg)
   }
 
   /* ---- 4a. the first walk over the fleets ---- */
-  (void)CALL_ORIG(8, 0xb90e, FAR_CDECL, 1, 0xfc62);
+  CALL(set_progress, 0xfc62);
   OWN_CHAIN = 0;
   OTHER_CHAIN = 0;
   for (uint16_t i = 0; (int16_t)i < (int16_t)g_fleet_count; i++) {
@@ -1245,7 +1245,7 @@ void ai5_turn(uint16_t turn_arg)
   }
 
   /* ---- 4c. the third walk: each of the player's fleets gets its order ---- */
-  (void)CALL_ORIG(8, 0xb90e, FAR_CDECL, 1, 0xfc62);
+  CALL(set_progress, 0xfc62);
   for (uint16_t i = 0; (int16_t)i < (int16_t)g_fleet_count; i++) {
     const uint32_t fleet = fleet_ptr(i);
     if (fleet == 0) break;

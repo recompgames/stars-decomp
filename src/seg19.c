@@ -445,7 +445,7 @@ L16be:
   goto L1867;
 L1716:
   if (RW(es, di, 2) != ax) goto L1740;
-  if ((int16_t)CALL_ORIG(9, 0x474c, FAR_CDECL, 3, di, es, ax) >= 0) goto L1740;
+  if (CALLS(planet_value, di, es, ax) >= 0) goto L1740;
   es = L16(-0x10);
   si = (uint16_t)(RW(es, di, 0) << 4);
   wr8(INFO_SEG, INFO(si, 2), 1);
@@ -1079,7 +1079,7 @@ L065a:
   goto L0aa1;
 L0660:
   if (RW(es, di, 2) != ax) goto L068a;
-  if ((int16_t)CALL_ORIG(9, 0x474c, FAR_CDECL, 3, di, es, ax) >= 0) goto L068a;
+  if (CALLS(planet_value, di, es, ax) >= 0) goto L068a;
   es = L16(-0x1c);
   si = (uint16_t)(RW(es, di, 0) << 4);
   wr8(INFO_SEG, INFO(si, 2), 1);

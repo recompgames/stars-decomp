@@ -1534,7 +1534,7 @@ uint16_t collect_salvage(uint32_t fleet, uint16_t mode, uint16_t scarce, int16_t
 /* Write the research order of the current player to the log of orders. */
 static void log_research(uint16_t word_at)
 {
-  enum { LOG_RESEARCH = 34, LOG_RESEARCH_BYTES = 2 };
+  enum { LOG_RESEARCH_BYTES = 2 };
   const struct Player *me = player_row(g_current_player);
   NEAR_AT(uint16_ua, word_at) = (uint16_t)((me->research_fields << 8) + (int8_t)me->research_percent);
   CALL(log_order, LOG_RESEARCH, LOG_RESEARCH_BYTES, word_at);

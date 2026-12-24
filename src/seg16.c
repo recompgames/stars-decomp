@@ -155,8 +155,8 @@ static void zip_paint(uint16_t hwnd)
   BP_LOCAL(uint16_ua, -0x10) = BP_LOCAL(uint16_ua, -0x18);
   BP_LOCAL(uint16_ua, -0x0e) = BP_LOCAL(uint16_ua, -0x16);
   uint16_t line = drd16(0x267a);
-  (void)CALL_ORIG(8, 0x96e6, FAR_CDECL, 3, (uint16_t)(rt_bp - 0x14), line, (uint16_t)((int16_t)line >> 1));
-  (void)CALL_ORIG(8, 0x9958, FAR_CDECL, 3, hdc, (uint16_t)(rt_bp - 0x14), 0xffff);
+  CALL(inflate_rect, (uint16_t)(rt_bp - 0x14), line, (uint16_t)((int16_t)line >> 1));
+  CALL(draw_edge, hdc, (uint16_t)(rt_bp - 0x14), 0xffff);
   (void)SelectObject(hdc, drd16(0x2930));
   (void)SetBkColor(hdc, drd32(0x253a));
   uint16_t n = CALL16(load_string_near, 0x04b0, TEXTBUF);
@@ -168,7 +168,7 @@ static void zip_paint(uint16_t hwnd)
     uint16_t w = (uint16_t)((uint16_t)GetTextExtent(hdc, dsfp(drd16(0x0468)), 9) + 8);
     for (uint16_t k = 0; k < 5; k++) {
       (void)SetTextColor(hdc, drd32((uint16_t)(0x0418 + 4 * k)));
-      (void)CALL_ORIG(8, 0x9398, FAR_CDECL, 6, hdc, w, y, drd16((uint16_t)(0x0464 + 2 * k)), 0, 0);
+      CALL(draw_text_right, hdc, w, y, drd16((uint16_t)(0x0464 + 2 * k)), 0, 0);
       (void)SetTextColor(hdc, 0);
       uint16_t word = drd16((uint16_t)(0x5448 + 2 * (uint16_t)(12 * drd16(0x51b2) + k)));
       uint16_t len = CALL16(load_string_near, (uint16_t)((word >> 12) + 0x6d), TEXTBUF);
@@ -209,7 +209,7 @@ static void zip_init(uint16_t hwnd)
     (void)SetWindowText(GetDlgItem(hwnd, id), dsfp(TEXTBUF));
     name = (uint16_t)(name + 0x18);
   }
-  (void)CALL_ORIG(8, 0x97a2, FAR_CDECL, 3, hwnd, 0x18aa, 1);
+  CALL(window_place, hwnd, 0x18aa, 1);
 }
 
 /* Rename the selected preset: the name edit dialog (resource 0x7e3, RENAMEZIPDLG) starts with the
@@ -292,7 +292,7 @@ uint16_t ZIPORDERDLG(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lPar
       (void)InvalidateRect(hwnd, 0, 1);
     } else if (id == 1 || id == 2) {
       dwr16(0x18ae, 0);
-      (void)CALL_ORIG(8, 0x97a2, FAR_CDECL, 3, hwnd, 0x18aa, 0);
+      CALL(window_place, hwnd, 0x18aa, 0);
       (void)EndDialog(hwnd, id == 1 ? 1 : 0);
       if ((drd8(0x0791) & 8) != 0) (void)CALL_ORIG(31, 0x61b0, FAR_CDECL, 0);
       ret = 1;
@@ -341,13 +341,13 @@ uint16_t RENAMEZIPDLG(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lPa
     (void)SetWindowPos(hwnd, 0, (int16_t)(drd16(0x08a8) + 0x46), (int16_t)(drd16(0x08aa) + 0x46), 0, 0, 0x15);
     (void)SendDlgItemMessage(hwnd, 0x010c, 0x0415, 0x000c, 0);
     (void)SetWindowText(GetDlgItem(hwnd, 0x010c), dsfp(TEXTBUF));
-    (void)CALL_ORIG(8, 0x97a2, FAR_CDECL, 3, hwnd, 0x08a8, 1);
+    CALL(window_place, hwnd, 0x08a8, 1);
     ret = 1;
   } else if (msg == 0x0111) { /* WM_COMMAND */
     uint16_t id = wParam;
     if (id == 1 || id == 2) {
       if (id == 1) (void)GetDlgItemText(hwnd, 0x010c, dsfp(TEXTBUF), 0x0e);
-      (void)CALL_ORIG(8, 0x97a2, FAR_CDECL, 3, hwnd, 0x08a8, 0);
+      CALL(window_place, hwnd, 0x08a8, 0);
       (void)EndDialog(hwnd, id == 1 ? 1 : 0);
       ret = 1;
     } else if (id == 0x76) {
@@ -382,7 +382,7 @@ uint16_t RENAMEDLG(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lParam
     (void)SetWindowPos(hwnd, 0, (int16_t)(drd16(0x08a8) + 0x46), (int16_t)(drd16(0x08aa) + 0x46), 0, 0, 0x15);
     (void)SendDlgItemMessage(hwnd, 0x010c, 0x0415, 0x001f, 0);
     (void)SetWindowText(GetDlgItem(hwnd, 0x010c), dsfp(TEXTBUF));
-    (void)CALL_ORIG(8, 0x97a2, FAR_CDECL, 3, hwnd, 0x08a8, 1);
+    CALL(window_place, hwnd, 0x08a8, 1);
     ret = 1;
   } else if (msg == 0x0111) { /* WM_COMMAND */
     uint16_t id = wParam;
@@ -390,16 +390,16 @@ uint16_t RENAMEDLG(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lParam
     if (id == 1 || id == 2) {
       if (id == 1) {
         (void)GetDlgItemText(hwnd, 0x010c, dsfp(TEXTBUF), 0x20);
-        (void)CALL_ORIG(8, 0xa42e, FAR_CDECL, 3, TEXTBUF, MEM_SEL_DGROUP, 0x00a0);
+        CALL(cut_text_to_width, TEXTBUF, MEM_SEL_DGROUP, 0x00a0);
       }
-      (void)CALL_ORIG(8, 0x97a2, FAR_CDECL, 3, hwnd, 0x08a8, 0);
+      CALL(window_place, hwnd, 0x08a8, 0);
       (void)EndDialog(hwnd, id == 1 ? 1 : 0);
       ret = 1;
     } else if (id == 0x010c && notify == 0x0400 && drd16(0x0c4a) == 0) {
       dwr16(0x0c4a, 1);
       (void)GetWindowText(ctl, dsfp(TEXTBUF), 0x00fa);
       uint32_t sel = SendMessage(ctl, 0x0400, 0, 0); /* EM_GETSEL */
-      if ((uint16_t)CALL_ORIG(8, 0xa42e, FAR_CDECL, 3, TEXTBUF, MEM_SEL_DGROUP, 0x00a0) == 0) {
+      if (CALL16(cut_text_to_width, TEXTBUF, MEM_SEL_DGROUP, 0x00a0) == 0) {
         (void)SetWindowText(ctl, dsfp(TEXTBUF));
         (void)SendMessage(ctl, 0x0401, 0, sel); /* EM_SETSEL */
       }
@@ -1391,7 +1391,7 @@ uint16_t MERGEFLEETSDLG(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t l
       ret = drd16(0x0010);
     }
   } else if (msg == 0x0110) { /* WM_INITDIALOG */
-    (void)CALL_ORIG(8, 0x97a2, FAR_CDECL, 3, hwnd, 0x18b6, 1);
+    CALL(window_place, hwnd, 0x18b6, 1);
     for (uint16_t i = 0; (int16_t)i < (int16_t)drd16(0x27f2); i++) {
       uint16_t index = drd16((uint16_t)(drd16(0x53a0) + 2 * i));
       uint32_t fleet = MK_FP(rd16(drd16(0x00bc), (uint16_t)(drd16(0x00ba) + 4 * index + 2)), rd16(drd16(0x00bc), (uint16_t)(drd16(0x00ba) + 4 * index)));
@@ -1416,7 +1416,7 @@ uint16_t MERGEFLEETSDLG(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t l
       bool done = false;
       if (wParam == 1 && (drd8(0x0791) & 8) != 0 && (uint16_t)CALL_ORIG(31, 0xab72, FAR_CDECL, 0) == 0) done = true;
       if (!done) {
-        (void)CALL_ORIG(8, 0x97a2, FAR_CDECL, 3, hwnd, 0x18b6, 0);
+        CALL(window_place, hwnd, 0x18b6, 0);
         (void)EndDialog(hwnd, wParam == 1 ? 1 : 0);
       }
       ret = 1;

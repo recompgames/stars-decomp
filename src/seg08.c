@@ -7,9 +7,11 @@
 #include <stddef.h>
 #include <string.h>
 
+#include "runtime/ctl.h"
 #include "runtime/dialog.h"
 #include "runtime/kernel.h"
 #include "runtime/kernel_file.h"
+#include "runtime/mem.h"
 #include "src/crt34.h"
 #include "src/ui.h"
 
@@ -82,16 +84,25 @@ void seed_random_from_time(uint32_t number)
 }
 
 /* random_below: a random number from 0 to limit - 1.
- * Tag: 8:0x8730 FUN_1038_8730, FAR CDECL (limit); AX = the number, 0 for a limit of 0 or less (the generators move on all the same). */
+ * Tag: 8:0x8730 FUN_1038_8730, FAR CDECL (limit); AX = the number, 0 for a limit of 0 or less (the generators move on all the same).
+ * Its locals are kept on the emulated stack, because their remains get into the game: the computer players' new waypoints
+ * (order_scout and order_attack in segment 18) have fields that are never set. */
 DECOMP(8, 0x8730, random_below, FAR_CDECL)
 uint16_t random_below(int16_t limit)
 {
+  enum { FRAME = 12, B_AT = -4, A_AT = -8, NUMBER_AT = -12 };
+  FRAME_ENTER_REGS(FRAME, 2);
   int32_t a = next_value((int32_t)g_random_seed_a, A_MULTIPLIER, A_QUOTIENT, A_MODULUS);
   int32_t b = next_value((int32_t)g_random_seed_b, B_MULTIPLIER, B_QUOTIENT, B_MODULUS);
   int32_t number = sub32(a, b);
   if (number < 1) number = add32(number, A_MODULUS - 1);
   g_random_seed_a = (uint32_t)a;
   g_random_seed_b = (uint32_t)b;
+  BP_LOCAL(int32_ua, A_AT) = a;
+  BP_LOCAL(int32_ua, B_AT) = b;
+  BP_LOCAL(int32_ua, NUMBER_AT) = number;
+  if (limit > 0) push32((uint32_t)limit);
+  FRAME_LEAVE();
   return limit <= 0 ? 0 : (uint16_t)((uint32_t)number % (uint32_t)limit);
 }
 
@@ -177,7 +188,8 @@ uint32_t next_cipher_dword(void)
 DECOMP(8, 0x89aa, start_cipher, FAR_CDECL)
 void start_cipher(uint32_t game_id, uint16_t salt, uint16_t turn, uint16_t player, uint16_t extra)
 {
-  enum { SALT_FIELD = 32, SALT_HIGH_A = 0x400 };
+  /* lint: leaf-frame-ok it calls only leaves in C, which see no stack */
+  enum { SALT_FIELD = 32, SALT_HIGH_A = 1024 };
   uint16_t a = salt % SALT_FIELD, b = salt / SALT_FIELD % SALT_FIELD;
   if ((salt & SALT_HIGH_A) != 0) a += SALT_FIELD;
   else b += SALT_FIELD;
@@ -192,7 +204,8 @@ void start_cipher(uint32_t game_id, uint16_t salt, uint16_t turn, uint16_t playe
 DECOMP(8, 0x8ae6, cipher_bytes, FAR_CDECL)
 void cipher_bytes(uint16_t buffer, uint16_t count)
 {
-  uint16_t at = buffer, end = (uint16_t)(buffer + (count & 0xfffc));
+  /* lint: leaf-frame-ok it calls only leaves in C, which see no stack */
+  uint16_t at = buffer, end = (uint16_t)(buffer + (count & ~3));
   for (; at < end; at = (uint16_t)(at + 4)) NEAR_AT(uint32_ua, at) ^= next_cipher_dword();
   uint16_t rest = count % 4;
   if (rest == 0) return;
@@ -238,7 +251,7 @@ DECOMP(8, 0x8b56, planet_name, FAR_CDECL)
 uint16_t planet_name(int16_t id)
 {
   enum { NAME_COUNT = 999 };
-  static const struct PackedStrings names = {0x714a, 0x7551, 0x716a, 0x7116};
+  static const struct PackedStrings names = {29002, 30033, 29034, 28950};
   if (id >= NAME_COUNT) id %= NAME_COUNT;
   if (g_planet_name_cached != id) unpack_string(&names, id, DS_PLANET_NAME_TEXT, true);
   return DS_PLANET_NAME_TEXT;
@@ -249,7 +262,7 @@ uint16_t planet_name(int16_t id)
 DECOMP(8, 0x8df4, string_by_number, FAR_CDECL)
 uint16_t string_by_number(int16_t number)
 {
-  static const struct PackedStrings strings = {0x008c, 0x05d7, 0x00b6, 0x0038};
+  static const struct PackedStrings strings = {140, 1495, 182, 56};
   if (g_string_cached != number) unpack_string(&strings, number, DS_STRING_TEXT, false);
   return DS_STRING_TEXT;
 }
@@ -259,6 +272,7 @@ uint16_t string_by_number(int16_t number)
 DECOMP(8, 0x8dc0, load_string_near, FAR_CDECL)
 uint16_t load_string_near(int16_t number, uint16_t out)
 {
+  /* lint: leaf-frame-ok it calls only leaves in C, which see no stack */
   uint16_t from = string_by_number(number), to = out;
   while (NEAR_AT(uint8_t, from) != 0) NEAR_AT(uint8_t, to++) = NEAR_AT(uint8_t, from++);
   NEAR_AT(uint8_t, to) = 0;
@@ -270,7 +284,7 @@ uint16_t load_string_near(int16_t number, uint16_t out)
 DECOMP(8, 0x8d94, show_message, FAR_CDECL)
 uint16_t show_message(uint16_t text_number, uint16_t type)
 {
-  enum { DS_TITLE_STARS = 0x1529 };
+  enum { DS_TITLE_STARS = 5417 };
   FRAME_ENTER_REGS(0, 1);
   uint16_t text = CALL16(format_string_id, text_number, 0, 0);
   uint16_t button = (uint16_t)MessageBox(GetFocus(), ds_far(text), ds_far(DS_TITLE_STARS), type);
@@ -393,6 +407,7 @@ uint16_t format_with_commas(uint16_t out, uint32_t value)
 DECOMP(8, 0x9072, draw_text_centred, FAR_CDECL)
 void draw_text_centred(uint16_t dc, int16_t x, int16_t y, uint16_t text, uint16_t length)
 {
+  /* lint: leaf-frame-ok it calls only API functions, which get no address in its frame and do not call the game */
   if (length == 0) length = lstrlen(ds_far(text));
   int16_t left = (int16_t)(x - (text_width(dc, text, length) >> 1));
   TextOut(dc, left, y, ds_far(text), (int16_t)length);
@@ -403,6 +418,7 @@ void draw_text_centred(uint16_t dc, int16_t x, int16_t y, uint16_t text, uint16_
 DECOMP(8, 0x90b0, draw_text_and_advance, FAR_CDECL)
 int16_t draw_text_and_advance(uint16_t dc, uint16_t x, int16_t y, uint16_t text, uint16_t length, uint16_t draw)
 {
+  /* lint: leaf-frame-ok it calls only API functions, which get no address in its frame and do not call the game */
   if (length == 0) length = lstrlen(ds_far(text));
   int16_t width = text_width(dc, text, length);
   if (draw != 0) TextOut(dc, NEAR_AT(int16_ua, x), y, ds_far(text), (int16_t)length);
@@ -433,6 +449,7 @@ void drop_last_spaces(uint16_t start, uint16_t end)
 DECOMP(8, 0x92a4, drop_last_word, FAR_CDECL)
 void drop_last_word(uint16_t start, uint16_t end)
 {
+  /* lint: leaf-frame-ok it calls only leaves in C, which see no stack */
   uint16_ua *p = &NEAR_AT(uint16_ua, end);
   drop_last_spaces(start, end);
   while (*p > start && NEAR_AT(uint8_t, (uint16_t)(*p - 1)) != ' ') (*p)--;
@@ -451,7 +468,7 @@ void draw_text_wrapped(uint16_t dc, uint16_t x, uint16_t y, uint16_t text, uint1
   FRAME_ENTER_REGS(FRAME, 2);
   int16_ua *pen_x = &NEAR_AT(int16_ua, x), *pen_y = &NEAR_AT(int16_ua, y);
   int16_t room = (int16_t)(width - *pen_x + left);
-  if (length == 0) length = (uint16_t)strlen(&NEAR_AT(char, text));
+  if (length == 0) length = (uint16_t)strlen(LINN(text));
   if (new_line != 0) {
     *pen_y += g_text_line_height;
     *pen_x = left;
@@ -500,6 +517,7 @@ void draw_text_wrapped(uint16_t dc, uint16_t x, uint16_t y, uint16_t text, uint1
 DECOMP(8, 0x9318, draw_text_in_rect, FAR_CDECL)
 void draw_text_in_rect(uint16_t dc, uint16_t rect, uint16_t text, uint16_t length)
 {
+  /* lint: leaf-frame-ok it calls only API functions, which get no address in its frame and do not call the game */
   if (length == 0xffff) {
     FillRect(dc, ds_far(rect), g_brush_btnface);
     length = 0;
@@ -517,7 +535,7 @@ void draw_text_in_rect(uint16_t dc, uint16_t rect, uint16_t text, uint16_t lengt
 DECOMP(8, 0x9398, draw_text_right, FAR_CDECL)
 void draw_text_right(uint16_t dc, int16_t right, int16_t y, uint16_t text, uint16_t length, int16_t width)
 {
-  enum { FRAME = 10, COLUMN_AT = -10, DS_NOTHING_TEXT = 0x1531, NOTHING_LENGTH = 4 };
+  enum { FRAME = 10, COLUMN_AT = -10, DS_NOTHING_TEXT = 5425, NOTHING_LENGTH = 4 };
   FRAME_ENTER_REGS(FRAME, 2);
   if (length == 0xffff) {
     text = DS_NOTHING_TEXT;
@@ -544,8 +562,10 @@ void draw_text_right(uint16_t dc, int16_t right, int16_t y, uint16_t text, uint1
 struct FontRequest {
   int16_ua height, width, escapement, orientation, weight;
   uint8_t styles[8];
-  char face[32];
+  uint8_t face[32];
 };
+_Static_assert(sizeof(struct FontRequest) == LOGFONT16_SIZE, "a LOGFONT");
+enum { DS_FACE_NAME = 0x6ea };
 static uint16_t at_least(int16_t amount, int16_t least) { return (uint16_t)(amount < least ? least : amount); }
 
 /* draw_text_diagonal: draw a text from the lower left to the upper right corner of a rectangle, in the largest font that fits.
@@ -555,19 +575,20 @@ static uint16_t at_least(int16_t amount, int16_t least) { return (uint16_t)(amou
 DECOMP(8, 0x9482, draw_text_diagonal, FAR_CDECL)
 void draw_text_diagonal(uint16_t dc, uint16_t rect, uint16_t text, uint16_t length)
 {
+  /* lint: leaf-frame-ok the early return calls nothing; the frame is made before the first call */
   enum {
-    FRAME = 58, LEAST_SIDE = 10, LEAST_FONT = 5, ZEROED = 64, FONT_REQUEST_BYTES = 50, BOLD = 900, DS_FACE_NAME = 0x6ea,
+    FRAME = 58, LEAST_SIDE = 10, LEAST_FONT = 5, BOLD = 900,
     LINE_PERCENT = 111, PERCENT = 100, MARGIN = 8, NO_CHANGE = -1000
   };
-  if (length == 0) length = (uint16_t)strlen(&NEAR_AT(char, text));
+  if (length == 0) length = (uint16_t)strlen(LINN(text));
   const RectUA *r = &NEAR_AT(RectUA, rect);
   int16_t width = diff16(r->right, r->left), height = diff16(r->bottom, r->top);
   if (width < LEAST_SIDE || height < LEAST_SIDE) return;
   FRAME_ENTER_REGS(FRAME, 2);
-  uint16_t request = LocalAlloc(ZEROED, FONT_REQUEST_BYTES);
+  uint16_t request = LocalAlloc(LMEM_ZEROINIT, LOGFONT16_SIZE);
   struct FontRequest *font = &NEAR_AT(struct FontRequest, request);
   font->weight = BOLD;
-  strcpy(font->face, &NEAR_AT(char, DS_FACE_NAME));
+  strcpy((void *)font->face, LINN(DS_FACE_NAME));
   font->height = (int16_t)-(height < width ? width : height);
   while (font->height <= -LEAST_FONT) {
     int16_t line = MulDiv(LINE_PERCENT, (int16_t)-font->height, PERCENT);
@@ -705,4 +726,1133 @@ uint32_t draw_stacked_bar(uint16_t dc, uint16_t rect, int16_t count, uint16_t am
   if (piece->right > piece->left) FillRect(dc, bp_far(PIECE_AT), g_brush_btnface);
   FRAME_LEAVE();
   return (uint32_t)sum;
+}
+
+/* ---- buttons, edges and the mouse ---- */
+
+/* draw_edge: draw the edge of a panel, and its inside.
+ * Tag: 8:0x9958 FUN_1038_9958, FAR CDECL (dc, rectangle: near pointer, style); no result.
+ * Style 0 is a raised edge, 1 also fills the inside in the button colour; -2 and -1 are the same with a sunken edge around them. */
+DECOMP(8, 0x9958, draw_edge, FAR_CDECL)
+void draw_edge(uint16_t dc, uint16_t rect, int16_t style)
+{
+  enum { FRAME = 14, EDGE_AT = -14, SUNKEN_FILLED = -1, SUNKEN = -2, RAISED = 0 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  RectUA *r = &BP_LOCAL(RectUA, EDGE_AT);
+  *r = NEAR_AT(RectUA, rect);
+  int16_t width = diff16(r->right, r->left), height = diff16(r->bottom, r->top);
+  uint16_t old_brush = SelectObject(dc, g_brush_btnhighlight);
+  if (style == SUNKEN_FILLED || style == SUNKEN) {
+    fill_box(dc, r->left, r->bottom, width + 1, 1);
+    fill_box(dc, r->right, r->top, 1, height);
+    SelectObject(dc, g_brush_btnshadow);
+    fill_box(dc, r->left, r->top, width, 1);
+    fill_box(dc, r->left, r->top, 1, height);
+    inflate_rect(bp_near(EDGE_AT), -1, -1);
+    SelectObject(dc, g_brush_btnhighlight);
+    width -= 2;
+    height -= 2;
+  }
+  fill_box(dc, r->left, r->top, width, 1);
+  fill_box(dc, r->left, r->top, 1, height);
+  SelectObject(dc, g_brush_btnshadow);
+  fill_box(dc, r->left, r->bottom, width + 1, 1);
+  fill_box(dc, r->right, r->top, 1, height);
+  if (style != RAISED && style != SUNKEN) {
+    SelectObject(dc, g_brush_btnface);
+    fill_box(dc, r->left + 1, r->top + 1, width - 1, height - 1);
+  }
+  SelectObject(dc, old_brush);
+  FRAME_LEAVE();
+}
+
+/* Draw one side of an arrow head: lines that get shorter by a pixel at both ends, from its broad side to its tip. */
+static void draw_arrow_head(uint16_t dc, const POINT16 *from, const POINT16 *to, const POINT16 *bar, uint16_t direction)
+{
+  bool sideways = direction == BUTTON_LEFT || direction == BUTTON_RIGHT;
+  int16_t step = direction == BUTTON_UP || direction == BUTTON_LEFT ? -1 : 1;
+  if (sideways) {
+    int16_t x = from->x, y = to->y, length = (int16_t)(from->y - y + 1);
+    if (bar != NULL) fill_box(dc, bar->x, y, 1, length);
+    for (; length > 0; length -= 2, y++, x += step) fill_box(dc, x, y, 1, length);
+  } else {
+    int16_t x = from->x, y = from->y, length = (int16_t)(to->x - x + 1);
+    if (bar != NULL) fill_box(dc, x, bar->y, length, 1);
+    for (; length > 0; length -= 2, x++, y += step) fill_box(dc, x, y, length, 1);
+  }
+}
+static int16_t smaller(int16_t a, int16_t b) { return a < b ? a : b; }
+static int16_t larger(int16_t a, int16_t b) { return a > b ? a : b; }
+
+/* draw_button: draw a button with an arrow or a text, or both.
+ * Tag: 8:0x9cbe FUN_1038_9cbe, FAR CDECL (dc, rectangle: near pointer, face: BUTTON_* bits, down, text: near pointer or 0); no result.
+ * The arrow is a list of points for a button of 11 units (DS:0x1536 with a shaft, DS:0x154a without): the tip and the two ends of the head, the
+ * two corners of the shaft; a negative x is the mirror image of an earlier point. A disabled arrow is drawn twice, white and one pixel up and
+ * to the left in the shadow colour. */
+DECOMP(8, 0x9cbe, draw_button, FAR_CDECL)
+void draw_button(uint16_t dc, uint16_t rect, uint16_t face, uint16_t down, uint16_t text)
+{
+  enum { FRAME = 58, INSIDE_AT = -34, DS_ARROW = 5430, DS_HEAD_ONLY = 5450, UNITS = 11, THICK_EDGE_FROM = 14 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  const RectUA *place = &NEAR_AT(RectUA, rect);
+  RectUA *r = &BP_LOCAL(RectUA, INSIDE_AT);
+  bool disabled = (face & BUTTON_DISABLED) != 0;
+  *r = *place;
+  uint16_t old_brush = SelectObject(dc, g_brush_windowframe);
+  if ((face & BUTTON_NO_FRAME) == 0) {
+    FrameRect(dc, bp_far(INSIDE_AT), g_brush_windowframe);
+    inflate_rect(bp_near(INSIDE_AT), -1, -1);
+  }
+  int16_t width = (int16_t)(r->right - r->left - 1), height = (int16_t)(r->bottom - r->top - 1);
+  int32_t size = (int16_t)(place->right - place->left) - 5;
+  SelectObject(dc, down ? g_brush_btnshadow : g_brush_btnhighlight);
+  fill_box(dc, r->left, r->top, width, 1);
+  fill_box(dc, r->left, r->top, 1, height);
+  SelectObject(dc, down ? g_brush_btnface : g_brush_btnshadow);
+  fill_box(dc, r->left, r->bottom - 1, width + 1, 1);
+  fill_box(dc, r->right - 1, r->top, 1, height);
+  if (width >= THICK_EDGE_FROM && height >= THICK_EDGE_FROM && (face & (BUTTON_NO_FRAME | BUTTON_FLAT)) == 0) {
+    fill_box(dc, r->left + 1, r->bottom - 2, width - 1, 1);
+    fill_box(dc, r->right - 2, r->top + 1, 1, height - 2);
+    SetRect(bp_far(INSIDE_AT), r->left + 1, r->top + 1, r->right - 2, r->bottom - 2);
+  } else {
+    inflate_rect(bp_near(INSIDE_AT), -1, -1);
+  }
+  SelectObject(dc, g_brush_btnface);
+  FillRect(dc, bp_far(INSIDE_AT), g_brush_btnface);
+  if ((face & BUTTON_NO_ARROW) == 0) {
+    bool bar = (face & BUTTON_BAR) != 0, shaft = (face & BUTTON_NO_SHAFT) == 0;
+    uint16_t direction = face & BUTTON_DIRECTION;
+    int16_t count = shaft ? 5 : 3, arrow_width = shaft ? 6 : 8, arrow_height = shaft ? 6 : 4;
+    POINT16 points[6];
+    memcpy(points, &NEAR_AT(uint8_t, shaft ? DS_ARROW : DS_HEAD_ONLY), (size_t)count * sizeof points[0]);
+    if (bar) {
+      for (int16_t n = 0; n < count; n++) points[n].y++;
+      arrow_height += 2;
+      points[count++] = (POINT16){0, 0};
+    }
+    for (int16_t n = 0; n < count; n++) {
+      POINT16 *p = &points[n];
+      p->x = p->x >= 0 ? (int16_t)(p->x * size / UNITS) : (int16_t)(2 * points[0].x - points[-p->x].x);
+      p->y = (int16_t)(p->y * size / UNITS);
+    }
+    arrow_width = (int16_t)(arrow_width * size / UNITS);
+    arrow_height = (int16_t)(arrow_height * size / UNITS);
+    int16_t left = (int16_t)(((int16_t)(place->right - arrow_width - place->left) >> 1) + down);
+    int16_t top = (int16_t)(((int16_t)(place->bottom - arrow_height - place->top) >> 1) + down);
+    bool sideways = direction == BUTTON_LEFT || direction == BUTTON_RIGHT;
+    if (sideways) {
+      int16_t swap = left;
+      left = top;
+      top = swap;
+    }
+    for (int16_t n = 0; n < count; n++) {
+      POINT16 p = points[n];
+      if (direction == BUTTON_DOWN) p.y = (int16_t)(arrow_height - p.y);
+      if (sideways) p = (POINT16){p.y, (int16_t)(arrow_width - p.x)};
+      if (direction == BUTTON_RIGHT) p.x = (int16_t)(arrow_height - p.x);
+      points[n] = (POINT16){(int16_t)(p.x + place->left + left), (int16_t)(p.y + place->top + top)};
+    }
+    uint16_t brush = disabled ? g_brush_btnhighlight : g_brush_btntext;
+    for (;;) {
+      SelectObject(dc, brush);
+      draw_arrow_head(dc, &points[1], &points[2], bar ? &points[count - 1] : NULL, direction);
+      if (shaft) {
+        const POINT16 *a = &points[3], *b = &points[4];
+        SetRect(bp_far(INSIDE_AT), smaller(a->x, b->x), smaller(a->y, b->y), larger(a->x, b->x) + 1, larger(a->y, b->y) + 1);
+        FillRect(dc, bp_far(INSIDE_AT), brush);
+      }
+      if (!disabled) break;
+      for (int16_t n = 0; n < count; n++) {
+        points[n].x--;
+        points[n].y--;
+      }
+      disabled = false;
+      brush = g_brush_btnshadow;
+    }
+  }
+  SelectObject(dc, old_brush);
+  if (text != 0) {
+    uint16_t old_font = SelectObject(dc, g_font_arial_bold_8pt), old_mode = SetBkMode(dc, TRANSPARENT);
+    uint32_t old_color = SetTextColor(dc, disabled ? g_color_btnhighlight : g_color_btntext);
+    *r = *place;
+    if (down) offset_rect(bp_near(INSIDE_AT), 1, 1);
+    draw_text_in_rect(dc, bp_near(INSIDE_AT), text, 0);
+    if (disabled) {
+      offset_rect(bp_near(INSIDE_AT), -1, -1);
+      SetTextColor(dc, g_color_btnshadow);
+      draw_text_in_rect(dc, bp_near(INSIDE_AT), text, 0);
+    }
+    SetTextColor(dc, old_color);
+    SetBkMode(dc, old_mode);
+    SelectObject(dc, old_font);
+  }
+  FRAME_LEAVE();
+}
+
+/* init_button: set up a button before track_button.
+ * Tag: 8:0x9aea FUN_1038_9aea, FAR CDECL (button: near pointer to a PushButton, window, dc or 0 for one of its own, rectangle: near pointer, face,
+ * repeat after, inverted, stays, text: near pointer or 0); no result. The other bits of the state word are not cleared. */
+DECOMP(8, 0x9aea, init_button, FAR_CDECL)
+void init_button(uint16_t button, uint16_t window, uint16_t dc, uint16_t rect, uint16_t face, uint16_t repeat_after, uint16_t inverted, uint16_t stays,
+                 uint16_t text)
+{
+  /* lint: leaf-frame-ok it calls only API functions, which get no address in its frame and do not call the game */
+  struct PushButton *b = &NEAR_AT(struct PushButton, button);
+  uint16_t state = b->state & (uint16_t)~(PUSH_OWN_DC | PUSH_INVERTED | PUSH_STAYS);
+  b->window = window;
+  b->state = dc == 0 ? b->state | PUSH_OWN_DC : b->state & ~PUSH_OWN_DC;
+  b->dc = dc != 0 ? dc : GetDC(window);
+  b->place = NEAR_AT(RectUA, rect);
+  b->face = face;
+  b->repeat_after = repeat_after;
+  b->state = state | PUSH_NOT_STARTED | PUSH_DOWN | (dc == 0 ? PUSH_OWN_DC : 0) | (inverted % 2 != 0 ? PUSH_INVERTED : 0) | (stays % 2 != 0 ? PUSH_STAYS : 0);
+  b->text = text;
+}
+
+/* Take mouse messages from the queue until one is a move or a release of the button; store its place. 1 = the button is still down. */
+static uint16_t next_mouse_place(uint16_t place, uint16_t release)
+{
+  enum { FRAME = 18, MESSAGE_AT = -18 };
+  FRAME_ENTER(FRAME);
+  const MSG16 *message = (const MSG16 *)&BP_LOCAL(uint8_t, MESSAGE_AT);
+  uint16_t down = 1;
+  while (PeekMessage(bp_far(MESSAGE_AT), 0, 0, 0, PM_REMOVE) != 0) {
+    if (message->message != WM_MOUSEMOVE && message->message != release) continue;
+    NEAR_AT(uint32_ua, place) = message->lParam;
+    down = message->message != release;
+    break;
+  }
+  FRAME_LEAVE();
+  return down;
+}
+
+/* left_button_down: follow the mouse while its left button is down.
+ * Tag: 8:0xa2c6 FUN_1038_a2c6, FAR CDECL (place: near pointer that gets x and y of the next mouse message); AX = 0 when the button came up. */
+DECOMP(8, 0xa2c6, left_button_down, FAR_CDECL)
+uint16_t left_button_down(uint16_t place) { return next_mouse_place(place, WM_LBUTTONUP); }
+
+/* right_button_down: the same for the right button.
+ * Tag: 8:0xa30c FUN_1038_a30c, FAR CDECL (place: near pointer); AX = 0 when the button came up. */
+DECOMP(8, 0xa30c, right_button_down, FAR_CDECL)
+uint16_t right_button_down(uint16_t place) { return next_mouse_place(place, WM_RBUTTONUP); }
+
+static void draw_push_button(uint16_t button)
+{
+  const struct PushButton *b = &NEAR_AT(struct PushButton, button);
+  uint16_t down = ((b->state & PUSH_DOWN) != 0) != ((b->state & PUSH_INVERTED) != 0);
+  CALL(draw_button, b->dc, (uint16_t)(button + offsetof(struct PushButton, place)), b->face, down, b->text);
+}
+
+/* track_button: run a button while the mouse button is down; called again and again by its owner.
+ * Tag: 8:0x9b74 FUN_1038_9b74, FAR CDECL (button: near pointer to a PushButton); AX = 1 each time the button acts (at once, after three times the
+ * repeat time, then after each repeat time, only while the mouse is over it), 0 when the mouse button came up. */
+DECOMP(8, 0x9b74, track_button, FAR_CDECL)
+uint16_t track_button(uint16_t button)
+{
+  enum { FRAME = 8, MOUSE_AT = -8, FIRST_WAIT = 3 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  struct PushButton *b = &NEAR_AT(struct PushButton, button);
+  uint16_t acts = 1;
+  if ((b->state & PUSH_NOT_STARTED) != 0) {
+    SetCapture(b->window);
+    draw_push_button(button);
+    b->next_time = GetCurrentTime() + (uint32_t)(int16_t)(b->repeat_after * FIRST_WAIT);
+    b->state &= ~PUSH_NOT_STARTED;
+  } else {
+    BP_LOCAL(uint32_ua, MOUSE_AT) = (uint32_t)(uint16_t)b->place.top << 16 | (uint16_t)b->place.left;
+    for (;;) {
+      if (CALL16(left_button_down, bp_near(MOUSE_AT)) == 0) {
+        acts = 0;
+        break;
+      }
+      bool inside = PtInRect(ds_far((uint16_t)(button + offsetof(struct PushButton, place))), BP_LOCAL(uint32_ua, MOUSE_AT)) != 0;
+      if (inside != ((b->state & PUSH_DOWN) != 0)) {
+        b->state ^= PUSH_DOWN;
+        draw_push_button(button);
+      }
+      uint32_t now = GetCurrentTime();
+      if ((int32_t)b->next_time > (int32_t)now || (b->state & PUSH_DOWN) == 0) continue;
+      b->next_time = now + (uint32_t)(int16_t)b->repeat_after;
+      break;
+    }
+  }
+  if (!acts) {
+    if ((b->state & PUSH_DOWN) != 0 && (b->state & PUSH_STAYS) == 0) {
+      b->state &= ~PUSH_DOWN;
+      draw_push_button(button);
+      b->state |= PUSH_DOWN;
+    }
+    ReleaseCapture();
+    if ((b->state & PUSH_OWN_DC) != 0) ReleaseDC(b->window, b->dc);
+  }
+  FRAME_LEAVE();
+  return acts;
+}
+
+/* invert_frame: turn over a frame of two pixels along the inside of a rectangle; doing it twice takes it away again.
+ * Tag: 8:0xa352 FUN_1038_a352, FAR CDECL (dc, rectangle: near pointer); no result. Used while a divider or a window is dragged. */
+DECOMP(8, 0xa352, invert_frame, FAR_CDECL)
+void invert_frame(uint16_t dc, uint16_t rect)
+{
+  /* lint: leaf-frame-ok it calls only API functions, which get no address in its frame and do not call the game */
+  enum { THICK = 2 };
+  const RectUA *r = &NEAR_AT(RectUA, rect);
+  uint32_t old_back = SetBkColor(dc, g_color_btnface), old_text = SetTextColor(dc, g_color_windowtext);
+  uint16_t old_brush = SelectObject(dc, g_brush_divider_drag);
+  int16_t width = diff16(r->right, r->left), side = (int16_t)(r->bottom - r->top - 2 * THICK);
+  PatBlt(dc, r->left, r->top, width, THICK, PATINVERT);
+  PatBlt(dc, r->left, r->bottom - THICK, width, THICK, PATINVERT);
+  PatBlt(dc, r->left, r->top + THICK, THICK, side, PATINVERT);
+  PatBlt(dc, r->right - THICK, r->top + THICK, THICK, side, PATINVERT);
+  SelectObject(dc, old_brush);
+  SetTextColor(dc, old_text);
+  SetBkColor(dc, old_back);
+}
+
+/* cut_text_to_width: cut characters off a text until it is no wider than a number of pixels in the small font.
+ * Tag: 8:0xa42e FUN_1038_a42e, FAR CDECL (text: far pointer, width); AX = 1 when nothing was cut off. */
+DECOMP(8, 0xa42e, cut_text_to_width, FAR_CDECL)
+uint16_t cut_text_to_width(uint32_t text, uint16_t width)
+{
+  /* lint: leaf-frame-ok it calls only API functions, which get no address in its frame and do not call the game */
+  uint16_t dc = GetDC(g_main_window), fits = 1;
+  int16_t length = (int16_t)strlen(LIN(text));
+  uint16_t old_font = SelectObject(dc, g_font_arial_8pt);
+  while (length > 0 && (uint16_t)GetTextExtent(dc, text, length) > width) {
+    fits = 0;
+    *FAR_AT(uint8_t, text + --length) = 0;
+  }
+  SelectObject(dc, old_font);
+  ReleaseDC(g_main_window, dc);
+  return fits;
+}
+
+/* ---- brushes, one for each colour, shared by their users ---- */
+
+enum { MAX_COLOR_BRUSHES = 32 };
+
+/* get_color_brush: a brush of a colour; give it back with release_color_brush.
+ * Tag: 8:0xa4ae FUN_1038_a4ae, FAR CDECL (color: dword); AX = the brush, 0 when none could be made. */
+DECOMP(8, 0xa4ae, get_color_brush, FAR_CDECL)
+uint16_t get_color_brush(uint32_t color)
+{
+  /* lint: leaf-frame-ok it calls only API functions, which get no address in its frame and do not call the game */
+  int16_t entry = -1;
+  for (int16_t n = 0; n < g_color_brush_count; n++) {
+    if (g_color_brush_uses[n] == 0) {
+      entry = n;
+    } else if (g_color_brush_colors[n] == color) {
+      g_color_brush_uses[n]++;
+      return g_color_brushes[n];
+    }
+  }
+  uint16_t brush = CreateSolidBrush(color);
+  if (brush == 0) return 0;
+  if (entry < 0) {
+    if (g_color_brush_count >= MAX_COLOR_BRUSHES) return brush;
+    entry = g_color_brush_count++;
+  }
+  g_color_brush_uses[entry] = 1;
+  g_color_brushes[entry] = brush;
+  g_color_brush_colors[entry] = color;
+  return brush;
+}
+
+/* release_color_brush: give back a brush of get_color_brush; the last user deletes it.
+ * Tag: 8:0xa542 FUN_1038_a542, FAR CDECL (brush); no result. */
+DECOMP(8, 0xa542, release_color_brush, FAR_CDECL)
+void release_color_brush(uint16_t brush)
+{
+  /* lint: leaf-frame-ok it calls only API functions, which get no address in its frame and do not call the game */
+  for (int16_t n = 0; n < g_color_brush_count; n++) {
+    if (g_color_brush_uses[n] == 0 || g_color_brushes[n] != brush) continue;
+    if (--g_color_brush_uses[n] != 0) return;
+    break;
+  }
+  DeleteObject(brush);
+}
+
+/* ---- packed text in the game files ---- */
+
+/* A character is one half byte (0 to 10: the space and a, e, h, i, l, n, o, r, s, t), or two: 11 to 14 and a second one that chooses among 64
+ * characters, or three: 15 and the two halves of the character code. Half bytes are written high half first; a code here has its first half
+ * byte lowest. */
+enum { CODE_TWO_HALVES = 11, CODE_SIGNS = 14, CODE_ANY = 15, PACK_BUFFER = 1024 };
+
+/* packed_code: the code of a character in a packed text.
+ * Tag: 8:0xa77e FUN_1038_a77e, FAR CDECL (character); AX = the code. */
+DECOMP(8, 0xa77e, packed_code, FAR_CDECL)
+uint16_t packed_code(uint16_t character)
+{
+  enum { DS_PACKED_SIGNS = 5546, FIRST_SIGN = 4 };
+  uint8_t c = (uint8_t)character;
+  if (c >= 'a' && c <= 'z') return g_letter_codes[c - 'a'];
+  if (c == ' ') return 0;
+  if (c >= 'A' && c <= 'P') return (uint16_t)((c - 'A') << 4 | 11);
+  if (c >= 'Q' && c <= 'Z') return (uint16_t)((c - 'Q') << 4 | 12);
+  if (c >= '0' && c <= '5') return (uint16_t)((c - '0' + 10) << 4 | 12);
+  if (c >= '6' && c <= '9') return (uint16_t)((c - '6') << 4 | 13);
+  uint16_t sign = CALL16(find_character, DS_PACKED_SIGNS, c);
+  return sign != 0 ? (uint16_t)((sign - DS_PACKED_SIGNS + FIRST_SIGN) << 4 | CODE_SIGNS) : (uint16_t)(c << 4 | CODE_ANY);
+}
+
+/* packed_character: the character of a code in a packed text.
+ * Tag: 8:0xa842 FUN_1038_a842, FAR CDECL (code); AL = the character. */
+DECOMP(8, 0xa842, packed_character, FAR_CDECL)
+uint16_t packed_character(int16_t code)
+{
+  enum { CAPITALS_END = 26, DIGITS_END = 36, LETTERS_END = 52, DS_PACKED_SIGNS = 5546 };
+  if (code < CODE_TWO_HALVES) return NEAR_AT(uint8_t, (uint16_t)(g_packed_characters_at + code));
+  int16_t first = code & 15, second = code >> 4;
+  if (first == CODE_ANY) return (uint16_t)second;
+  int16_t number = (int16_t)((first - CODE_TWO_HALVES) * 16 + second);
+  if (number < CAPITALS_END) return (uint16_t)(number + 'A');
+  if (number < DIGITS_END) return (uint16_t)(number - CAPITALS_END + '0');
+  uint16_t at = number < LETTERS_END ? (uint16_t)(g_packed_characters_at + CODE_TWO_HALVES + number - DIGITS_END) : (uint16_t)(DS_PACKED_SIGNS + number - LETTERS_END);
+  return (uint16_t)((second & ~0xFF) | NEAR_AT(uint8_t, at));
+}
+
+/* pack_text: pack a text for a game file.
+ * Tag: 8:0xa57e FUN_1038_a57e, FAR CDECL (text, out: far pointers, size: near pointer to the room there, gets the size); AX = 1, or 0 when it is too
+ * long for the room or for the buffer of 1024 bytes. A last half byte that is left over becomes 15. */
+DECOMP(8, 0xa57e, pack_text, FAR_CDECL)
+uint16_t pack_text(uint32_t text, uint32_t out, uint16_t size)
+{
+  enum { FRAME = 1032 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  const uint8_t *from = LIN(text);
+  uint8_t packed[PACK_BUFFER];
+  int16_t halves = 0;
+  uint16_t good = 1;
+  for (; good && *from != 0; from++) {
+    int16_t code = (int16_t)packed_code(*from), count = code < CODE_TWO_HALVES ? 1 : (code & 15) != CODE_ANY ? 2 : 3;
+    for (; good && count > 0; count--, code >>= 4, halves++) {
+      if (halves % 2 == 0) packed[halves / 2] = (uint8_t)(code << 4);
+      else packed[halves / 2] |= code & 15;
+      if (halves == 2 * PACK_BUFFER - 1) good = 0;
+    }
+  }
+  if (good) {
+    if (halves % 2 != 0) packed[halves / 2] |= 15;
+    int16_t bytes = (int16_t)((halves + 1) / 2);
+    good = bytes <= NEAR_AT(int16_ua, size);
+    if (good) {
+      NEAR_AT(int16_ua, size) = bytes;
+      memcpy(LIN(out), packed, (size_t)bytes);
+    }
+  }
+  FRAME_LEAVE();
+  return good;
+}
+
+/* unpack_text: the text of a packed text from a game file.
+ * Tag: 8:0xa666 FUN_1038_a666, FAR CDECL (packed: far pointer, count of bytes, out: far pointer, most: near pointer to the most characters);
+ * AX = 1, or 0 when it is longer than that. */
+DECOMP(8, 0xa666, unpack_text, FAR_CDECL)
+uint16_t unpack_text(uint32_t packed, int16_t count, uint32_t out, uint16_t most)
+{
+  enum { FRAME = 1028 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  const uint8_t *from = LIN(packed);
+  uint8_t text[PACK_BUFFER + 1];
+  uint16_t length = 0, good = 1;
+  bool low = false;
+  /* The next half byte. */
+#define NEXT_HALF() (low = !low, low ? *from >> 4 : (count--, *from++ & 15))
+  while (count > 0) {
+    int16_t code = (int16_t)NEXT_HALF();
+    if (!low && code == CODE_ANY && count == 0) break; /* the filler at the end */
+    if (code >= CODE_TWO_HALVES) {
+      bool any = code == CODE_ANY;
+      code |= NEXT_HALF() << 4;
+      if (any) code |= NEXT_HALF() << 8;
+    }
+    text[length++] = (uint8_t)packed_character(code);
+    if (length > NEAR_AT(int16_ua, most)) {
+      good = 0;
+      break;
+    }
+  }
+#undef NEXT_HALF
+  if (good) {
+    text[length] = 0;
+    memcpy(LIN(out), text, length + 1u);
+  }
+  FRAME_LEAVE();
+  return good;
+}
+
+/* ---- bitmaps ---- */
+
+/* The header of a device independent bitmap; the old one of OS/2 is 12 bytes. */
+struct BitmapHeader {
+  uint32_ua size;
+  int32_ua width, height;
+  uint16_ua planes, bits_per_pixel;
+  uint32_ua compression, image_bytes;
+  int32_ua x_per_meter, y_per_meter;
+  uint32_ua colors_used, colors_important;
+};
+struct OldBitmapHeader { uint32_ua size; int16_ua width, height; uint16_ua planes, bits_per_pixel; };
+_Static_assert(sizeof(struct BitmapHeader) == 40 && sizeof(struct OldBitmapHeader) == 12, "BITMAPINFOHEADER and BITMAPCOREHEADER");
+enum { MAX_COLORS = 256, PALETTE_VERSION = 0x300 };
+/* A color of a palette for CreatePalette; in a bitmap red and blue are the other way round. */
+struct PaletteColor { uint8_t red, green, blue, flags; };
+
+/* bitmap_colors: how many colors the table of a bitmap has.
+ * Tag: 8:0xa8b0 FUN_1038_a8b0, FAR CDECL (bitmap: far pointer to its header); AX = the count, 0 for a depth without a table. */
+DECOMP(8, 0xa8b0, bitmap_colors, FAR_CDECL)
+uint16_t bitmap_colors(uint32_t bitmap)
+{
+  const struct BitmapHeader *header = LIN(bitmap);
+  uint16_t depth;
+  if (header->size == sizeof(struct OldBitmapHeader)) {
+    depth = ((const struct OldBitmapHeader *)header)->bits_per_pixel;
+  } else {
+    if (header->colors_used != 0) return (uint16_t)header->colors_used;
+    depth = header->bits_per_pixel;
+  }
+  return depth == 1 ? 2 : depth == 4 ? 16 : depth == 8 ? MAX_COLORS : 0;
+}
+
+/* bitmap_color_bytes: the size of the color table of a bitmap.
+ * Tag: 8:0xaa22 FUN_1038_aa22, FAR CDECL (bitmap: far pointer to its header); AX = the bytes. */
+DECOMP(8, 0xaa22, bitmap_color_bytes, FAR_CDECL)
+uint16_t bitmap_color_bytes(uint32_t bitmap)
+{
+  /* lint: leaf-frame-ok it calls only leaves in C, which see no stack */
+  uint16_t bytes = *(const uint32_ua *)LIN(bitmap) == sizeof(struct OldBitmapHeader) ? 3 : 4;
+  return (uint16_t)(bitmap_colors(bitmap) * bytes);
+}
+/* The far address of the pixels of a bitmap in one block. */
+static uint32_t bitmap_pixels(uint32_t bitmap)
+{
+  return MK_FP(FP_SEG(bitmap), (uint16_t)(FP_OFF(bitmap) + *(const uint16_ua *)LIN(bitmap) + bitmap_color_bytes(bitmap)));
+}
+
+/* bitmap_palette: a palette with the colors of a bitmap resource.
+ * Tag: 8:0xa910 FUN_1038_a910, FAR CDECL (resource); AX = the palette, 0 when there is none or it has more than 256 colors. */
+DECOMP(8, 0xa910, bitmap_palette, FAR_CDECL)
+uint16_t bitmap_palette(uint16_t resource)
+{
+  /* lint: leaf-frame-ok it calls only API functions, which get no address in its frame and do not call the game */
+  uint32_t bitmap = LockResource(resource);
+  if (bitmap == 0) return 0;
+  int16_t count = (int16_t)bitmap_colors(bitmap);
+  uint16_t palette = 0;
+  if (count <= MAX_COLORS) {
+    uint16_t request = LocalAlloc(LMEM_ZEROINIT, (uint16_t)((count + 2) * 4));
+    NEAR_AT(uint16_ua, request) = PALETTE_VERSION;
+    NEAR_AT(int16_ua, (uint16_t)(request + 2)) = count;
+    struct PaletteColor *colors = &NEAR_AT(struct PaletteColor, (uint16_t)(request + 4));
+    memcpy(colors, LIN(bitmap + sizeof(struct BitmapHeader)), (size_t)count * sizeof *colors);
+    for (int16_t n = 0; n < count; n++) colors[n] = (struct PaletteColor){colors[n].blue, colors[n].green, colors[n].red, colors[n].flags};
+    palette = CreatePalette(ds_far(request));
+    LocalFree(request);
+  }
+  GlobalUnlock(resource);
+  return palette;
+}
+
+/* black_palette: a palette of 256 black entries that can be animated.
+ * Tag: 8:0xa9d2 FUN_1038_a9d2, FAR CDECL (no arguments); AX = the palette. */
+DECOMP(8, 0xa9d2, black_palette, FAR_CDECL)
+uint16_t black_palette(void)
+{
+  /* lint: leaf-frame-ok it calls only API functions, which get no address in its frame and do not call the game */
+  enum { RESERVED = 1 };
+  uint16_t request = LocalAlloc(LMEM_ZEROINIT, (MAX_COLORS + 2) * 4);
+  NEAR_AT(uint16_ua, request) = PALETTE_VERSION;
+  NEAR_AT(uint16_ua, (uint16_t)(request + 2)) = MAX_COLORS;
+  struct PaletteColor *colors = &NEAR_AT(struct PaletteColor, (uint16_t)(request + 4));
+  for (uint16_t n = 0; n < MAX_COLORS; n++) colors[n] = (struct PaletteColor){0, 0, 0, RESERVED};
+  uint16_t palette = CreatePalette(ds_far(request));
+  LocalFree(request);
+  return palette;
+}
+
+/* draw_bitmap: draw a part of a bitmap, stretched.
+ * Tag: 8:0xaa4e FUN_1038_aa4e, FAR CDECL (dc, x, y, width, height, bitmap: handle or 0, x, y, width and height in the bitmap, operation: dword);
+ * AX = 0 when the bitmap is gone. Without a bitmap the place is filled with the selected brush. */
+DECOMP(8, 0xaa4e, draw_bitmap, FAR_CDECL)
+uint16_t draw_bitmap(uint16_t dc, int16_t x, int16_t y, int16_t width, int16_t height, uint16_t bitmap, int16_t from_x, int16_t from_y, int16_t from_width,
+                     int16_t from_height, uint32_t operation)
+{
+  /* lint: leaf-frame-ok it calls only API functions, which get no address in its frame and do not call the game */
+  if (bitmap == 0) return PatBlt(dc, x, y, width, height, operation);
+  uint32_t header = GlobalLock(bitmap);
+  if (header == 0) return 0;
+  StretchDIBits(dc, x, y, width, height, from_x, from_y, from_width, from_height, bitmap_pixels(header), header, 0, operation);
+  GlobalUnlock(bitmap);
+  return 1;
+}
+
+/* bitmap_from_screen: a device independent copy of a bitmap.
+ * Tag: 8:0xaad8 FUN_1038_aad8, FAR CDECL (bitmap, compression: dword, depth or 0 for that of the bitmap, palette or 0 for the default one);
+ * AX = a global memory handle with header, colors and pixels, or 0. When GetDIBits fails at the end its memory is not freed. */
+DECOMP(8, 0xaad8, bitmap_from_screen, FAR_CDECL)
+uint16_t bitmap_from_screen(uint16_t bitmap, uint32_t compression, uint16_t depth, uint16_t palette)
+{
+  /* lint: leaf-frame-ok the early return calls nothing; the frame is made before the first call */
+  enum { FRAME = 64, HEADER_AT = -64, SHAPE_AT = -24, SHAPE_BYTES = 14, SHAPE_PLANES = 8, SHAPE_DEPTH = 9, ROUND = 31 };
+  if (bitmap == 0) return 0;
+  FRAME_ENTER_REGS(FRAME, 2);
+  if (palette == 0) palette = GetStockObject(DEFAULT_PALETTE);
+  GetObject(bitmap, SHAPE_BYTES, bp_far(SHAPE_AT));
+  const uint8_t *shape = &BP_LOCAL(uint8_t, SHAPE_AT);
+  int16_t width = *(const int16_ua *)(shape + 2), height = *(const int16_ua *)(shape + 4);
+  if (depth == 0) depth = (uint16_t)(shape[SHAPE_PLANES] * shape[SHAPE_DEPTH]);
+  struct BitmapHeader *header = &BP_LOCAL(struct BitmapHeader, HEADER_AT);
+  *header = (struct BitmapHeader){.size = sizeof *header, .width = width, .height = height, .planes = 1, .bits_per_pixel = depth, .compression = compression};
+  uint32_t bytes = bitmap_color_bytes(bp_far(HEADER_AT)) + header->size;
+  uint16_t dc = GetDC(0), result = 0;
+  palette = SelectPalette(dc, palette, 0);
+  RealizePalette(dc);
+  uint16_t memory = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes);
+  if (memory != 0) {
+    uint32_t block = GlobalLock(memory);
+    memcpy(LIN(block), header, sizeof *header);
+    GetDIBits(dc, bitmap, 0, (uint16_t)header->height, 0, block, 0); /* only fills in the header */
+    memcpy(header, LIN(block), sizeof *header);
+    GlobalUnlock(memory);
+    if (header->image_bytes == 0) {
+      header->image_bytes = ((uint32_t)width * depth + ROUND) / 32 * 4 * (uint32_t)height;
+      if (compression != 0) header->image_bytes = header->image_bytes * 3 / 2;
+    }
+    bytes = bitmap_color_bytes(bp_far(HEADER_AT)) + header->image_bytes + header->size;
+    uint16_t larger_memory = GlobalReAlloc(memory, bytes, 0);
+    if (larger_memory == 0) {
+      GlobalFree(memory);
+    } else {
+      block = GlobalLock(larger_memory);
+      if (GetDIBits(dc, bitmap, 0, (uint16_t)header->height, bitmap_pixels(block), block, 0) != 0) {
+        memcpy(header, LIN(block), sizeof *header);
+        result = larger_memory;
+      }
+      GlobalUnlock(larger_memory);
+    }
+  }
+  SelectPalette(dc, palette, 0);
+  ReleaseDC(0, dc);
+  FRAME_LEAVE();
+  return result;
+}
+
+/* read_far_block: read a block of any size from a file.
+ * Tag: 8:0xadc4 FUN_1038_adc4, FAR CDECL (file, out: far pointer, bytes: dword); AX = 1, or 0 when the file is too short. */
+DECOMP(8, 0xadc4, read_far_block, FAR_CDECL)
+uint16_t read_far_block(uint16_t file, uint32_t out, uint32_t bytes)
+{
+  /* lint: leaf-frame-ok it calls only API functions, which get no address in its frame and do not call the game */
+  enum { PIECE = 30000, NEXT_SELECTOR = 8 };
+  while (bytes != 0) {
+    uint16_t piece = bytes > PIECE ? PIECE : (uint16_t)bytes;
+    if (_lread(file, out, piece) != piece) return 0;
+    uint32_t offset = (uint32_t)FP_OFF(out) + piece;
+    out = MK_FP(FP_SEG(out) + (offset >> 16) * NEXT_SELECTOR, (uint16_t)offset);
+    bytes -= piece;
+  }
+  return 1;
+}
+
+/* load_bitmap: read a bitmap resource of the program into memory of its own.
+ * Tag: 8:0xad28 FUN_1038_ad28, FAR CDECL (resource id); AX = the memory handle, still locked, or 0. */
+DECOMP(8, 0xad28, load_bitmap, FAR_CDECL)
+uint16_t load_bitmap(uint16_t id)
+{
+  enum { BITMAP_RESOURCE = 2, NO_FILE = 0xffff };
+  FRAME_ENTER_REGS(10, 2);
+  uint16_t loaded = 0, resource = FindResource(g_app_instance, id, BITMAP_RESOURCE);
+  uint16_t memory = resource != 0 ? AllocResource(g_app_instance, resource, 0) : 0;
+  if (memory != 0) {
+    uint16_t file = AccessResource(g_app_instance, resource);
+    if (file != NO_FILE) {
+      uint32_t bitmap = LockResource(memory);
+      if (bitmap != 0 && read_far_block(file, bitmap, SizeofResource(g_app_instance, resource)) != 0) loaded = memory;
+      _lclose(file);
+    }
+    if (loaded == 0) FreeResource(memory);
+  }
+  FRAME_LEAVE();
+  return loaded;
+}
+
+/* ---- geometry and numbers ---- */
+
+/* route_in_circle: which part of a straight route lies inside a circle.
+ * Tag: 8:0xae30 FUN_1038_ae30, FAR CDECL (x and y of the start, x and y of the end, x and y of the centre, radius squared: dword, length of the
+ * route, from and to: near pointers that get the distances from the start); AX = 1 when a part of the route is inside.
+ * The point of the line that is nearest to the centre is found first, in floating point when a product is above 500000. When the start is
+ * not left of the route's nearest point (or not above it, for a route straight up or down) the distance to it is negative. */
+DECOMP(8, 0xae30, route_in_circle, FAR_CDECL)
+uint16_t route_in_circle(int16_t x1, int16_t y1, int16_t x2, int16_t y2, int16_t x, int16_t y, int32_t radius_squared, int16_t length, uint16_t from, uint16_t to)
+{
+  enum { LARGE = 500000 };
+  int32_t dx = diff16(x2, x1), dy = diff16(y2, y1), to_y = diff16(y, y1);
+  int32_t dx_dy = mul32(dx, dy), dx_dx = mul32(dx, dx), dy_dy = mul32(dy, dy), near_x, near_y = y1;
+  if (dx_dy <= LARGE && dx_dx <= LARGE && dy_dy <= LARGE) {
+    near_x = idiv32(add32(add32(mul32(to_y, dx_dy), mul32(x, dx_dx)), mul32(x1, dy_dy)), add32(dx_dx, dy_dy));
+  } else {
+    Fp80 sum = fp80_add(fp80_imul_i32(fp80_from_i32(to_y), dx_dy), fp80_imul_i32(fp80_from_i32(dx_dx), x));
+    sum = fp80_add(sum, fp80_imul_i32(fp80_from_i32(x1), dy_dy));
+    near_x = fp80_to_i32_ftol(fp80_idiv_i32(sum, add32(dx_dx, dy_dy)));
+  }
+  int32_t along_x = sub32(near_x, x1);
+  if (dx != 0) near_y = add32(idiv32(mul32(along_x, dy), dx), y1);
+  int32_t along_y = sub32(near_y, y1), off_x = sub32(near_x, x), off_y = sub32(near_y, y);
+  int32_t rest = sub32(radius_squared, add32(mul32(off_y, off_y), mul32(off_x, off_x)));
+  if (radius_squared <= sub32(radius_squared, rest) || rest <= 0) return 0;
+  int16_t nearest = (int16_t)fp80_to_i32_ftol(crt_sqrt_34_0d68(fp80_from_i32(add32(mul32(along_y, along_y), mul32(along_x, along_x)))));
+  int16_t half = (int16_t)fp80_to_i32_ftol(crt_sqrt_34_0d68(fp80_from_i32(rest)));
+  bool behind = x2 > x1 ? x1 > near_x : x2 < x1 ? x1 < near_x : y2 > y1 ? y1 > near_y : y1 < near_y;
+  if (behind) nearest = (int16_t)-nearest;
+  int16_t first = diff16(nearest, half), last = (int16_t)(nearest + half);
+  if (first < 0) first = 0;
+  if (last > length) last = length;
+  NEAR_AT(int16_ua, from) = first;
+  NEAR_AT(int16_ua, to) = last;
+  return last > 0 && first < length;
+}
+
+/* distance_squared: the square of the distance between two points.
+ * Tag: 8:0xbc50 FUN_1038_bc50, FAR CDECL (x and y of the one, x and y of the other); DX:AX = the square. */
+DECOMP(8, 0xbc50, distance_squared, FAR_CDECL)
+int32_t distance_squared(int16_t x1, int16_t y1, int16_t x2, int16_t y2)
+{
+  int32_t dx = diff16(x1, x2), dy = diff16(y1, y2);
+  return add32(mul32(dy, dy), mul32(dx, dx));
+}
+
+/* roman_number: a number in Roman numerals, with an X for every ten.
+ * Tag: 8:0xb168 FUN_1038_b168, FAR CDECL (number, out: near pointer); no result. */
+DECOMP(8, 0xb168, roman_number, FAR_CDECL)
+void roman_number(int16_t number, uint16_t out)
+{
+  static const uint8_t ones[][5] = {"", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX"};
+  NEAR_AT(uint8_t, out) = 0;
+  if (number <= 0) return;
+  memset(LINN(out), 'X', (size_t)(number / 10));
+  strcpy(LINN(out + number / 10), (const void *)ones[number % 10]);
+}
+
+/* next_line: cut the next line off a text.
+ * Tag: 8:0xbc98 FUN_1038_bc98, FAR CDECL (text: near pointer to a far pointer, which moves behind the line); DX:AX = far pointer to the line without
+ * the spaces before it. At the end of the text the pointer still moves on by one. */
+DECOMP(8, 0xbc98, next_line, FAR_CDECL)
+uint32_t next_line(uint16_t text)
+{
+  uint32_t start = NEAR_AT(uint32_ua, text);
+  uint32_t line = start + (uint32_t)strspn(LIN(start), " ");
+  uint16_t length = (uint16_t)strcspn(LIN(line), "\r\n");
+  uint8_t *end = FAR_AT(uint8_t, line + length);
+  uint16_t next = (uint16_t)(FP_OFF(line) + length + (end[0] == '\r' && end[1] == '\n' ? 2 : 1));
+  NEAR_AT(uint32_ua, text) = MK_FP(FP_SEG(start), next);
+  *end = 0;
+  return line;
+}
+
+/* parse_numbers: read the decimal numbers of a line, with spaces between them.
+ * Tag: 8:0xbd02 FUN_1038_bd02, FAR CDECL (text: far pointer, out: near pointer to dwords, most: how many); AX = how many there were, or -1 at any
+ * other character. What follows the last wanted number is not looked at. */
+DECOMP(8, 0xbd02, parse_numbers, FAR_CDECL)
+int16_t parse_numbers(uint32_t text, uint16_t out, int16_t most)
+{
+  int32_ua *numbers = &NEAR_AT(int32_ua, out);
+  const uint8_t *at = most > 0 ? LIN(text) : NULL;
+  int16_t count = 0;
+  int32_t number = 0;
+  bool open = false;
+  for (; count < most && *at != 0; at++) {
+    if (*at >= '0' && *at <= '9') {
+      number = add32(mul32(number, 10), *at - '0');
+      open = true;
+    } else if (*at != ' ') {
+      return -1;
+    } else if (open) {
+      numbers[count++] = number;
+      number = 0;
+      open = false;
+    }
+  }
+  if (open) numbers[count++] = number;
+  return count;
+}
+
+/* make_font: a font of a size in points for a device.
+ * Tag: 8:0xbdc8 FUN_1038_bdc8, FAR CDECL (dc, points, line height: near pointer that gets it, or 0); AX = the font, 0 when it could not be made. */
+DECOMP(8, 0xbdc8, make_font, FAR_CDECL)
+uint16_t make_font(uint16_t dc, int16_t points, uint16_t line_height)
+{
+  enum { FRAME = 36, METRICS_AT = -36, EXTERNAL_LEADING = 8, POINTS_PER_INCH = 72 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  uint16_t request = LocalAlloc(LMEM_ZEROINIT, LOGFONT16_SIZE);
+  struct FontRequest *font = &NEAR_AT(struct FontRequest, request);
+  font->height = (int16_t)-MulDiv(points, GetDeviceCaps(dc, LOGPIXELSY), POINTS_PER_INCH);
+  strcpy((void *)font->face, LINN(DS_FACE_NAME));
+  uint16_t handle = CreateFontIndirect(ds_far(request));
+  if (line_height != 0 && handle != 0) {
+    uint16_t old_font = SelectObject(dc, handle);
+    GetTextMetrics(dc, bp_far(METRICS_AT));
+    NEAR_AT(int16_ua, line_height) = (int16_t)(BP_LOCAL(int16_ua, METRICS_AT) + BP_LOCAL(int16_ua, METRICS_AT + EXTERNAL_LEADING));
+    SelectObject(dc, old_font);
+  }
+  LocalFree(request);
+  FRAME_LEAVE();
+  return handle;
+}
+
+/* ---- passwords ---- */
+
+enum { MASTER_PASSWORD = 0x6236439 /* opens every file */, PASSWORD_EDIT = 268, SECOND_EDIT = 269, PASSWORD_PROMPT = 2018, HELP_BUTTON = 118, HELP_ONE_TOPIC = 1, SELECT_ALL_TO = 0xffff };
+
+/* password_hash: the number that stands for a password in the game files.
+ * Tag: 8:0xb28a FUN_1038_b28a, FAR CDECL (text: near pointer); DX:AX = the number, 0 only for an empty text. Letters are added and multiplied in turn. */
+DECOMP(8, 0xb28a, password_hash, FAR_CDECL)
+int32_t password_hash(uint16_t text)
+{
+  const int8_t *at = &NEAR_AT(int8_t, text);
+  if (*at == 0) return 0;
+  int32_t hash = 0;
+  while (*at != 0) {
+    hash = add32(hash, *at++);
+    if (*at != 0) hash = mul32(hash, *at++);
+  }
+  return hash != 0 ? hash : 1;
+}
+static bool opens_with(int32_t hash) { return hash == (int32_t)g_player_password || hash == MASTER_PASSWORD; }
+
+/* ask_password: ask for the password of the player whose file is open, unless it is known.
+ * Tag: 8:0xb1ec FUN_1038_b1ec, FAR CDECL (no arguments); AX = 1 when the file may be opened. The password in the ini file is tried first. */
+DECOMP(8, 0xb1ec, ask_password, FAR_CDECL)
+uint16_t ask_password(void)
+{
+  /* lint: leaf-frame-ok the early return calls nothing; the frame is made before the first call */
+  enum { DS_PASSWORD_FROM_INI = 10178, PASSWORD_DIALOG = 140 };
+  if (g_player_password == 0 || g_player_password == g_password_given || g_busy_flag_maybe != 0) return 1;
+  if (g_password_from_ini[0] != 0 && opens_with(password_hash(DS_PASSWORD_FROM_INI))) return 1;
+  FRAME_ENTER_REGS(6, 2);
+  uint32_t dialog = MakeProcInstance((uint32_t)FN_PASSWORDDLG, g_app_instance);
+  uint16_t owner = g_start_window != 0 ? g_start_window : g_main_window;
+  uint16_t answer = (uint16_t)DialogBox(g_app_instance, PASSWORD_DIALOG, owner, dialog);
+  FreeProcInstance(dialog);
+  FRAME_LEAVE();
+  return answer;
+}
+
+/* What the two password dialogs do with WM_ERASEBKGND and WM_CTLCOLOR; -1 for another message. */
+static int32_t paint_dialog(uint16_t window, uint16_t message, uint16_t dc, uint32_t lParam, int16_t client_at)
+{
+  if (message == WM_ERASEBKGND) {
+    GetClientRect(window, bp_far(client_at));
+    FillRect(dc, bp_far(client_at), g_brush_btnface);
+    return 1;
+  }
+  if (message != WM_CTLCOLOR) return -1;
+  if (lParam >> 16 != CTLCOLOR_STATIC) return 0;
+  SetBkColor(dc, g_color_btnface);
+  return g_brush_btnface;
+}
+/* Say what is wrong and select the text of the first edit field. */
+static void password_refused(uint16_t window, uint16_t text_number)
+{
+  CALL(show_message, text_number, MB_ICONHAND);
+  SetFocus(GetDlgItem(window, PASSWORD_EDIT));
+  SendDlgItemMessage(window, PASSWORD_EDIT, EM_SETSEL, 0, (uint32_t)SELECT_ALL_TO << 16);
+}
+static void set_prompt(uint16_t window, uint16_t text_number)
+{
+  uint16_t prompt = GetDlgItem(window, PASSWORD_PROMPT);
+  SetWindowText(prompt, ds_far(string_by_number((int16_t)text_number)));
+}
+
+/* PASSWORDDLG: the dialog that asks for a password.
+ * Tag: 8:0xb2ea PASSWORDDLG, FAR PASCAL (window, message, wParam, lParam), a dialog procedure. A wrong password costs 1 second, 5 from the tenth on
+ * and 10 from the hundredth on. */
+DECOMP(8, 0xb2ea, PASSWORDDLG, FAR_PASCAL)
+uint16_t PASSWORDDLG(uint16_t window, uint16_t message, uint16_t wParam, uint32_t lParam)
+{
+  enum { FRAME = 72, CLIENT_AT = -12, TEXT_AT = -72, TEXT_BYTES = 60, LONGEST = 15, PROMPT = 846, WRONG = 230, HELP_TOPIC = 1089, NO_HINT = 2 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  uint16_t answer = 0;
+  int32_t painted = paint_dialog(window, message, wParam, lParam, CLIENT_AT);
+  if (painted >= 0) {
+    answer = (uint16_t)painted;
+  } else if (message == WM_INITDIALOG) {
+    SendDlgItemMessage(window, PASSWORD_EDIT, EM_LIMITTEXT, LONGEST, 0);
+    set_prompt(window, PROMPT);
+    answer = 1;
+  } else if (message == WM_COMMAND && wParam == HELP_BUTTON) {
+    WinHelp(window, ds_far(g_help_file_name), HELP_ONE_TOPIC, HELP_TOPIC);
+    answer = 1;
+  } else if (message == WM_COMMAND && (wParam == IDOK || wParam == IDCANCEL)) {
+    bool refused = false;
+    if (wParam == IDOK) {
+      GetDlgItemText(window, PASSWORD_EDIT, bp_far(TEXT_AT), TEXT_BYTES);
+      if (!opens_with(password_hash(bp_near(TEXT_AT)))) {
+        g_wrong_passwords++;
+        CALL(wait_milliseconds, g_wrong_passwords < 10 ? 1000 : g_wrong_passwords < 100 ? 5000 : 10000);
+        password_refused(window, WRONG);
+        refused = true;
+      } else if ((g_command_line_flags_maybe & NO_HINT) == 0) {
+        g_password_given = g_player_password;
+        strcpy((void *)g_password_text_given, (void *)&BP_LOCAL(uint8_t, TEXT_AT));
+      }
+    }
+    if (!refused) {
+      EndDialog(window, wParam == IDOK);
+      answer = 1;
+    }
+  }
+  FRAME_LEAVE();
+  return answer;
+}
+
+/* NEWPASSWORDDLG: the dialog that sets the password of a player, or of the host when no player is open.
+ * Tag: 8:0xb49e NEWPASSWORDDLG, FAR PASCAL (window, message, wParam, lParam), a dialog procedure. It is typed twice; a player's password becomes
+ * an order, the host's is written into the game file at once. */
+DECOMP(8, 0xb49e, NEWPASSWORDDLG, FAR_PASCAL)
+uint16_t NEWPASSWORDDLG(uint16_t window, uint16_t message, uint16_t wParam, uint32_t lParam)
+{
+  enum {
+    FRAME = 36, HASH_AT = -8, CLIENT_AT = -16, TEXT_AT = -36, TEXT_BYTES = 18, LONGEST = 16, PLAYER_PROMPT = 843, HOST_PROMPT = 844, HOST_TITLE = 845,
+    NOT_THE_SAME = 231, NOT_WRITTEN = 19, HELP_TOPIC = 1084, NO_PLAYER = 0xffff, DS_GAME_FILE_NAME = 22372
+  };
+  FRAME_ENTER_REGS(FRAME, 1);
+  uint16_t answer = 0;
+  int32_t painted = paint_dialog(window, message, wParam, lParam, CLIENT_AT);
+  if (painted >= 0) {
+    answer = (uint16_t)painted;
+  } else if (message == WM_INITDIALOG) {
+    SendDlgItemMessage(window, PASSWORD_EDIT, EM_LIMITTEXT, LONGEST, 0);
+    SendDlgItemMessage(window, SECOND_EDIT, EM_LIMITTEXT, LONGEST, 0);
+    if (g_current_player == NO_PLAYER) {
+      set_prompt(window, HOST_PROMPT);
+      SetWindowText(window, ds_far(string_by_number(HOST_TITLE)));
+    } else {
+      set_prompt(window, PLAYER_PROMPT);
+    }
+    answer = 1;
+  } else if (message == WM_COMMAND && wParam == HELP_BUTTON) {
+    WinHelp(window, ds_far(g_help_file_name), HELP_ONE_TOPIC, HELP_TOPIC);
+    answer = 1;
+  } else if (message == WM_COMMAND && (wParam == IDOK || wParam == IDCANCEL)) {
+    bool refused = false;
+    if (wParam == IDOK) {
+      GetWindowText(GetDlgItem(window, PASSWORD_EDIT), bp_far(TEXT_AT), TEXT_BYTES);
+      int32_t hash = password_hash(bp_near(TEXT_AT));
+      BP_LOCAL(int32_ua, HASH_AT) = hash;
+      GetWindowText(GetDlgItem(window, SECOND_EDIT), bp_far(TEXT_AT), TEXT_BYTES);
+      if (password_hash(bp_near(TEXT_AT)) != hash) {
+        password_refused(window, NOT_THE_SAME);
+        refused = true;
+      } else if (g_current_player != NO_PLAYER) {
+        CALL(log_order, LOG_PASSWORD, sizeof hash, bp_near(HASH_AT));
+      } else {
+        g_player_password = (uint32_t)hash;
+        if (CALL16(write_password_to_file, DS_GAME_FILE_NAME, NO_PLAYER, 0) != 0) {
+          g_password_given = (uint32_t)hash;
+        } else {
+          CALL(show_message, NOT_WRITTEN, MB_ICONHAND);
+          g_player_password = g_password_given;
+        }
+      }
+    }
+    if (!refused) {
+      EndDialog(window, wParam == IDOK);
+      answer = 1;
+    }
+  }
+  FRAME_LEAVE();
+  return answer;
+}
+
+/* ---- the computer ---- */
+
+/* identify_computer: make the 11 bytes that tell one computer from another: from the volume labels of the hard disks C: and D:, the time these
+ * were made, and the sizes of the disks.
+ * Tag: 8:0xb6b6 FUN_1038_b6b6, FAR CDECL (no arguments); DX:AX = 11, the count of bytes at DS:0x564c. A drive that is missing or has no label
+ * gives fixed values. The host uses the bytes to find players that share a serial number. */
+DECOMP(8, 0xb6b6, identify_computer, FAR_CDECL)
+int32_t identify_computer(void)
+{
+  enum {
+    FRAME = 76, SPACE_AT = -18, PATTERN_AT = -32, FOUND_AT = -76, FOUND_TIME_AT = -54, FOUND_DATE_AT = -52, FOUND_NAME_AT = -46,
+    PATTERN = 1208, FIRST_DRIVE = 2, FIXED_DISK = 3, VOLUME_LABEL = 8, LABEL_LENGTH = 8, MONTH_LOW = 7 << 5,
+    MINUTE_LOW = 15 << 5, MINUTE_LOWEST = 7 << 5, HOUR_LOW = 1 << 11, NO_STAMP = 50554, NO_LABEL = 1504107685,
+    SECTOR = 512, SECTORS_PER_STEP = 195312, MOST_STEPS = 15
+  };
+  FRAME_ENTER_REGS(FRAME, 2);
+  uint8_t *id = g_computer_id;
+  memset(id, 0, sizeof(uint8_t[11]));
+  load_string_near(PATTERN, bp_near(PATTERN_AT));
+  int16_t count = 0;
+  for (int16_t drive = 0; drive < 2; drive++) {
+    BP_LOCAL(uint8_t, PATTERN_AT) = (uint8_t)('A' + FIRST_DRIVE + drive);
+    uint32_t label = NO_LABEL;
+    uint16_t stamp = NO_STAMP;
+    if (GetDriveType((uint16_t)(FIRST_DRIVE + drive)) == FIXED_DISK && CALL16(find_first_file, bp_near(PATTERN_AT), VOLUME_LABEL, bp_near(FOUND_AT)) == 0) {
+      const uint8_t *name = &BP_LOCAL(uint8_t, FOUND_NAME_AT);
+      uint16_t time = BP_LOCAL(uint16_ua, FOUND_TIME_AT), date = BP_LOCAL(uint16_ua, FOUND_DATE_AT);
+      label = 0;
+      for (int16_t n = 0; n < LABEL_LENGTH && name[n] != 0; n++) label = drive == 0 ? label * 16 | name[n] % 16 : label * 8 | name[n] % 8;
+      if (drive == 0) stamp = (uint16_t)((time % 16 * 2 | date << 8 | (date & MONTH_LOW)) << 4 | (time & MINUTE_LOW) >> 4 | (time & HOUR_LOW) >> 11);
+      else stamp = (uint16_t)((date % 4 << 3 | time % 8) << 3 | (time & MINUTE_LOWEST) >> 5);
+    }
+    for (int16_t n = 0; n < (drive == 0 ? 4 : 3); n++) id[count++] = (uint8_t)(label >> 8 * n);
+    id[count++] = (uint8_t)stamp;
+    if (drive == 0) id[count++] = (uint8_t)(stamp >> 8);
+  }
+  uint8_t sizes = 0;
+  for (int16_t drive = 0; drive < 2; drive++) {
+    sizes <<= 4;
+    if (GetDriveType((uint16_t)(FIRST_DRIVE + drive)) != FIXED_DISK || CALL16(get_disk_free, FIRST_DRIVE + drive + 1, bp_near(SPACE_AT)) != 0) continue;
+    const uint16_ua *space = &BP_LOCAL(uint16_ua, SPACE_AT); /* clusters, free clusters, sectors of a cluster, bytes of a sector */
+    int32_t steps = idiv32(mul32((int32_t)((uint32_t)space[3] * space[0]) / SECTOR, space[2]), SECTORS_PER_STEP);
+    sizes += (steps > MOST_STEPS ? MOST_STEPS : steps) & 15;
+  }
+  id[count++] = sizes;
+  FRAME_LEAVE();
+  return count;
+}
+
+/* ---- the progress window of a turn generation ---- */
+
+enum { PROGRESS_DONE = 1000, PROGRESS_STEP = -927, PROGRESS_STEP_4 = -926, UI_SHOW_NUMBERS = 4 };
+
+/* draw_progress: draw the bar of the progress window.
+ * Tag: 8:0xba82 FUN_1038_ba82, FAR CDECL (dc or 0 for one of its own, edge: draw it too, number: shown instead of the progress, without the bar, when
+ * above 0); no result. A number is shown at all only with the option bit 4 of DS:0x793. */
+DECOMP(8, 0xba82, draw_progress, FAR_CDECL)
+void draw_progress(uint16_t dc, uint16_t edge, int16_t number)
+{
+  /* lint: leaf-frame-ok the early return calls nothing; the frame is made before the first call */
+  enum { FRAME = 24, BAR_AT = -16, NUMBER_AT = -24, NUMBER_WIDTH = 80, BORDER = 8 };
+  if (g_progress_window == 0) return;
+  FRAME_ENTER_REGS(FRAME, 2);
+  RectUA *bar = &BP_LOCAL(RectUA, BAR_AT);
+  bool own_dc = dc == 0, only_number = number > 0;
+  if (own_dc) dc = GetDC(g_progress_window);
+  GetClientRect(g_progress_window, bp_far(BAR_AT));
+  bar->top = bar->bottom >> 1;
+  InflateRect(bp_far(BAR_AT), -BORDER, -BORDER);
+  int16_t width = diff16(bar->right, bar->left), height = diff16(bar->bottom, bar->top);
+  if (edge) {
+    SelectObject(dc, g_brush_btnshadow);
+    fill_box(dc, bar->left - 1, bar->top - 1, width + 2, 1);
+    fill_box(dc, bar->left - 1, bar->top - 1, 1, height + 2);
+    SelectObject(dc, g_brush_btnhighlight);
+    fill_box(dc, bar->left, bar->bottom, width + 1, 1);
+    fill_box(dc, bar->right, bar->top, 1, height);
+  }
+  InflateRect(bp_far(BAR_AT), -2, -2);
+  width -= 4;
+  height -= 4;
+  if ((g_ui_flags_d_maybe & UI_SHOW_NUMBERS) != 0) {
+    SetBkColor(dc, g_color_btnface);
+    SelectObject(dc, g_font_arial_7pt);
+    if (number <= 0) number = (int16_t)g_progress;
+    uint16_t length = (uint16_t)print_int(bp_far(NUMBER_AT), g_fmt_int, (uint16_t)number);
+    CALL(draw_text_right, dc, (uint16_t)(bar->right - 2), 1, bp_near(NUMBER_AT), length, NUMBER_WIDTH);
+  }
+  if (!only_number) {
+    SelectObject(dc, g_brush_dark_blue);
+    for (int16_t left = MulDiv(width, (int16_t)g_progress, PROGRESS_DONE); left > 0; left -= height) {
+      fill_box(dc, bar->left, bar->top, height > left ? left : height - 1, height);
+      bar->left += height;
+    }
+  }
+  if (own_dc) ReleaseDC(g_progress_window, dc);
+  FRAME_LEAVE();
+}
+
+/* set_progress: move the bar of the progress window.
+ * Tag: 8:0xb90e FUN_1038_b90e, FAR CDECL (progress in thousandths, PROGRESS_STEP for one more or PROGRESS_STEP_4 for four more); no result. A value
+ * above 1000 is only shown as a number. */
+DECOMP(8, 0xb90e, set_progress, FAR_CDECL)
+void set_progress(int16_t progress)
+{
+  if (g_progress_window == 0) return;
+  int16_t number = 0;
+  FRAME_ENTER_REGS(0, 1);
+  if (progress == PROGRESS_STEP_4) {
+    progress = (int16_t)(g_progress + 4);
+  } else if (progress == PROGRESS_STEP) {
+    progress = (int16_t)(g_progress + 1);
+  } else if (progress < 0) {
+    progress = 0;
+  } else if (progress > PROGRESS_DONE) {
+    number = progress;
+    progress = (int16_t)g_progress;
+  }
+  if (number == 0 || (g_ui_flags_d_maybe & UI_SHOW_NUMBERS) != 0) {
+    g_progress = (uint16_t)progress;
+    CALL(draw_progress, 0, 0, (uint16_t)number);
+  }
+  FRAME_LEAVE();
+}
+
+/* open_progress_window: show the progress window, or set its bar back to the start.
+ * Tag: 8:0xb8cc FUN_1038_b8cc, FAR CDECL (no arguments); no result. */
+DECOMP(8, 0xb8cc, open_progress_window, FAR_CDECL)
+void open_progress_window(void)
+{
+  /* lint: leaf-frame-ok the original has no BP frame */
+  enum { PROGRESS_DIALOG = 393 };
+  if (g_progress_window != 0) CALL(set_progress, 0);
+  else CreateDialog(g_app_instance, PROGRESS_DIALOG, g_main_window, g_progress_dialog_proc);
+}
+
+/* close_progress_window: take the progress window away.
+ * Tag: 8:0xb8f6 FUN_1038_b8f6, FAR CDECL (no arguments); no result. */
+DECOMP(8, 0xb8f6, close_progress_window, FAR_CDECL)
+void close_progress_window(void)
+{
+  /* lint: leaf-frame-ok the original has no BP frame */
+  if (g_progress_window == 0) return;
+  DestroyWindow(g_progress_window);
+  g_progress_window = 0;
+}
+
+/* PROGRESSGAUGEDLG: the window that shows how far a turn generation is.
+ * Tag: 8:0xb96a PROGRESSGAUGEDLG, FAR PASCAL (window, message, wParam, lParam), a dialog procedure. */
+DECOMP(8, 0xb96a, PROGRESSGAUGEDLG, FAR_PASCAL)
+uint16_t PROGRESSGAUGEDLG(uint16_t window, uint16_t message, uint16_t wParam, uint32_t lParam)
+{
+  enum {
+    FRAME = 44, PLACE_AT = -12, PAINT_AT = -44, SCREEN_WIDTH = 0, SCREEN_HEIGHT = 1, TEXT_GENERATING_YEAR = 1166, YEAR_FIELD = 1071, FIRST_YEAR = 2401,
+    DS_TEXT_BUFFER = 22630, SWP_KEEP_SIZE_AND_ORDER = 5
+  };
+  FRAME_ENTER_REGS(FRAME, 2);
+  (void)lParam;
+  uint16_t answer = 1;
+  RectUA *place = &BP_LOCAL(RectUA, PLACE_AT);
+  if (message == WM_PAINT) {
+    push32(1); /* the last two arguments of draw_progress lie on the stack already while BeginPaint has the window erased */
+    uint16_t dc = BeginPaint(window, bp_far(PAINT_AT));
+    drop_words(2);
+    CALL(draw_progress, dc, 1, 0);
+    EndPaint(window, bp_far(PAINT_AT));
+  } else if (message == WM_ERASEBKGND) {
+    GetClientRect(window, bp_far(PLACE_AT));
+    FillRect(wParam, bp_far(PLACE_AT), g_brush_btnface);
+  } else if (message == WM_CTLCOLOR) {
+    SetBkColor(wParam, g_color_btnface);
+    answer = g_brush_btnface;
+  } else if (message == WM_INITDIALOG) {
+    g_progress_window = window;
+    g_progress = 0;
+    int16_t width = GetSystemMetrics(SCREEN_WIDTH), height = GetSystemMetrics(SCREEN_HEIGHT);
+    uint16_t format = string_by_number(TEXT_GENERATING_YEAR);
+    print_int(ds_far(DS_TEXT_BUFFER), format, (uint16_t)(g_current_turn + FIRST_YEAR));
+    SetWindowText(GetDlgItem(window, YEAR_FIELD), ds_far(DS_TEXT_BUFFER));
+    GetWindowRect(window, bp_far(PLACE_AT));
+    place->left = (int16_t)(width - place->right + place->left) >> 1;
+    place->top = (int16_t)(height - place->bottom + place->top) >> 1;
+    SetWindowPos(window, 0, place->left, place->top, 0, 0, SWP_KEEP_SIZE_AND_ORDER);
+  } else {
+    answer = 0;
+  }
+  FRAME_LEAVE();
+  return answer;
 }

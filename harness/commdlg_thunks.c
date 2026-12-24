@@ -10,6 +10,7 @@
 
 /* See harness/byname.h: a scenario's answer for PrintDlg in the by-name calls of decompiled code (NULL: the runtime). */
 uint16_t (*byname_printdlg_hook)(uint32_t lppd) = NULL;
+uint16_t (*byname_drivetype_hook)(uint16_t drive) = NULL;
 
 static uint32_t w32(const HCall *c, unsigned n) {
   return (uint32_t)hcall_word(c, n) | ((uint32_t)hcall_word(c, n + 1) << 16);

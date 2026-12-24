@@ -472,8 +472,8 @@ void ai_player_turn(uint16_t player, uint16_t type)
         }
       }
     }
-    (void)CALL_ORIG(9, 0x7d1e, FAR_CDECL, 2, 0x5764, si);
-    (void)CALL_ORIG(9, 0x80da, FAR_CDECL, 1, si);
+    CALL(save_orders, 0x5764, si);
+    CALL(write_history_file, si);
     if ((drd16(0x1608) | drd16(0x160a)) != 0) {
       const uint16_t a[] = {drd16(0x1608), drd16(0x160a), 6};
       (void)far_call(12, 0x04d0, a, 3);
@@ -1610,7 +1610,7 @@ L06f3:
   ax = (uint16_t)((uint16_t)(rt_bp - 0x22));
   { uint32_t r_ = CALL(wants_colony_ship, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   L16(-0x32) = (uint16_t)(ax);
-  { uint32_t r_ = CALL_ORIG(8, 0xb90e, FAR_CDECL, 1, 0xfc62); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(set_progress, 0xfc62); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)((uint16_t)drd16(0x4d96) * (uint16_t)0x38));
   ax = (uint16_t)((uint16_t)(ax + drd16(0xb6)));
   dx = (uint16_t)(drd16(0xb8));
@@ -2033,7 +2033,7 @@ L0d18:
   L16(-0x30) = (uint16_t)((uint16_t)(L16(-0x30) + 1));
   if ((int16_t)(L16(-0x30)) < (int16_t)(ax)) goto L07a1;
 L0d29:
-  { uint32_t r_ = CALL_ORIG(8, 0xb90e, FAR_CDECL, 1, 0xfc62); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(set_progress, 0xfc62); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   SET32(ax, ax_h, 0);
   L32(-0x34) = (uint32_t)(E32(ax, ax_h));
   L32(-0x38) = (uint32_t)(E32(ax, ax_h));
@@ -2567,7 +2567,7 @@ L14cc:
   L16(-0xe) = (uint16_t)((uint16_t)(L16(-0xe) + 1));
   if ((int16_t)(L16(-0xe)) < (int16_t)(ax)) goto L139c;
 L14dd:
-  { uint32_t r_ = CALL_ORIG(8, 0xb90e, FAR_CDECL, 1, 0xfc62); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(set_progress, 0xfc62); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
 L14e8:
   L16(-0xe) = (uint16_t)(0x0);
   if ((int16_t)(drd16(0x553a)) <= (int16_t)(0x0)) goto L170c;
@@ -2962,7 +2962,7 @@ L2658:
   goto L2e1f;
 L26b8:
   if ((uint16_t)(rd16(es, (uint16_t)(si + 0x2))) != (uint16_t)(ax)) goto L2e1f;
-  { uint32_t r_ = CALL_ORIG(9, 0x474c, FAR_CDECL, 3, si, es, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  { uint32_t r_ = CALL(planet_value, si, es, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
   ax = (uint16_t)((uint16_t)(ax | ax));
   if ((int16_t)(ax) >= 0) goto L26e4;
   es = L16(-0x2a);

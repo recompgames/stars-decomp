@@ -91,8 +91,8 @@ static void test_player_reader_oracle(void) {
   CHECK_EQ(pl->design_count, 2);
   CHECK_EQ(pl->record_flags, 0x07);
   CHECK_MEM(pl, blk, 0x08 - 0);             /* bytes 0..7 verbatim */
-  CHECK_MEM((uint8_t *)pl + 0x08, blk + 0x08, 0x54 - 0x08); /* up to fld_54 verbatim */
-  CHECK_EQ(pl->fld_54, (uint16_t)((blk[0x54] | (blk[0x55] << 8)) & 7)); /* masked with 7 */
+  CHECK_MEM((uint8_t *)pl + 0x08, blk + 0x08, 0x54 - 0x08); /* up to turn_flags verbatim */
+  CHECK_EQ(pl->turn_flags, (uint16_t)((blk[0x54] | (blk[0x55] << 8)) & 7)); /* masked with 7 */
   CHECK_EQ(pl->relations[0], 1);
   CHECK_EQ(pl->relations[3], 4);
   CHECK_EQ(strcmp((char *)pl->name, "Alpha"), 0);
@@ -240,7 +240,7 @@ static void test_fleet_reader_oracle(void) {
   CHECK_EQ(fl->cargo[1], 0x1234);
   CHECK_EQ(fl->cargo[2], 0xA1B2C3D4u);
   CHECK_EQ(fl->cargo[3], 0);
-  CHECK_EQ(fl->fld_74, 0x01020304u);
+  CHECK_EQ(fl->state_flags, 0x01020304u);
   CHECK_EQ((uint32_t)fl->damage[0] | ((uint32_t)fl->damage[1] << 16), 0x0A0B0C0Du);
   CHECK_EQ(fl->waypoints, 0u);
   memcpy(LINN(0x968), &save968, 4);
@@ -288,7 +288,7 @@ int main(void) {
   CHECK_EQ((BLOCK_MAKE(BLK_BATTLE_PLAN, 0) >> 8) & 0xFC, 0x78);
   CHECK_EQ((BLOCK_MAKE(BLK_36, 0) >> 8) & 0xFC, 0x90);
   CHECK_EQ((BLOCK_MAKE(BLK_MAP_OBJECT, 0) >> 8) & 0xFC, 0xAC);
-  CHECK_EQ((BLOCK_MAKE(BLK_45, 0) >> 8) & 0xFC, 0xB4);
+  CHECK_EQ((BLOCK_MAKE(BLK_SCORE, 0) >> 8) & 0xFC, 0xB4);
   CHECK_EQ(BLOCK_SIZE(0xFFFF), 0x3FF);
   CHECK_EQ(BLOCK_TYPE(0xFFFF), 0x3F);
 

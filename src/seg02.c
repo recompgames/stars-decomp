@@ -434,13 +434,13 @@ uint16_t set_item_and_check(uint16_t p, uint16_t kind, uint8_t index)
   return r;
 }
 
-/* find_highest_usable_kind8000: 2:0x5842 (Ghidra FUN_1008_5842, alias fn_02_5842).
+/* best_planet_scanner: 2:0x5842 (Ghidra FUN_1008_5842, alias fn_02_5842).
  * 55 bytes. PUSH BP; MOV BP,SP; PUSH SI.
  * FAR CDECL (p): the request record gets kind 0x8000 and index byte 8 (byte +3 kept), then
  * 2:0x50f8(p) is asked for the index 8 and each lower one until it answers 1 or the index is 0.
  * AX leaves as the last answer minus 1 (DEC AX; the original returns it, Ghidra shows void). */
-DECOMP(2, 0x5842, find_highest_usable_kind8000, FAR_CDECL)
-uint16_t find_highest_usable_kind8000(uint16_t p)
+DECOMP(2, 0x5842, best_planet_scanner, FAR_CDECL)
+uint16_t best_planet_scanner(uint16_t p)
 {
   FRAME_ENTER_REGS(0, 1);
   uint16_t r;

@@ -39,7 +39,7 @@
  *   7:0x213c  duplicate_fleet: create a fleet with the settings and waypoints of a fleet record
  *   7:0x250a  split_fleet: split a fleet into one fleet per ship
  *   7:0x2230  merge_fleets: merge the fleets of a list into one fleet
- *   7:0x0262  fleet_decay_factors_maybe: the factors (1 - w * 0.001) ^ n for the ships of one design slot of a fleet (x87)
+ *   7:0x0262  planet_defense_leaks: the part of the bombs that gets through the defenses of a planet (x87)
  * Part 2 (7:0x25ce to 7:0x4eca) follows in the same file, in the order of its task:
  *   7:0x28ea  distance_between_places: the distance of two map positions as a double in DS:0x18fc
  *   7:0x27e4  fleet_main_design_slot_maybe: the design slot with most ships of a fleet and the number of kinds
@@ -1327,7 +1327,7 @@ uint16_t table_string_text(uint16_t code)
   FRAME_ENTER_REGS(2, 2);
   uint16_t sp0 = rt_sp;
   uint16_t index = (uint16_t)(code & 0x7fff);
-  uint16_t text = (uint16_t)CALL_ORIG(8, 0x8b56, FAR_CDECL, 1, NEAR_AT(uint16_ua, (uint16_t)(index * 2 + DS_TABLE_STRING_IDS)));
+  uint16_t text = CALL16(planet_name, NEAR_AT(uint16_ua, (uint16_t)(index * 2 + DS_TABLE_STRING_IDS)));
   if ((code & 0x8000) != 0) {
     put_stack_word((uint16_t)(sp0 - 4), text);
     put_stack_word((uint16_t)(sp0 - 2), MEM_SEL_DGROUP);
@@ -1628,7 +1628,7 @@ uint16_t delete_fleet(uint16_t id, uint16_t reselect_kind, uint16_t reselect_id)
       if (reselect_kind == 2)
         (void)CALL_ORIG(10, 0x26b2, FAR_CDECL, 2, 0, reselect_id);
       else
-        (void)CALL_ORIG(9, 0x2ed8, FAR_CDECL, 2, 0, reselect_id);
+        CALL(show_planet, 0, reselect_id);
     }
   }
   if ((g_ui_flags_a_maybe & 2) == 0 && g_hwnd_message_window != 0)
@@ -1746,7 +1746,7 @@ uint32_t duplicate_fleet(uint16_t buf)
          (uint16_t)(count * sizeof(struct Waypoint)));
   *FAR_REC(uint8_t, FP_SEG(to), FP_OFF(to) + 3) = block_count(from);
   FAR_REC(struct Fleet, seg, off)->waypoint_count = src->waypoint_count;
-  (void)CALL_ORIG(9, 0x5768, FAR_CDECL, 1, src->id);
+  CALL(log_split_fleet, src->id);
   FRAME_LEAVE();
   return MK_FP(seg, off);
 }
@@ -1876,7 +1876,7 @@ uint16_t merge_fleets(uint16_t buf)
     }
   }
   memcpy(fleet_cargo(table_record), fleet_cargo(self), FLEET_CARGO_WORDS * sizeof(uint32_t));
-  (void)CALL_ORIG(9, 0x5798, FAR_CDECL, 1, self->id);
+  CALL(log_merge_fleets, self->id);
   (void)CALL_ORIG(32, 0x5308, FAR_CDECL, 2, 1, 2);
   FRAME_LEAVE();
   return merged != 0 ? 1 : 0;
@@ -1896,46 +1896,40 @@ static void store_f32(uint16_t off, Fp80 value)
   memcpy(LINN(off), &f, sizeof f);
 }
 
-/* fleet_decay_factors_maybe: 7:0x0262 (Ghidra FUN_1030_0262), 246 bytes; x87 (fp80). ENTER 0x18,0; PUSH SI.
- * FAR CDECL (fleet, far pointer at [BP+6]; out_a, near pointer to a float at [BP+0xA]; out_b, near
- * pointer to a float at [BP+0xC], 0 = none); no result.
- * Name provisional. For a fleet of a player (owner != 0xFFFF) with ships of design slot 6 (the low 12 bits
- * of Fleet.ship_count[6]) the part record 9:0x1586 finds for that owner (the current player DS:0x14c is
- * set to the owner meanwhile; the record pointer comes back in the frame slot BP-0xC) gives w = the signed
- * word at +0x34, and n = the ships, at most the answer of 9:0x4d56(fleet, owner, 0) (a smaller or
- * negative answer replaces it). Then out_a = (1 - w * 0.001) ^ n and out_b = (1 - w * 0.0005) ^ n, both
- * through the C runtime pow (crt_pow_34_0d84) and rounded to floats; every other case gives out_a = 1.0 and
- * out_b = the float at DS:0x1e94 (1.0) when out_b is not null. */
-DECOMP(7, 0x0262, fleet_decay_factors_maybe, FAR_CDECL)
-void fleet_decay_factors_maybe(uint32_t fleet, uint16_t out_a, uint16_t out_b)
+/* planet_defense_leaks: the part of the bombs that gets through the defenses of a planet.
+ * Tag: 7:0x0262 FUN_1030_0262, FAR CDECL (planet: far pointer, out: near pointer to a float, out_smart: the same for smart bombs, or 0); x87.
+ * leaks = (1 - strength / 1000) ^ defenses with the best defense the owner can build (9:0x1586 finds it while the owner is made the current
+ * player) and the defenses that can be manned; smart bombs meet half the strength. 1.0 without an owner, defenses or a known defense. */
+DECOMP(7, 0x0262, planet_defense_leaks, FAR_CDECL)
+void planet_defense_leaks(uint32_t planet, uint16_t out, uint16_t out_smart)
 {
   FRAME_ENTER_REGS(0x18, 1);
   Fp80 result = fp80_from_i32(1);
-  if (out_b != 0) NEAR_AT(uint32_ua, out_b) = NEAR_AT(uint32_ua, DS_F32_DEFAULT_FACTOR);
-  const struct Fleet *record = FAR_REC(struct Fleet, FP_SEG(fleet), FP_OFF(fleet));
-  if (record->owner != 0xffff && (record->ship_count[6] & 0xfff) != 0) {
+  if (out_smart != 0) NEAR_AT(uint32_ua, out_smart) = NEAR_AT(uint32_ua, DS_F32_DEFAULT_FACTOR);
+  const struct Planet *record = FAR_AT(struct Planet, planet);
+  if (record->owner != 0xffff && (record->installations_2 & PLANET_DEFENSES_MASK) != 0) {
     BP_LOCAL(uint16_ua, -6) = g_current_player;
     g_current_player = record->owner;
-    uint16_t found = (uint16_t)CALL_ORIG(9, 0x1586, FAR_CDECL, 1, (uint16_t)(rt_bp - 0x10));
+    uint16_t found = CALL16(best_planet_defense, (uint16_t)(rt_bp - 0x10));
     if (found != 0) {
-      record = FAR_REC(struct Fleet, FP_SEG(fleet), FP_OFF(fleet));
-      int32_t ships = (int32_t)(record->ship_count[6] & 0xfff);
-      int16_t limit = (int16_t)CALL_ORIG(9, 0x4d56, FAR_CDECL, 4, FP_OFF(fleet), FP_SEG(fleet), record->owner, 0);
+      record = FAR_AT(struct Planet, planet);
+      int32_t defenses = (int32_t)(record->installations_2 & PLANET_DEFENSES_MASK);
+      int16_t limit = CALLS(planet_max_defenses, ARG32(planet), record->owner, 0);
       BP_LOCAL(uint16_ua, -8) = (uint16_t)limit;
-      if ((int32_t)limit < ships) ships = (int32_t)limit;
+      if ((int32_t)limit < defenses) defenses = (int32_t)limit;
       uint32_t part = BP_LOCAL(uint32_ua, -0xc);
       Fp80 weight = fp80_from_i16((int16_t)tech_record_word(part, 0x34));
       double weight_saved = fp80_to_f64(weight);
       Fp80 base = fp80_sub(ds_f64(DS_F64_ONE), fp80_mul(weight, ds_f64(DS_F64_THOUSANDTH)));
-      result = crt_pow_34_0d84(base, fp80_from_i32(ships));
-      if (out_b != 0) {
+      result = crt_pow_34_0d84(base, fp80_from_i32(defenses));
+      if (out_smart != 0) {
         Fp80 base_b = fp80_sub(ds_f64(DS_F64_ONE), fp80_mul(fp80_from_f64(weight_saved), ds_f64(DS_F64_HALF_THOUSANDTH)));
-        store_f32(out_b, crt_pow_34_0d84(base_b, fp80_from_i32(ships)));
+        store_f32(out_smart, crt_pow_34_0d84(base_b, fp80_from_i32(defenses)));
       }
     }
     g_current_player = BP_LOCAL(uint16_ua, -6);
   }
-  store_f32(out_a, result);
+  store_f32(out, result);
   FRAME_LEAVE();
 }
 
@@ -2210,7 +2204,7 @@ void design_display_name(uint16_t player, uint16_t number, uint16_t out)
       uint16_t length = text_length(LINN(out));
       ((uint8_t *)LINN(out))[length] = ' ';
       ((uint8_t *)LINN(out))[length + 1] = '(';
-      (void)CALL_ORIG(8, 0xb168, FAR_CDECL, 2, (uint16_t)ordinal, (uint16_t)(out + length + 2));
+      CALL(roman_number, (uint16_t)ordinal, (uint16_t)(out + length + 2));
       memcpy((uint8_t *)LINN(out) + text_length(LINN(out)), LINN(DS_STR_CLOSE_PAREN), 2);
     }
   }
@@ -2232,7 +2226,7 @@ void paint_star_field(uint16_t hdc, uint16_t rect)
   FRAME_ENTER_REGS(0x22, 2);
   const uint16_t field_bp = (uint16_t)(rt_bp - 0x22), star_bp = (uint16_t)(rt_bp - 0x1a);
   *(struct Rect16 *)LIN(MK_FP(rt_ss, field_bp)) = NEAR_AT(struct Rect16, rect);
-  (void)CALL_ORIG(8, 0x0000, FAR_CDECL, 2, STAR_SEED_LOW, STAR_SEED_HIGH);
+  CALL(use_random_seeds, STAR_SEED_LOW, STAR_SEED_HIGH);
   InflateRect(MK_FP(rt_ss, field_bp), -3, -3);
   struct Rect16 *field = (struct Rect16 *)LIN(MK_FP(rt_ss, field_bp));
   int16_t height = (int16_t)(field->bottom - field->top), width = (int16_t)(field->right - field->left);
@@ -2270,7 +2264,7 @@ void paint_star_field(uint16_t hdc, uint16_t rect)
     }
   }
 #undef STAR_RECT
-  (void)CALL_ORIG(8, 0x8654, FAR_CDECL, 0);
+  CALL(restore_random_seeds);
   FRAME_LEAVE();
 }
 
@@ -2297,8 +2291,8 @@ uint16_t check_registration_key(uint16_t key, uint16_t out)
   number = number * KEY_BASE + scramble_char_maybe(KEY_CHAR(7));
   number = number * KEY_BASE + scramble_char_maybe(KEY_CHAR(3));
   if (out != 0) NEAR_AT(uint32_ua, out) = number;
-  (void)CALL_ORIG(8, 0x0000, FAR_CDECL, 2, 0x000b, 0x0011);
-  (void)CALL_ORIG(8, 0x86cc, FAR_CDECL, 2, (uint16_t)number, (uint16_t)(number >> 16));
+  CALL(use_random_seeds, 0x000b, 0x0011);
+  CALL(seed_random_from_time, (uint16_t)number, (uint16_t)(number >> 16));
   int32_t shifted = (int32_t)number >> 14;
   uint32_t drawn = 0;
   for (uint16_t round = 0; round < 3; round++) {
@@ -2307,7 +2301,7 @@ uint16_t check_registration_key(uint16_t key, uint16_t out)
     drawn = (drawn << 8) + (uint32_t)(int32_t)byte;
     shifted >>= 4;
   }
-  (void)CALL_ORIG(8, 0x8654, FAR_CDECL, 0);
+  CALL(restore_random_seeds);
   bool valid = scramble_char_maybe(KEY_CHAR(2)) == (uint32_t)((int32_t)drawn % KEY_BASE);
   if (valid) {
     int32_t rest = (int32_t)drawn / KEY_BASE;
@@ -2380,7 +2374,7 @@ uint32_t fleet_total_mass(uint32_t fleet)
 enum {
   WAYPOINT_FLAG_FLEET_KEPT_MAYBE = 0x2000, /* bit 13 of the word: the fleet target is not looked up again */
   FLEET_FLAG_WAYPOINT_SELF_MAYBE = 0x80,   /* Fleet.flags bit 7 */
-  FLEET_STATE_AT = 0x76,                   /* a byte of Fleet.fld_74 */
+  FLEET_STATE_AT = 0x76,                   /* a byte of Fleet.state_flags */
   FLEET_STATE_FOLLOWED_ELSEWHERE_MAYBE = 0x20,
   FLEET_STATE_FOLLOWED = 0x40,
   FLEET_COORD_LOW = 1000,                  /* the lowest x and y; the highest is DS:0xB0 + 1000 */
@@ -2389,10 +2383,6 @@ enum {
   BATTLE_PLAN_CLASS_NIBBLE_AT = 2,         /* BattlePlan byte +2: its low nibble is the hull class 7:0x411a asks for */
   MAPOBJ_SEEN_MASK_AT = 8                  /* MapObject.seen_mask: bit (1 << owner) = seen by that player */
 };
-static inline uint16_t random_below(uint16_t limit)
-{
-  return CALL16(random_below, limit);
-}
 static inline struct Waypoint *waypoint_at(FARPTR list, uint16_t at)
 {
   return FAR_REC(struct Waypoint, FP_SEG(list), (uint16_t)(FP_OFF(list) + sizeof(struct WaypointListHdr) + at));
@@ -2507,14 +2497,14 @@ void fix_fleet_waypoints_maybe(void)
                       if (candidate->xy == position && (candidate->id & FLEET_ID_GROUP_MASK) == id_group) {
                         if (CALL(fleet_hull_class_test_maybe, (uint16_t)FP_OFF(candidate_ptr), (uint16_t)FP_SEG(candidate_ptr), wanted_class, 1) & 0xffff) {
                           uint32_t mass = CALL(fleet_total_mass, (uint16_t)FP_OFF(candidate_ptr), (uint16_t)FP_SEG(candidate_ptr));
-                          if ((int32_t)mass > (int32_t)best_mass || (mass == best_mass && random_below(2) == 0)) {
+                          if ((int32_t)mass > (int32_t)best_mass || (mass == best_mass && CALL16(random_below, 2) == 0)) {
                             best_mass = mass;
                             best = candidate_ptr;
                           }
                         }
                         matches++;
-                        if (random_below(matches) == 0 &&
-                            (matches == 1 || (*fleet_state(candidate_ptr) & FLEET_STATE_FOLLOWED) == 0 || random_below(2) != 0))
+                        if (CALL16(random_below, matches) == 0 &&
+                            (matches == 1 || (*fleet_state(candidate_ptr) & FLEET_STATE_FOLLOWED) == 0 || CALL16(random_below, 2) != 0))
                           fallback = candidate_ptr;
                       }
                       candidate_at = (uint16_t)(candidate_at + 4);
@@ -2834,20 +2824,13 @@ enum {
   DS_STARBASE_DESIGNS = 0x010c,
   ITEM_REF_DEFENCE_AT = -0xc, ITEM_REF_DEFENCE_RECORD_AT = -8
 };
-/* planet_defense_value_maybe: 7:0x302e (Ghidra FUN_1030_302e), 371 bytes; x87. ENTER 0x12,0; PUSH DI; PUSH SI.
- * FAR CDECL (planet, far pointer at [BP+6]; out, near pointer to a word at [BP+0xA], 0 = none); AX = a value. Name
- * provisional (it reads as a defence value of a planet; not checked against the game). The current player
- * (DS:0x14c) is set to the planet's owner while it runs and restored. *out starts at 0.
- *   Owner's race value 28:0x21ee(row, 0xe) == 8: v = ftol(sqrt(10 * the dword at Planet +0x28)) (the product is a
- *     32-bit signed value, through crt_sqrt_34_0d68); with trait 28:0x2230(row, 10) v = 0x584 * v / 1000 (32-bit,
- *     signed) and *out stays 0; without it, when the planet has a starbase (Planet.flags bit 1) whose design
- *     (the starbase design table DS:0x10c + 4 * owner, entry Planet.starbase & 0xf) has a hull word of at
- *     least 0x23, *out = v / 2;
- *   any other race: 0 when the dword at +0x18 has all of 0x1f000 set; else the part record 2:0x5842 finds (the
- *     frame item reference at BP-0xC, the record pointer at BP-8) gives a signed word w at +0x34: *out =
- *     (-w) >> 1 when w < 0; v = |w| (16 bits), doubled with trait 10. */
-DECOMP(7, 0x302e, planet_defense_value_maybe, FAR_CDECL)
-int16_t planet_defense_value_maybe(uint32_t planet, uint16_t out)
+/* planet_scanner_range: how far the scanner of a planet sees, in light years.
+ * Tag: 7:0x302e FUN_1030_302e, FAR CDECL (planet: far pointer, out: near pointer to the range inside planets, or 0); AX = the range; x87.
+ * Alternate Reality has no planet scanner: sqrt(colonists * 10), and half of it inside planets from a starbase of hull 0x23 on. The others have
+ * the best scanner the owner can build (2:0x5842) when bits 12 to 16 of installations_2 are not all set; a negative range in its record means
+ * that it also sees half as far inside planets. Trait 10 doubles the range (1.412 times for Alternate Reality). */
+DECOMP(7, 0x302e, planet_scanner_range, FAR_CDECL)
+int16_t planet_scanner_range(uint32_t planet, uint16_t out)
 {
   FRAME_ENTER_REGS(0x12, 2);
   const struct Planet *record = FAR_REC(struct Planet, FP_SEG(planet), FP_OFF(planet));
@@ -2879,7 +2862,7 @@ int16_t planet_defense_value_maybe(uint32_t planet, uint16_t out)
       FRAME_LEAVE();
       return 0;
     }
-    (void)CALL(find_highest_usable_kind8000, (uint16_t)(rt_bp + ITEM_REF_DEFENCE_AT));
+    (void)CALL(best_planet_scanner, (uint16_t)(rt_bp + ITEM_REF_DEFENCE_AT));
     uint32_t part = BP_LOCAL(uint32_ua, ITEM_REF_DEFENCE_RECORD_AT);
     int16_t word = (int16_t)*FAR_REC(uint16_ua, FP_SEG(part), (uint16_t)(FP_OFF(part) + 0x34));
     if (out != 0) {
@@ -2896,19 +2879,7 @@ int16_t planet_defense_value_maybe(uint32_t planet, uint16_t out)
   return value;
 }
 
-struct NearestHit {
-  uint32_t position;     /* +0: x (low word) and y */
-  uint16_t first_kind;   /* +4: the kind that made the hit (1, 2, 4 or 8; 0 = nothing found) */
-  uint16_t kinds;        /* +6: all kinds found at the position */
-  uint16_t planet;       /* +8: index in the position table, or 0xffff */
-  uint16_t fleet;        /* +0xA: index in the fleet table, or 0xffff */
-  uint16_t waypoint;     /* +0xC: waypoint number, or 0xffff */
-  uint16_t map_object;   /* +0xE: map object number, or 0xffff */
-};
-STATIC_SIZE(struct NearestHit, 0x10);
 enum {
-  NEAREST_PLANETS = 1, NEAREST_FLEETS = 2, NEAREST_WAYPOINTS = 4, NEAREST_MAP_OBJECTS = 8,
-  NEAREST_ALL_KINDS = 0xf, NEAREST_NO_SECOND_ROUND = 0x20, NEAREST_NEAR_ONLY = 0x40, NEAREST_EXACT = 0x80,
   NEAREST_RADIUS_UNIT = 0x14, NEAREST_FAR_LIMIT = 1000000000,
   NEAREST_NONE = 0xffff,
   NEAREST_TIES_AFTER_PLANETS = 1, NEAREST_TIES_AFTER_FLEET_OR_PLANET = 3, NEAREST_TIES_AFTER_ANY = 0xb,
@@ -3569,7 +3540,7 @@ int32_t planet_population_change(uint32_t planet, uint16_t apply)
     FRAME_LEAVE();
     return 0;
   }
-  int16_t rate = (int16_t)CALL_ORIG(9, 0x474c, FAR_CDECL, 3, FP_OFF(planet), FP_SEG(planet), owner);
+  int16_t rate = CALLS(planet_value, FP_OFF(planet), FP_SEG(planet), owner);
   int32_t pop = (int32_t)*(uint32_ua *)colonists;
   uint8_t carried = *((uint8_t *)record + PLANET_FRACTION_AT);
   int32_t change;
@@ -3588,7 +3559,7 @@ int32_t planet_population_change(uint32_t planet, uint16_t apply)
     }
     change = (int32_t)(0 - (uint32_t)change);
   } else {
-    int32_t capacity = (int32_t)CALL_ORIG(9, 0x48cc, FAR_CDECL, 2, record->id, owner);
+    int32_t capacity = (int32_t)CALL(planet_capacity, record->id, owner);
     int16_t per_turn = (int16_t)CALL_ORIG(28, 0x41d4, FAR_CDECL, 1, owner);
     int32_t growth = (int32_t)(int16_t)(uint16_t)((int32_t)per_turn * (int32_t)rate);
     if ((g_ui_flags_a_maybe & UI_FLAG_HALVE_GROWTH_MAYBE) != 0 &&

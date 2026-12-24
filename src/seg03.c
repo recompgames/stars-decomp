@@ -249,11 +249,11 @@ int16_t read_batch_file_name(void)
  * 0x41E) as three bytes (B, G, R order). Last, DS:0x54F6 = planes * bits per pixel of the screen. */
 static void release_brush(uint16_t slot)
 {
-  if (drd16(slot) != 0) CALL_ORIG(8, 0xa542, FAR_CDECL, 1, drd16(slot));
+  if (drd16(slot) != 0) CALL(release_color_brush, drd16(slot));
 }
 static uint16_t make_brush(uint32_t colorref)
 {
-  return (uint16_t)CALL_ORIG(8, 0xa4ae, FAR_CDECL, 2, (uint16_t)colorref, (uint16_t)(colorref >> 16));
+  return CALL16(get_color_brush, (uint16_t)colorref, (uint16_t)(colorref >> 16));
 }
 static void patch_colour(uint16_t handle, uint16_t at)
 {
@@ -454,7 +454,7 @@ uint16_t filter_key_message(uint16_t hwnd, uint16_t msg, uint16_t key, uint32_t 
     uint16_t x = (uint16_t)((uint8_t)(rd8(es, bx) ^ cl) & 0xf0);
     wr16(es, bx, (uint16_t)(rd16(es, bx) ^ x));
     CALL(fleet_record_io, 0xffff, 0x4b8c);
-    CALL_ORIG(9, 0x07e0, FAR_CDECL, 2, 0x0000, 0x4220);
+    CALL(draw_pane, 0x0000, 0x4220);
     goto done;
   }
   if (si == 0xdb || si == 0xdd) {
@@ -477,7 +477,7 @@ done:
  * 12:0x04d0 (zeroing the pointers), more brushes and GDI objects, and last all twelve heaps
  * (12:0x01b0 on each head in DS:0xD74..0xDA4). The slot addresses are DGROUP offsets, written as
  * literals in the order the original uses them. */
-static void rel_brush_u(uint16_t slot) { CALL_ORIG(8, 0xa542, FAR_CDECL, 1, drd16(slot)); }
+static void rel_brush_u(uint16_t slot) { CALL(release_color_brush, drd16(slot)); }
 static void del_obj(uint16_t slot) { (void)DeleteObject(drd16(slot)); }
 static void del_obj_if(uint16_t slot) { if (drd16(slot) != 0) (void)DeleteObject(drd16(slot)); }
 static void dest_cursor(uint16_t slot) { (void)DestroyCursor(drd16(slot)); }
@@ -652,7 +652,7 @@ uint16_t ABOUT(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lParam)
           wr16(rt_ss, (uint16_t)(sp0 - 2), 0xffff);        /* the length argument, pushed first */
           rt_sp = (uint16_t)(sp0 - 2);
           uint16_t strp = CALL16(string_by_number, (uint16_t)(line + 0x270));
-          CALL_ORIG(8, 0x9318, FAR_CDECL, 3, dc, rectp, strp);
+          CALL(draw_text_in_rect, dc, rectp, strp);
           rt_sp = sp0;
         } else if ((int16_t)line >= 0x45) {
           break;
@@ -716,7 +716,7 @@ uint16_t WinMain(uint16_t hInstance, uint16_t hPrevInstance, uint32_t lpCmdLine,
   if (hPrevInstance == 0 && CALL16(register_window_classes) == 0) goto fatal;
   {
     uint32_t tick = GetTickCount();
-    CALL_ORIG(8, 0x86cc, FAR_CDECL, 2, (uint16_t)tick, (uint16_t)(tick >> 16));
+    CALL(seed_random_from_time, (uint16_t)tick, (uint16_t)(tick >> 16));
   }
   if (CALL16(fn_01_0000) == 0) goto out;
   if ((uint16_t)rt_call_far((uint32_t)FN_update_system_colors, FAR_CDECL, NULL, 0) == 0) goto fatal;
@@ -809,7 +809,7 @@ uint16_t WinMain(uint16_t hInstance, uint16_t hPrevInstance, uint32_t lpCmdLine,
           }
           dwr8(di, 0);
           si = (uint16_t)(si - 1);
-          uint32_t r = CALL_ORIG(8, 0xb28a, FAR_CDECL, 1, 0x2560);
+          uint32_t r = CALL(password_hash, 0x2560);
           dwr16(0x0320, (uint16_t)r);
           dwr16(0x0322, (uint16_t)(r >> 16));
           break;
@@ -859,7 +859,7 @@ uint16_t WinMain(uint16_t hInstance, uint16_t hPrevInstance, uint32_t lpCmdLine,
   ret = rd16(rt_ss, (uint16_t)(rt_bp - 0x14));
   goto out;
 fatal:
-  CALL_ORIG(8, 0x8d94, FAR_CDECL, 2, 0x18, 0x10);
+  CALL(show_message, 0x18, 0x10);
   ret = 0;
 out:
   FRAME_LEAVE();

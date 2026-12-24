@@ -1668,7 +1668,7 @@ static void t_2230(void) {
   }
 }
 
-/* ---- 7:0x0262 fleet_decay_factors_maybe (x87) ---- */
+/* ---- 7:0x0262 planet_defense_leaks (x87) ---- */
 
 static void t_0262(void) {
   uint32_t fleet = gblock(0x7c + 8);
@@ -2377,7 +2377,7 @@ static void t_285c(void) {
 }
 
 
-/* ---- 7:0x302e planet_defense_value_maybe ---- */
+/* ---- 7:0x302e planet_scanner_range ---- */
 
 static void t_302e(void) {
   uint32_t planet = gblock(0x38 + 8);
@@ -2912,6 +2912,8 @@ int main(void) {
   g_stub_blk = gblock(STUB_BLKSZ);
   CHECK_EQ(LO(g_stub_blk), 0);
   *(uint16_t *)LIN(g_stub_blk) = STUB_LOG0;
+  /* The functions of segment 9 below are C now, but these scenarios build planets and fleets from scratch that the real ones cannot run on (a divide
+   * error, a bad selector). Their doubles stay; the real calls between the two segments are compared by test_seg09.c and test_golden_turn.c. */
   stub_install(9, 0x5db4, S_5DB4, 3);
   stub_install(32, 0x5308, S_5308, 2);
   stub_install(31, 0x61b0, S_61B0, 0);
