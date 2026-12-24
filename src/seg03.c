@@ -158,7 +158,7 @@ int16_t find_player_key_conflict(int16_t n)
   uint16_t si = FP_OFF(tab), es = FP_SEG(tab);
   uint32_t key = rd32(es, (uint16_t)(bx + si));
   int16_t ret = -1;
-  if ((uint16_t)CALL_ORIG(14, 0x2bb4, FAR_CDECL, 2, (uint16_t)key, (uint16_t)(key >> 16)) != 0) {
+  if (CALL16(is_serial_number, (uint16_t)key, (uint16_t)(key >> 16)) != 0) {
     if ((int16_t)drd16(0x0078) > 0) {
       uint16_t j = 0;                                   /* [bp-6] */
       uint16_t off = 0;                                 /* [bp-2], 16 * j */
@@ -204,9 +204,8 @@ int16_t read_batch_file_name(void)
   int16_t result = 0;                                    /* [bp-6] */
   uint16_t jb = (uint16_t)(rt_bp - 0x18);                /* the catch buffer */
   dwr16(0x006e, jb);
-  uint16_t thrown = (uint16_t)CALL_ORIG(34, 0x0800, FAR_CDECL, 1, jb);
-  if (thrown == 0) {
-    CALL_ORIG(14, 0x3100, FAR_CDECL, 2, 0x5764, 0x0020);
+  if (!CATCH_ERRORS(jb)) {
+    CALL(open_file_to_read, 0x5764, 0x0020);
     uint16_t sp0 = rt_sp;
     rt_sp = (uint16_t)(sp0 - 2);                         /* PUSH 9: its slot is written by rt_call_far below ({size, 9}) */
     uint16_t size = (uint16_t)CALL_ORIG(34, 0x03b6, FAR_CDECL, 1, drd16(0x09e2));   /* [bp-2] */
@@ -215,7 +214,7 @@ int16_t read_batch_file_name(void)
     uint32_t p = rt_call_far((uint32_t)FN_heap_alloc, FAR_CDECL, a, 2);
     dwr16(0x015e, (uint16_t)p);
     dwr16(0x0160, (uint16_t)(p >> 16));
-    CALL_ORIG(14, 0x31da, FAR_CDECL, 3, (uint16_t)p, (uint16_t)(p >> 16), size);
+    CALL(read_file, (uint16_t)p, (uint16_t)(p >> 16), size);
     dwr32(0x5394, (drd32(0x015e) & 0xffff0000u) | (uint16_t)(drd16(0x015e) + size));  /* the end */
     uint16_t si = 0x5764;
     uint16_t bx = drd16(0x015e), es = drd16(0x0160);
@@ -232,7 +231,7 @@ int16_t read_batch_file_name(void)
     result = 1;
   }
   dwr16(0x006e, 0);
-  CALL_ORIG(14, 0x31c2, FAR_CDECL, 0);
+  CALL(close_read_file);
   if (result == 0) dwr8(0x5764, 0);
   FRAME_LEAVE();
   return result;
@@ -430,7 +429,7 @@ uint16_t filter_key_message(uint16_t hwnd, uint16_t msg, uint16_t key, uint32_t 
     goto done;
   }
   if (si == 0x08 || si == 0x2e) {
-    if (drd16(0x4b74) == 2) CALL_ORIG(10, 0x606a, FAR_CDECL, 1, 8);
+    if (drd16(0x4b74) == 2) CALL(delete_selected_waypoint, 8);
     goto done;
   }
   if (si == 0x28 || si == 0x26 || si == 0x24 || si == 0x23) {

@@ -855,6 +855,7 @@ static const DtEntry *lookup_sel(uint16_t sel, uint16_t off) {
 static uint32_t call_emulated(uint16_t sel, uint16_t off, int conv, const uint16_t *args, int nargs) {
   uint16_t sv_sp = rt_sp, sv_call = harness_get_call_sp();
   uint32_t ret;
+  uint16_t buffer;
   Regs16 io;
   /* The original callee pushes the caller's BP: with a C frame active that is the mirrored rt_bp,
    * not whatever the emulator's BP register holds. Every other register is as without io. */
@@ -868,6 +869,8 @@ static uint32_t call_emulated(uint16_t sel, uint16_t off, int conv, const uint16
   ret = harness_call(sel, off, hconv(conv), args, nargs, sv_sp != 0 ? &io : NULL);
   rt_sp = sv_sp;
   harness_set_call_sp(sv_call);
+  /* ponytail: a throw across an enclosing emulator run would leave that run open; no such path exists. */
+  if (harness_take_throw(&buffer) && sv_sp != 0) rt_throw(buffer);
   return ret;
 }
 

@@ -45,17 +45,20 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_game_id (*(uint32_t *)LINN(0x0070))
 /* seg21.c:596: (DS:0x74 + 1) * 0x190 is the universe extent; seg33.c:223 uses DS:0x74 * 400 + 0x578 as the limit; stars.h: raw GameHeader.universe_size at +0x04 of DS:0x70 */
 #define g_universe_size_index (*(uint16_t *)LINN(0x0074))
+/* 15:0x1334: 0 to 3, how many planets the universe gets for its size (GameHeader.planet_density); 15:0x4928 and 15:0x4efe set it from their radio buttons */
+#define g_planet_density (*(uint16_t *)LINN(0x0076))
 /* seg04.c 4:0x4580: player rows i < DS:0x78 (the player count); seg03.c 3:find_player_key_conflict loops over DS:0x78 slots */
 #define g_player_count (*(uint16_t *)LINN(0x0078))
 /* seg17.c info array DS:0x1600 holds DS:0x7a planets (16 bytes each) */
 #define g_planet_count_in_game (*(uint16_t *)LINN(0x007a))
-/* stars.h GameHeader.fld_0c (+0x0C of DS:0x70, role not proven there); seg17.c ai0_turn:2258 tests it for zero. Game meaning unknown */
-#define g_game_header_fld_0c (*(uint16_t *)LINN(0x007c))
+/* 15:0x1334: 0 to 3, how far apart the home worlds are (GameHeader.starting_distance); 15:0x4efe sets it from its radio buttons */
+#define g_starting_distance (*(uint16_t *)LINN(0x007c))
 /* 9:0x641c sets it when an order is logged and clears it after loading or saving */
 #define g_unsaved_changes (*(uint16_t *)LINN(0x007e))
 /* stars.h GameHeader.flags_80 at +0x10 of DS:0x70 (bit tests 0x04, 0x08); seg06.c bit 2, seg21.c bit 4 */
 #define g_game_flags (*(uint8_t *)LINN(0x0080))
-#define g_DAT_1110_0081 (*(uint8_t *)LINN(0x0081))
+/* bits 8 to 15 of the game flags; bit 0: 15:0x1334 draws the planets together in clumps */
+#define g_game_flags_high (*(uint8_t *)LINN(0x0081))
 /* seg04.c 4:0x4580: a record whose turn equals the current turn DS:0x82; seg06.c 6:0x7778: turn number DS:0x82 + 2400 */
 #define g_current_turn (*(uint16_t *)LINN(0x0082))
 #define g_DAT_1110_0084 (*(uint8_t *)LINN(0x0084))
@@ -73,7 +76,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_universe_size (*(uint16_t *)LINN(0x00b0))
 /* seg04.c frame_on_command: DS:0xb2 - DS:0x27ea and DS:0xb2 - planet y - 0x3e8 passed to map_scale */
 #define g_universe_max_coord_maybe (*(uint16_t *)LINN(0x00b2))
-#define g_DAT_1110_00b4 (*(uint16_t *)LINN(0x00b4))
+/* 15:0x1334: a planet closer than this to another one is taken out of a new universe */
+#define g_planet_spacing (*(uint16_t *)LINN(0x00b4))
 /* seg04.c/seg19.c/seg33.c: planet table DS:0xb6 (stride 0x38 */
 #define g_planet_table (*(uint16_t *)LINN(0x00b6))
 /* seg04.c: far pointer DS:0xb6 is read as offset word then segment word 0xb8 */
@@ -213,7 +217,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_s_light_years_1110_05b9 ((uint8_t *)LINN(0x05b9))
 #define g_DAT_1110_05c5 (*(uint8_t *)LINN(0x05c5))
 #define g_s_from_1110_05c6 ((uint8_t *)LINN(0x05c6))
-#define g_DAT_1110_05cc (*(uint16_t *)LINN(0x05cc))
+/* seg11.c set_map_scroll_range 11:0x4c62: 1 while the scroll ranges of the scanner are being set; the WM_SIZE that SetScrollRange can cause clears it */
+#define g_map_scroll_range_pending (*(uint16_t *)LINN(0x05cc))
 /* seg01.c ini keys File1..File9: nine 256-byte entries at the far block DS:0x05f6. Also covers the used offsets DS:0x05f8 (no label of their own; pass 2 reaches them through this macro) */
 #define g_recent_file_names (*(uint32_ua *)LINN(0x05f6))
 #define g_DAT_1110_06ca (*(uint16_t *)LINN(0x06ca))
@@ -319,7 +324,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_DAT_1110_090a (*(uint16_t *)LINN(0x090a))
 #define g_DAT_1110_0910 (*(uint8_t *)LINN(0x0910))
 #define g_DAT_1110_0911 (*(uint8_t *)LINN(0x0911))
-#define g_DAT_1110_0952 (*(uint16_t *)LINN(0x0952))
+/* 10:0x319a: 0 = the transfer dialog moves cargo, 1 = ships, 0xffff = it is not open */
+#define g_transfer_mode (*(uint16_t *)LINN(0x0952))
 /* 9:0x59d2, 9:0x5db4, 9:0x6078: the first half of a cargo transfer waits at DS:0x2744 for the other object's half */
 #define g_cargo_change_waits (*(uint16_t *)LINN(0x0964))
 /* 9:0x59d2: the first half of a move of ships between two fleets waits at DS:0x276e */
@@ -352,7 +358,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_DAT_1110_09d3 (*(uint8_t *)LINN(0x09d3))
 /* seg03.c read_batch_file_name: 34:0x03b6(DS:0x09e2) gives the size */
 #define g_batch_file_handle_maybe (*(uint16_t *)LINN(0x09e2))
-#define g_DAT_1110_09ea (*(uint32_ua *)LINN(0x09ea))
+/* 15:0x39d4: far pointer into the text of the definition file, behind the name of the game file, while the game is made; 0 = nothing left */
+#define g_definition_rest_maybe (*(uint32_ua *)LINN(0x09ea))
 #define g_DAT_1110_0a72 (*(uint16_t *)LINN(0x0a72))
 #define g_DAT_1110_0a74 (*(uint16_t *)LINN(0x0a74))
 #define g_s__Deceased__1110_0a80 ((uint8_t *)LINN(0x0a80))
@@ -438,7 +445,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_production_list (*(uint32_ua *)LINN(0x0cd2))
 /* 26:0x0f3a stores the window of the production dialog while it is open, else 0 */
 #define g_production_dialog (*(uint16_t *)LINN(0x0cd6))
-#define g_DAT_1110_0cd8 (*(uint16_t *)LINN(0x0cd8))
+/* seg26.c: 1 while the production dialog runs; 11:0x4d26 then repaints instead of scrolling */
+#define g_production_dialog_running (*(uint16_t *)LINN(0x0cd8))
 #define g_DAT_1110_0cdc (*(uint16_t *)LINN(0x0cdc))
 #define g_s__Auto_Build__1110_0cde ((uint8_t *)LINN(0x0cde))
 #define g_s__downgrade__1110_0cec ((uint8_t *)LINN(0x0cec))
@@ -450,10 +458,12 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_tech_pending_flag_maybe (*(uint16_t *)LINN(0x0d3e))
 #define g_DAT_1110_0d74 (*(uint32_t *)LINN(0x0d74))
 #define g_DAT_1110_0d78 (*(uint32_t *)LINN(0x0d78))
-#define g_DAT_1110_0da0 (*(uint16_t *)LINN(0x0da0))
-#define g_DAT_1110_0da2 (*(uint16_t *)LINN(0x0da2))
-#define g_DAT_1110_0dbc (*(uint32_t *)LINN(0x0dbc))
-#define g_DAT_1110_0dc0 (*(uint32_t *)LINN(0x0dc0))
+/* first segment of heap 11 (DS_HEAP_HEADS[11]), which holds the recordings of the battles: 14:0x27d4 and 29:0x01c2 walk it */
+#define g_battle_heap (*(uint32_t *)LINN(0x0da0))
+/* far pointer to the first battle recording: 14:0x0508 allocates it from heap 11 */
+#define g_battles (*(uint32_t *)LINN(0x0dbc))
+/* far pointer behind the last battle recording, where the end mark 0xffff goes: 14:0x0508 */
+#define g_battles_end (*(uint32_t *)LINN(0x0dc0))
 #define g_DAT_1110_0dc4 (*(uint32_t *)LINN(0x0dc4))
 #define g_DAT_1110_0dc8 (*(uint32_t *)LINN(0x0dc8))
 #define g_DAT_1110_0dcc (*(uint16_t *)LINN(0x0dcc))
@@ -567,7 +577,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_DAT_1110_16ca (*(uint32_ua *)LINN(0x16ca))
 #define g_DAT_1110_16ce (*(uint16_t *)LINN(0x16ce))
 #define g_DAT_1110_16d0 (*(uint16_t *)LINN(0x16d0))
-#define g_DAT_1110_16d2 (*(uint16_t *)LINN(0x16d2))
+/* the field +0x18 of the third report record DS:0x16ba (after those of the planets and the own fleets), 0 when it has to be sorted again: 14:0x2992 */
+#define g_other_fleet_report_sorted (*(uint16_t *)LINN(0x16d2))
 #define g_DAT_1110_16f0 (*(uint16_t *)LINN(0x16f0))
 #define g_DAT_1110_16f2 (*(uint16_t *)LINN(0x16f2))
 #define g_DAT_1110_16fa (*(uint16_t *)LINN(0x16fa))
@@ -575,7 +586,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_DAT_1110_1700 (*(uint32_t *)LINN(0x1700))
 #define g_DAT_1110_1704 (*(uint16_t *)LINN(0x1704))
 #define g_DAT_1110_1706 (*(uint16_t *)LINN(0x1706))
-#define g_DAT_1110_1708 (*(uint16_t *)LINN(0x1708))
+/* the field +0x18 of the fourth report record DS:0x16f0, 0 when it has to be sorted again: 14:0x2992 */
+#define g_battle_report_sorted (*(uint16_t *)LINN(0x1708))
 /* 9:0x80da writes these far tables of ScoreRecord as blocks 45, 32:0x1a0e draws them */
 #define g_score_history ((uint32_ua *)LINN(0x1726))
 /* seg01.c load_fields tables 0x164e/0x1684/0x16ba/0x16f0; seg04.c compares DS:0x1766 with them */
@@ -971,7 +983,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 /* seg01.c procs table: MakeProcInstance of 10:0x674e FAKEEDITPROC (docs/functions.csv); freed by seg03.c release_all_resources */
 #define g_fake_edit_proc_instance (*(uint32_ua *)LINN(0x27b2))
 #define g_DAT_1110_27b6 (*(uint32_ua *)LINN(0x27b6))
-#define g_DAT_1110_27ba (*(uint16_t *)LINN(0x27ba))
+/* 10:0x4196: near pointer to the buttons and gauges of the transfer dialog */
+#define g_cargo_spots (*(uint16_t *)LINN(0x27ba))
 /* seg01.c procs table: MakeProcInstance of 13:0x14bc FAKECOMBOPROC; seg13.c TBWNDPROC subclasses the zoom combo box (DS:0x18be) with it */
 #define g_fake_combo_proc_instance (*(uint32_ua *)LINN(0x27be))
 /* seg01.c reads the Misc entry 0x76a of the ini file; 8:0xb1ec tries it first */
@@ -996,10 +1009,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_merge_fleet_count (*(uint16_t *)LINN(0x27f2))
 /* seg01.c HistoryInfo: day number 31 * (12 * year + month) + day stored in DS:0x27f4; seg04.c save_settings writes it */
 #define g_history_day (*(uint16_t *)LINN(0x27f4))
-/* 1:init blue, dark green and yellow brushes: the bars of the three minerals (11:0x0b46) */
+/* 1:init: the brushes of the bars of the three minerals, the colonists (white) and the fuel (red); indexes are CARGO_* kinds */
 #define g_mineral_brushes ((uint16_t *)LINN(0x27f6))
-#define g_DAT_1110_27fc (*(uint16_t *)LINN(0x27fc))
-#define g_DAT_1110_27fe (*(uint16_t *)LINN(0x27fe))
 #define g_DAT_1110_2800 (*(uint32_t *)LINN(0x2800))
 #define g_DAT_1110_2804 (*(uint16_t *)LINN(0x2804))
 /* seg03.c PostMessage(DS:0x2806 */
@@ -1008,18 +1019,17 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_DAT_1110_280a (*(uint16_t *)LINN(0x280a))
 #define g_DAT_1110_2816 (*(uint16_t *)LINN(0x2816))
 #define g_DAT_1110_2818 (*(uint8_t *)LINN(0x2818))
-/* seg03.c 3:0x054c: system colour 18 (COLOR_BTNTEXT) cached in DS:0x2870 */
-#define g_color_btntext (*(uint16_t *)LINN(0x2870))
-/* seg03.c 3:0x054c: high word of the COLORREF of colour 18 (BTNTEXT) written at DS:0x2870/0x2872 */
-#define g_color_btntext_high_maybe (*(uint16_t *)LINN(0x2872))
-#define g_DAT_1110_2874 (*(uint16_t *)LINN(0x2874))
+/* the COLORREF of COLOR_BTNTEXT; 11:0x44bc pushes the dword for SetTextColor */
+#define g_color_btntext (*(uint32_t *)LINN(0x2870))
+/* 10:0x319a: near pointer to the slots of the listed designs */
+#define g_listed_designs (*(uint16_t *)LINN(0x2874))
 #define g_DAT_1110_2876 (*(uint32_ua *)LINN(0x2876))
 #define g_DAT_1110_287a (*(uint16_t *)LINN(0x287a))
 #define g_DAT_1110_287c (*(uint16_t *)LINN(0x287c))
-/* seg01.c load_res(0x4f); only checked non-zero (seg01.c) and freed (seg03.c). Game meaning unknown: no code in src/ reads it */
-#define g_res_handle_4f (*(uint16_t *)LINN(0x287e))
-/* seg01.c load_res(0x50); only checked non-zero (seg01.c) and freed (seg03.c). Game meaning unknown: no code in src/ reads it */
-#define g_res_handle_50 (*(uint16_t *)LINN(0x2880))
+/* 10:0x2d28: bitmap with the 32 emblems of the players, 8 x 8 pixels each */
+#define g_small_emblems (*(uint16_t *)LINN(0x287e))
+/* 10:0x2d28: bitmap with the 32 emblems of the players, 16 x 16 pixels each */
+#define g_emblems (*(uint16_t *)LINN(0x2880))
 #define g_DAT_1110_2882 (*(uint16_t *)LINN(0x2882))
 /* seg06.c 6:paint: bitmap DS:0x5a54 and its mask DS:0x2884 */
 #define g_bitmap_msg_icons_mask (*(uint16_t *)LINN(0x2884))
@@ -1031,7 +1041,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_color_brush_colors ((uint32_t *)LINN(0x288c))
 /* 1:0x0000 makes this brush with the colour 0x7f007f */
 #define g_brush_purple (*(uint16_t *)LINN(0x290c))
-#define g_DAT_1110_290e (*(uint16_t *)LINN(0x290e))
+/* 15:0x4928, 15:0x6ab2: near pointer to the race the player made for the new game (struct Player), the entry behind the standard races */
+#define g_own_race_at (*(uint16_t *)LINN(0x290e))
 /* stars.h BlockHeader.word read at DS:0x2910 by 14:0x305a; seg06.c load_player_messages masks type and length. Also covers the used offsets DS:0x2911 (no label of their own; pass 2 reaches them through this macro) */
 #define g_block_header_word (*(uint16_t *)LINN(0x2910))
 /* the 13 buttons of the panes in the order of the texts 0x19b to 0x1a7; 9:0x0000 creates them */
@@ -1229,7 +1240,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 /* seg03.c 3:0x054c: system colour 8 cached in DS:0x4AC0; seg13.c tooltip text colour. Also covers the used offsets DS:0x4ac2 (no label of their own; pass 2 reaches them through this macro) */
 #define g_color_windowtext (*(uint32_t *)LINN(0x4ac0))
 #define g_DAT_1110_4ac4 (*(uint16_t *)LINN(0x4ac4))
-#define g_DAT_1110_4ac6 (*(uint16_t *)LINN(0x4ac6))
+/* 28:0x0000: near pointer to the race wizard's layout in its stack frame */
+#define g_race_wizard_layout (*(uint16_t *)LINN(0x4ac6))
 /* seg01.c cursors table, resource 0x108; seg05.c MINEWNDPROC WM_SETCURSOR shows it outside the cycle-button strip (zone 9) */
 #define g_cursor_info_panel (*(uint16_t *)LINN(0x4ac8))
 #define g_DAT_1110_4aca (*(uint32_ua *)LINN(0x4aca))
@@ -1366,13 +1378,14 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_DAT_1110_4c7c (*(uint32_t *)LINN(0x4c7c))
 /* 1:init LoadCursor ScannerCur */
 #define g_cursor_scanner (*(uint16_t *)LINN(0x4c80))
-#define g_DAT_1110_4c82 (*(uint16_t *)LINN(0x4c82))
+/* 10:0x319a: near pointer to the two CargoSide records of the transfer dialog */
+#define g_cargo_sides (*(uint16_t *)LINN(0x4c82))
 /* seg04.c WM_COMMAND 0x3a98..0x3afb: DS:0x4c84 = id - 0x3a98 (a recent-file slot) */
 #define g_recent_file_slot (*(uint16_t *)LINN(0x4c84))
 /* seg13.c 13:tooltip_update: DS:0x4d86 = width */
 #define g_tooltip_width (*(uint16_t *)LINN(0x4d86))
-#define g_DAT_1110_4d88 (*(uint16_t *)LINN(0x4d88))
-#define g_DAT_1110_4d8a (*(uint16_t *)LINN(0x4d8a))
+/* 10:0x2d28: five bitmaps with 32 ship pictures of 64 x 64 pixels each; the fourth is also g_palette_source_maybe */
+#define g_ship_pictures ((uint16_t *)LINN(0x4d88))
 /* seg01.c fn_01_0000: 8:0xa910(DS:0x4d8e) builds the palette DS:0x54f8 */
 #define g_palette_source_maybe (*(uint16_t *)LINN(0x4d8e))
 /* seg01.c pattern_brush(string 0x60a); seg04.c FRAMEWNDPROC WM_LBUTTONDOWN selects it while a panel divider is dragged */
@@ -1399,7 +1412,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_DAT_1110_4daa (*(uint16_t *)LINN(0x4daa))
 #define g_DAT_1110_4dac (*(uint16_t *)LINN(0x4dac))
 #define g_DAT_1110_4dae (*(uint16_t *)LINN(0x4dae))
-#define g_DAT_1110_4db0 (*(uint16_t *)LINN(0x4db0))
+/* 10:0x4196: how many records g_cargo_spots has */
+#define g_cargo_spot_count (*(uint16_t *)LINN(0x4db0))
 /* 14:0x305a (read_block) puts the data of a block of a game file here; 9:0x5db4 builds orders here */
 #define g_block_data (*(uint8_t *)LINN(0x4db2))
 #define g_DAT_1110_4db4 (*(uint8_t *)LINN(0x4db4))
@@ -1444,7 +1458,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_ai_threshold_2 (*(uint8_t *)LINN(0x5342))
 /* seg19.c:1021, seg17.c:1450 and :2756: min(DS:0x5342 / 2 - 1, 3) */
 #define g_ai_threshold_3 (*(uint8_t *)LINN(0x5343))
-#define g_DAT_1110_5344 (*(uint16_t *)LINN(0x5344))
+/* 10:0x2d28: bitmaps with 32 ship pictures of 32 x 32 pixels each */
+#define g_small_ship_pictures ((uint16_t *)LINN(0x5344))
 #define g_DAT_1110_534e (*(uint8_t *)LINN(0x534e))
 #define g_DAT_1110_534f (*(uint8_t *)LINN(0x534f))
 #define g_DAT_1110_5352 (*(uint8_t *)LINN(0x5352))
@@ -1509,7 +1524,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_DAT_1110_5406 (*(uint16_t *)LINN(0x5406))
 /* 8:0x0000 saves the two random seeds here, 8:0x8654 takes them back */
 #define g_random_state_stack ((uint32_t *)LINN(0x541c))
-#define g_DAT_1110_543c (*(uint16_t *)LINN(0x543c))
+/* 10:0x319a: how many ship designs the transfer dialog lists when it moves ships */
+#define g_listed_design_count (*(uint16_t *)LINN(0x543c))
 /* seg01.c CreateRectRgn(-10,-10,2000,2000) stored in DS:0x543e */
 #define g_region_huge (*(uint16_t *)LINN(0x543e))
 /* the PlanetProdLB list box; 9:0x0000, 9:0x1d64 */
@@ -1532,7 +1548,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_DAT_1110_5478 (*(uint32_t *)LINN(0x5478))
 /* 8:0xa4ae: the brushes, one for each colour */
 #define g_color_brushes ((uint16_t *)LINN(0x54a8))
-#define g_DAT_1110_54e8 (*(uint16_t *)LINN(0x54e8))
+/* 11:0x5b26 sets it while a waypoint is dragged */
+#define g_cursor_closed_grab (*(uint16_t *)LINN(0x54e8))
 #define g_DAT_1110_54ea (*(uint8_t *)LINN(0x54ea))
 /* 11:0x3638 bit per design slot: only these ships are counted when the design filter of the view is on */
 #define g_filter_own_designs (*(uint16_t *)LINN(0x54ec))
@@ -1555,7 +1572,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_hwnd_msg_long_edit (*(uint16_t *)LINN(0x54fe))
 #define g_DAT_1110_5500 (*(uint16_t *)LINN(0x5500))
 #define g_DAT_1110_5502 (*(uint16_t *)LINN(0x5502))
-#define g_DAT_1110_5504 (*(uint16_t *)LINN(0x5504))
+/* 28:0x0000 stores its second argument here; not 0 = the values are shown and cannot be changed (15:0x4efe disables its controls) */
+#define g_race_wizard_view_only (*(uint16_t *)LINN(0x5504))
 #define g_DAT_1110_5506 (*(uint16_t *)LINN(0x5506))
 /* 6:0x841c: one bit per message id: the player does not want to see it */
 #define g_message_filter ((uint8_t *)LINN(0x5508))
@@ -1573,8 +1591,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_DAT_1110_5640 (*(uint16_t *)LINN(0x5640))
 #define g_DAT_1110_5642 (*(uint16_t *)LINN(0x5642))
 #define g_DAT_1110_5644 (*(uint16_t *)LINN(0x5644))
-#define g_DAT_1110_5646 (*(uint16_t *)LINN(0x5646))
-#define g_DAT_1110_5648 (*(uint16_t *)LINN(0x5648))
+/* 15:0x39d4: far pointer to the end of the definition file's text */
+#define g_definition_end (*(uint32_ua *)LINN(0x5646))
 #define g_DAT_1110_564a (*(uint16_t *)LINN(0x564a))
 /* 8:0xb6b6: volume labels, their dates and the sizes of the hard disks C: and D: */
 #define g_computer_id ((uint8_t *)LINN(0x564c))

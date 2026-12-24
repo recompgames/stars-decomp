@@ -2312,7 +2312,6 @@ enum {
 struct CargoChange { uint16_t id, kind; int32_t amount[CARGO_KINDS]; };
 struct ShipsChange { uint16_t id, kind; int16_t count[FLEET_DESIGN_SLOTS]; };
 /* The data of the orders. kinds: the OBJECT_* kind of `from` in the low half, that of `to` in the high half. which: one bit per amount that follows. */
-struct CargoOrder { uint16_t from, to; uint8_t kinds, which, amounts[CARGO_KINDS * sizeof(int32_t)]; };
 struct ShipsOrder { uint16_t from, to; uint8_t kinds; uint16_t which; int16_t counts[FLEET_DESIGN_SLOTS]; };
 struct WaypointOrder { uint16_t fleet, number; struct Waypoint waypoint; };
 struct ValueOrder { uint16_t id, value; };
@@ -3147,14 +3146,14 @@ static bool change_battle_plan(uint32_t order_at)
 {
   enum { NUMBER_SHIFT = 4, LAST_TACTIC = 6, LAST_TARGET = 8 };
   const struct BattlePlan *order = FAR_AT(struct BattlePlan, order_at);
-  uint16_t number = order->fld_00 >> NUMBER_SHIFT;
+  uint16_t number = order->owner_and_number >> NUMBER_SHIFT;
   bool deleted = (order->flags & BATTLE_PLAN_FLAG_DEFAULT_NAME) != 0;
-  if ((order->fld_00 & 15) != g_current_player || g_battle_plan_counts[g_current_player] < number) return deleted;
+  if ((order->owner_and_number & 15) != g_current_player || g_battle_plan_counts[g_current_player] < number) return deleted;
   if (deleted) {
     CALL(delete_battle_plan, number, 0);
     return true;
   }
-  if ((order->flags & 15) > LAST_TACTIC || (order->fld_02 & 15) > LAST_TARGET || order->fld_02 >> 4 > LAST_TARGET) return false;
+  if ((order->flags & 15) > LAST_TACTIC || (order->targets & 15) > LAST_TARGET || order->targets >> 4 > LAST_TARGET) return false;
   if (g_battle_plan_counts[g_current_player] == number) g_battle_plan_counts[g_current_player]++;
   CALL(read_battle_plan, ARG32(order_at), ARG32(NEAR_AT(uint32_ua, DS_BATTLE_PLAN_PTRS + g_current_player * sizeof(uint32_t)) + number * sizeof(struct BattlePlan)), number);
   return true;
@@ -3289,17 +3288,17 @@ uint16_t replay_orders(void)
 }
 
 /* for_each_order: call a function for every order of the log until it answers 0.
- * Tag: 9:0x8432 FUN_1040_8432, FAR CDECL (function: far pointer to a CDECL function (order: far pointer, kind, length, id, amounts), id, amounts: far
- * pointer, both only handed on); no result. */
+ * Tag: 9:0x8432 FUN_1040_8432, FAR CDECL (function: far pointer to a CDECL function (order: far pointer, kind, length, thing, id), thing: far
+ * pointer, id, both only handed on); no result. */
 DECOMP(9, 0x8432, for_each_order, FAR_CDECL)
-void for_each_order(uint32_t function, uint16_t id, uint32_t amounts)
+void for_each_order(uint32_t function, uint32_t thing, uint16_t id)
 {
   enum { FRAME = 4 };
   FRAME_ENTER_REGS(FRAME, 2);
   int16_t at = 0;
   while ((int16_t)g_order_log_length > at) {
     uint16_t header = order_at((uint16_t)at);
-    uint16_t more = (uint16_t)CALL_AT(function, ARG32(g_order_log + (uint16_t)at + HEADER_SIZE), BLOCK_TYPE(header), BLOCK_SIZE(header), id, ARG32(amounts));
+    uint16_t more = (uint16_t)CALL_AT(function, ARG32(g_order_log + (uint16_t)at + HEADER_SIZE), BLOCK_TYPE(header), BLOCK_SIZE(header), ARG32(thing), id);
     if (more == 0) break;
     at = (int16_t)(at + BLOCK_SIZE(order_at((uint16_t)at)) + HEADER_SIZE);
   }
@@ -3379,7 +3378,7 @@ uint16_t load_orders(uint16_t name)
   g_order_log_length = 0;
   g_last_order_at = NO_ORDER;
   g_catch_buffer = bp_near(CATCH_AT);
-  if (CALL16(catch_errors, g_catch_buffer) != 0) {
+  if (CATCH_ERRORS(g_catch_buffer)) {
     g_catch_buffer = catcher;
     answer = g_file_in_memory == 0 && g_batch_file_handle_maybe == NO_FILE;
     if (g_file_in_memory != 0) release_file_in_memory(*resource);
@@ -3453,11 +3452,12 @@ uint16_t check_orders_file(uint16_t player, uint16_t error)
 {
   enum { FRAME = 26, CATCH_AT = -26, ORDERS_FILE = 1, OPEN_READ = 32, NOT_FOUND = 4 };
   FRAME_ENTER(FRAME);
-  uint16_t catcher = g_catch_buffer, whole = 1;
+  uint16_t catcher = g_catch_buffer;
+  volatile uint16_t whole = 1;
   g_order_log_length = 0;
   g_last_order_at = NO_ORDER;
   g_catch_buffer = bp_near(CATCH_AT);
-  if (CALL16(catch_errors, g_catch_buffer) != 0) {
+  if (CATCH_ERRORS(g_catch_buffer)) {
     g_catch_buffer = catcher;
     if (g_batch_file_handle_maybe != NO_FILE) {
       CALL(close_read_file);
@@ -3510,7 +3510,7 @@ uint16_t save_orders(uint16_t name, uint16_t player)
   }
   uint16_t catcher = g_catch_buffer;
   g_catch_buffer = bp_near(CATCH_AT);
-  if (CALL16(catch_errors, g_catch_buffer) != 0) {
+  if (CATCH_ERRORS(g_catch_buffer)) {
     g_catch_buffer = catcher;
     CALL(close_read_file);
     FRAME_LEAVE();
@@ -3548,9 +3548,10 @@ uint16_t write_tutorial_file(uint16_t number)
   enum { FRAME = 56, NAME_AT = -56, CATCH_AT = -26, RESOURCE_AT = -8, NO_SUCH_TURN = 2, SECOND_SET = 32, HOST_FILE = 37, TUTORIAL_NAME = 482,
          FIRST_FILES = 10003, FIRST_TYPE = 10002, SECOND_FILES = 10005, SECOND_TYPE = 10004, DS_DOT_HST = 2422, DS_DOT_M1 = 2427 };
   FRAME_ENTER_REGS(FRAME, 2);
-  uint16_t *resource = &BP_LOCAL(uint16_t, RESOURCE_AT), catcher = g_catch_buffer, answer = 0;
+  uint16_t *resource = &BP_LOCAL(uint16_t, RESOURCE_AT), catcher = g_catch_buffer;
+  volatile uint16_t answer = 0;
   g_catch_buffer = bp_near(CATCH_AT);
-  if (CALL16(catch_errors, g_catch_buffer) != 0) {
+  if (CATCH_ERRORS(g_catch_buffer)) {
     g_catch_buffer = catcher;
     if (g_file_in_memory != 0) release_file_in_memory(*resource);
     else if (g_batch_file_handle_maybe == NO_FILE) answer = 1;
@@ -3639,7 +3640,7 @@ uint16_t write_history_file(uint16_t player)
   }
   uint16_t catcher = g_catch_buffer;
   g_catch_buffer = bp_near(CATCH_AT);
-  if (CALL16(catch_errors, g_catch_buffer) != 0) {
+  if (CATCH_ERRORS(g_catch_buffer)) {
     g_catch_buffer = catcher;
     CALL(close_read_file);
     FRAME_LEAVE();

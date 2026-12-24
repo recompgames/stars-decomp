@@ -1200,7 +1200,7 @@ void update_fleet_waypoints(void)
     if ((int16_t)rd16(fs, (uint16_t)(fo + 0x62)) <= 1) continue;
     uint16_t owner = rd16(fs, (uint16_t)(fo + 2)), id = rd16(fs, fo);
     if ((rd8(fs, (uint16_t)(fo + 5)) & 0x80) != 0) {
-      (void)CALL_ORIG(10, 0x6230, FAR_CDECL, 4, fo, fs, 1, 0);
+      CALL(remove_waypoint, fo, fs, 1, 0);
       post_message(owner, 0x137, id, 0, 0, 0, 0, 0, 0);
       continue;
     }
@@ -1242,7 +1242,7 @@ void update_fleet_waypoints(void)
     uint16_t flag;
     if ((rd8(ls, (uint16_t)(lo + 0x1c)) & 0x0f) == 7 && (rd8(ls, (uint16_t)(lo + 0x1d)) & 0x0f) == 2) flag = 0;
     else flag = (uint16_t)((rd8(fs, (uint16_t)(fo + 5)) & 2) >> 1);
-    (void)CALL_ORIG(10, 0x6230, FAR_CDECL, 4, fo, fs, 1, flag);
+    CALL(remove_waypoint, fo, fs, 1, flag);
     if (rd16(fs, (uint16_t)(fo + 0x62)) != 1) continue;
     /* one waypoint left: the task of waypoint 0 */
     list = rd32(fs, (uint16_t)(fo + 0x64));
@@ -1341,7 +1341,7 @@ void route_fleet_from_planet(uint32_t fleet, uint32_t planet)
     if (rd16(FP_SEG(entry), (uint16_t)(FP_OFF(entry) + 0x34)) != 0) {
       speed = 9;
       for (;;) {
-        int32_t cost = (int32_t)CALL_ORIG(10, 0x6312, FAR_CDECL, 7, off, seg, 0, (uint16_t)speed, 0xffff, 0xffff, 1);
+        int32_t cost = (int32_t)CALL(fleet_range, off, seg, 0, (uint16_t)speed, 0xffff, 0xffff, 1);
         if (cost >= need) break;
         speed--;
         if (!(speed > 0)) break;
@@ -1359,7 +1359,7 @@ void route_fleet_from_planet(uint32_t fleet, uint32_t planet)
       }
     }
     while (speed != 0) {
-      int32_t cost = (int32_t)CALL_ORIG(10, 0x6312, FAR_CDECL, 7, off, seg, 0, (uint16_t)speed, (uint16_t)need, (uint16_t)((uint32_t)need >> 16), 0);
+      int32_t cost = (int32_t)CALL(fleet_range, off, seg, 0, (uint16_t)speed, (uint16_t)need, (uint16_t)((uint32_t)need >> 16), 0);
       if ((int32_t)rd32(seg, (uint16_t)(off + 0x5c)) >= cost) break;
       speed--;
     }

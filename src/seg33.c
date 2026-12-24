@@ -134,7 +134,7 @@ void fn_33_015a(uint16_t off, uint16_t seg)
 }
 
 /* 33:0x0000 (Ghidra FUN_1100_0000), 346 bytes. ENTER 0x18,0; PUSH DI; PUSH SI.
- * fn_33_0000(player, kind): FAR CDECL, player at [BP+6], kind at [BP+8]. Inserts a new, zeroed
+ * create_map_object(player, kind): FAR CDECL, player at [BP+6], kind at [BP+8]. Inserts a new, zeroed
  * map object into the sorted array and returns its far pointer (DX:AX). The key is
  * ((player << 9) & 0x1E00) | (kind << 13) in the top three bits, plus a serial in bits 0-8: when
  * records with the same key (ignoring the serial) exist the serial is bumped past theirs. With
@@ -142,8 +142,8 @@ void fn_33_015a(uint16_t off, uint16_t seg)
  * grows by 10 records whenever the capacity DS:0x1894 is not above the count: from nothing it
  * calls 12:0x0232 (heap 10), else 12:0x03ec; the records from the insert position on move up by
  * one record (34:0x0c98). The new record is copied into place (18 bytes, 4 dwords and a word). */
-DECOMP(33, 0x0000, fn_33_0000, FAR_CDECL)
-uint32_t fn_33_0000(int16_t player, int16_t kind)
+DECOMP(33, 0x0000, create_map_object, FAR_CDECL)
+uint32_t create_map_object(int16_t player, int16_t kind)
 {
   FRAME_ENTER_REGS(0x18, 2);
   if ((int16_t)g_map_object_count >= 0xfd2) {
@@ -218,7 +218,7 @@ uint32_t fn_33_0000(int16_t player, int16_t kind)
 }
 
 /* 33:0x0456 (Ghidra FUN_1100_0456), 747 bytes. ENTER 0x20,0; PUSH DI; PUSH SI.
- * fn_33_0456(obj): FAR CDECL, far pointer to a map object at [BP+6]; returns AX. Checks the
+ * map_place_crowding(obj): FAR CDECL, far pointer to a map object at [BP+6]; returns AX. Checks the
  * position (x = word +2, y = word +4) where a new minefield may go. 0xF means "not allowed": x or
  * y below 1000 or above the universe limit DS:0x74 * 400 + 0x578, another map object, a planet
  * (DS:0x31BA), or a fleet (DS:0xBA, Fleet +8) on exactly that position (the object itself does not
@@ -229,8 +229,8 @@ uint32_t fn_33_0000(int16_t player, int16_t kind)
  * 0xE1, 0x384; planets 0x19, 0x64, 0x190 and the limit 0x310. The distance is dx*dx + dy*dy in
  * 32 bits compared the way the original does: the high word as a signed int16, the low word
  * unsigned. */
-DECOMP(33, 0x0456, fn_33_0456, FAR_CDECL)
-uint16_t fn_33_0456(uint32_t obj)
+DECOMP(33, 0x0456, map_place_crowding, FAR_CDECL)
+uint16_t map_place_crowding(uint32_t obj)
 {
   FRAME_ENTER_REGS(0x20, 2);
   uint16_t poff = FP_OFF(obj), pseg = FP_SEG(obj);

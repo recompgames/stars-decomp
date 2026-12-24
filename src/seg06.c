@@ -584,7 +584,7 @@ void visit_message_planets(uint16_t player)
       if (hit) {
         uint32_t r = CALL(planet_by_id, planet);
         L16(-2) = (uint16_t)(r >> 16);
-        if (r != 0) (void)CALL_ORIG(14, 0x51cc, FAR_CDECL, 4, (uint16_t)r, (uint16_t)(r >> 16), player, 3);
+        if (r != 0) CALL(show_planet_to_player, (uint16_t)r, (uint16_t)(r >> 16), player, 3);
       }
     }
     seg = L16(-8);
@@ -863,7 +863,7 @@ uint16_t load_player_messages(void)
     }
     L16(-0xe) = di;
     L16(-2) = bx;
-    (void)CALL_ORIG(14, 0x305a, FAR_CDECL, 0);
+    CALL(read_block);
     bx = L16(-2);
     di = L16(-0xe);
   }
@@ -918,7 +918,7 @@ uint16_t load_player_messages(void)
     L16(-6) = sb;
     L16(-2) = dx;
   }
-  if ((uint16_t)CALL_ORIG(34, 0x0800, FAR_CDECL, 1, bpoff(-0x28)) != 0) {
+  if (CATCH_ERRORS(bpoff(-0x28))) {
     dwr16(0x006e, L16(-2));
     L16(-0x16) = 1;
     goto L8619;
@@ -935,7 +935,7 @@ uint16_t load_player_messages(void)
       dwr16(0x0ac4, (uint16_t)(drd16(0x0ac4) + 1));
     }
   L8619:
-    (void)CALL_ORIG(14, 0x305a, FAR_CDECL, 0);
+    CALL(read_block);
   }
   dwr16(0x0ab6, 0xffff);
   uint16_t r = call6_1(0x6ef4, 0);
@@ -2339,8 +2339,8 @@ L0a50: /* goto */
       if (r == 0) goto L0a27;
       L32(-0x24) = rd32((uint16_t)(r >> 16), (uint16_t)((uint16_t)r + 2));
       L16(-0x20) = 8;
-      (void)CALL_ORIG(11, 0x62f2, FAR_CDECL, 2, bpoff(-0x24), 0);
-      (void)CALL_ORIG(11, 0x5142, FAR_CDECL, 3, L16(-0x24), L16(-0x22), 1);
+      CALL(select_place, bpoff(-0x24), 0);
+      CALL(scroll_map_to, L16(-0x24), L16(-0x22), 1);
       goto L0a27;
     }
     case 11:

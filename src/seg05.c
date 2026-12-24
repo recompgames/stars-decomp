@@ -758,11 +758,11 @@ void popup_things_at_place(uint16_t hwnd, uint32_t pt)
     uint32_t rec = CALL(planet_by_id, si);
     mine = rd16((uint16_t)(rec >> 16), (uint16_t)((uint16_t)rec + 2)) == drd16(0x014c);
   }
-  (void)CALL_ORIG(11, 0x62f2, FAR_CDECL, 2, (uint16_t)(rt_bp - 0x26), 2);
+  CALL(select_place, (uint16_t)(rt_bp - 0x26), 2);
   if (mine) {
-    (void)CALL_ORIG(11, 0x4eaa, FAR_CDECL, 2, 0, 0);
+    CALL(show_selection_marks, 0, 0);
     (void)CALL(select_object, kind, si);
-    (void)CALL_ORIG(11, 0x4eaa, FAR_CDECL, 2, 0, 1);
+    CALL(show_selection_marks, 0, 1);
   }
   FRAME_LEAVE();
 }
@@ -1036,11 +1036,11 @@ l_2fc8:
     }
 l_2f77:
     if (di == 0 || drd16(0x4b74) != 2) LW(-0xe) = drd16(0x4b88);
-    (void)CALL_ORIG(11, 0x62f2, FAR_CDECL, 2, BPN(-0x1a), 2);
+    CALL(select_place, BPN(-0x1a), 2);
     if (di == 0) goto done;
-    (void)CALL_ORIG(11, 0x4eaa, FAR_CDECL, 2, 0, 0);
+    CALL(show_selection_marks, 0, 0);
     (void)CALL(select_object, LW(-0x16), LW(-6));
-    (void)CALL_ORIG(11, 0x4eaa, FAR_CDECL, 2, 0, 1);
+    CALL(show_selection_marks, 0, 1);
     goto done;
   }
   case 10: {
@@ -1229,7 +1229,7 @@ static void panel_fleet(uint16_t hdc, uint16_t rect)
   (void)SelectObject(hdc, old_brush);
   uint32_t fleet = rd32(drd16(0x00bc), U16((uint16_t)(drd16(0x4b86) << 2) + drd16(0x00ba)));
   uint16_t fo = (uint16_t)fleet, fs = (uint16_t)(fleet >> 16);
-  (void)CALL_ORIG(10, 0x2d28, FAR_CDECL, 11, fo, fs, hdc, U16(si + 2), U16(di + 2), 0, 0xffff, 0, 0, 0xffff, 0);
+  CALL(draw_fleet_picture, fo, fs, hdc, U16(si + 2), U16(di + 2), 0, 0xffff, 0, 0, 0xffff, 0);
   uint16_t player = U16((rd8(fs, U16(fo + 1)) & 0x1e) >> 1);
   uint16_t icon = U16((drd8(U16(player * 0xc0 + 0x5a6a)) & 0xf8) >> 3);
   (void)SelectPalette(hdc, drd16(0x54f8), 0);
@@ -1262,9 +1262,9 @@ static void panel_fleet(uint16_t hdc, uint16_t rect)
       (void)TextOut(hdc, I16(drd16(rect) + 0x56), I16(y), SSP(TXTBUF), (int16_t)len1);
       y = U16(y + h + 2);
       (void)TextOut(hdc, I16(drd16(rect) + 0x56), I16(y), DSP(0x5866), (int16_t)len2);
-      (void)CALL_ORIG(10, 0x2ab0, FAR_CDECL, 5, hdc, BPN(-0x4c), fo, fs, 4);
+      CALL(draw_cargo_gauge, hdc, BPN(-0x4c), fo, fs, 4);
       CALL(offset_rect, BPN(-0x4c), 0, U16(h + 4));
-      (void)CALL_ORIG(10, 0x2ab0, FAR_CDECL, 5, hdc, BPN(-0x4c), fo, fs, 5);
+      CALL(draw_cargo_gauge, hdc, BPN(-0x4c), fo, fs, 5);
       y = U16(y + h + 2);
     }
   } else {

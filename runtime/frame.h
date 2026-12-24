@@ -21,6 +21,7 @@
 #ifndef STARS_RUNTIME_FRAME_H
 #define STARS_RUNTIME_FRAME_H
 
+#include <setjmp.h>
 #include <stdint.h>
 
 #include "runtime/mem.h"
@@ -61,5 +62,14 @@ void rt_frame_leave(void);
 uint32_t rt_call_orig(unsigned seg, unsigned off, int conv, int nargs, ...);
 #define CALL_ORIG(seg, off, conv, nargs, ...) rt_call_orig((seg), (off), (conv), (nargs), ##__VA_ARGS__)
 uint32_t rt_call_far(uint32_t fn, int conv, const uint16_t *args, int nargs);
+
+/* CATCH_ERRORS(buffer): set the game's catch point (34:0x0800) in a buffer of the running frame. It is false
+ * when the point is set, and true when an error is thrown (34:0x0825) to it later; the function then goes on from
+ * here, as in the original. Use it only as the condition of an if, because it holds a setjmp. A C local that
+ * changes after it and is read after an error must be volatile. FRAME_LEAVE forgets the points of its frame. */
+#define CATCH_ERRORS(buffer) (CALL16(catch_errors, (buffer)) != 0 || setjmp(*rt_catch_point(buffer)) != 0)
+jmp_buf *rt_catch_point(uint16_t buffer);
+/* Go back to the C function that set this catch point. Returns only when no C function did. */
+void rt_throw(uint16_t buffer);
 
 #endif /* STARS_RUNTIME_FRAME_H */

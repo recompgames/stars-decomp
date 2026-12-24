@@ -175,9 +175,9 @@ static void test_planet_reader_oracle(void) {
   CHECK_EQ(pl->id, 0x123);
   CHECK_EQ(pl->owner, 5);
   CHECK_EQ(pl->info_level, 4);
-  CHECK_EQ(pl->fld_06[0], 0x11);
-  CHECK_EQ(pl->fld_06[1], 0x22);
-  CHECK_EQ(pl->fld_06[2], 0);
+  CHECK_EQ(pl->mineral_fraction_maybe[0], 0x11);
+  CHECK_EQ(pl->mineral_fraction_maybe[1], 0x22);
+  CHECK_EQ(pl->mineral_fraction_maybe[2], 0);
   CHECK_EQ(pl->mineral_concentration_maybe[0], 0x33);
   CHECK_EQ(pl->mineral_concentration_maybe[2], 0x55);
   CHECK_EQ(pl->env_current[0], 0x10);
@@ -259,10 +259,10 @@ static void test_battle_plan_reader_oracle(void) {
   memset(bp, 0xEE, sizeof *bp);
   uint16_t args[5] = {0x4DB2, MEM_SEL_DGROUP, 0x6600, MEM_SEL_DGROUP, 3};
   harness_call(SEG_SEL(14), 0x271A, HCONV_CDECL, args, 5, NULL);
-  CHECK_EQ(bp->fld_00, 0x3B);
+  CHECK_EQ(bp->owner_and_number, 0x3B);
   CHECK_EQ(bp->flags, 0x00);
-  CHECK_EQ(bp->fld_02, 0x12);
-  CHECK_EQ(bp->fld_03, 0x05);
+  CHECK_EQ(bp->targets, 0x12);
+  CHECK_EQ(bp->attack_who, 0x05);
   CHECK_EQ(strcmp((char *)bp->name, "Bomber"), 0);
 }
 
@@ -371,7 +371,7 @@ int main(void) {
     CHECK_EQ(offsetof(struct Planet, env_current), 0x0C);
     CHECK_EQ(offsetof(struct Planet, env_original), 0x0F);
     CHECK_EQ(offsetof(struct Player, research_percent), 0x38); /* 26:0x29da DS:0x5A9C */
-    CHECK_EQ(offsetof(struct Player, fld_0a), 0x0A);          /* 23:0x3b78 DS:0x5A6E */
+    CHECK_EQ(offsetof(struct Player, rank), 0x0A);          /* 23:0x3b78 DS:0x5A6E */
     struct Fleet fl;
     memset(&fl, 0, sizeof fl);
     fl.damage[0] = (uint16_t)((9u << FLEET_DAMAGE_SHIFT) | 40);

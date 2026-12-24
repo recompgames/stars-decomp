@@ -263,14 +263,14 @@ static void select_fleet_for_waypoints(uint32_t fleet)
   (void)CALL(fleet_record_io, 0xffff, 0x4b8c);
 }
 /* Selects the fleet and sets bits of the cursor's first waypoint (flags := (flags & keep) | bits, after the select),
- * then 7:0x153e(0xffff, 0x4b8c). `extra` also sets its two words fld_08 and fld_0a to 5. */
+ * then 7:0x153e(0xffff, 0x4b8c). `extra` also sets its two words patrol_warp and patrol_range to 5. */
 static void select_fleet_with_order(uint32_t fleet, uint16_t keep, uint16_t bits, bool extra)
 {
   (void)CALL(select_object, 2, FL(fleet)->id);
   CURSOR_WP0->flags = (uint16_t)((CURSOR_WP0->flags & keep) | bits);
   if (extra) {
-    CURSOR_WP0->fld_08 = 5;
-    CURSOR_WP0->fld_0a = 5;
+    CURSOR_WP0->patrol_warp = 5;
+    CURSOR_WP0->patrol_range = 5;
   }
   (void)CALL(fleet_record_io, 0xffff, 0x4b8c);
 }

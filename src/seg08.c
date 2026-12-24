@@ -301,10 +301,11 @@ void copy_game_file(uint16_t from, uint16_t to)
 {
   enum { FRAME = 2212, CATCH_AT = -28, OPEN_INFO_AT = -164, BUFFER_AT = -2212, CHUNK = 2048, OPEN_READ_SHARED = 32, CREATE_READ_WRITE = 4114, NO_FILE = 0xffff };
   FRAME_ENTER(FRAME);
-  uint16_t quiet = g_computer_turns_running, catcher = g_catch_buffer, copy = NO_FILE;
+  uint16_t quiet = g_computer_turns_running, catcher = g_catch_buffer;
+  volatile uint16_t copy = NO_FILE;
   g_computer_turns_running = 1;
   g_catch_buffer = bp_near(CATCH_AT);
-  if (CALL16(catch_errors, g_catch_buffer) == 0) {
+  if (!CATCH_ERRORS(g_catch_buffer)) {
     CALL(open_file_to_read, from, OPEN_READ_SHARED);
     copy = OpenFile(ds_far(to), bp_far(OPEN_INFO_AT), CREATE_READ_WRITE);
     if (copy == NO_FILE) {
@@ -1650,7 +1651,7 @@ uint16_t NEWPASSWORDDLG(uint16_t window, uint16_t message, uint16_t wParam, uint
         CALL(log_order, LOG_PASSWORD, sizeof hash, bp_near(HASH_AT));
       } else {
         g_player_password = (uint32_t)hash;
-        if (CALL16(write_password_to_file, DS_GAME_FILE_NAME, NO_PLAYER, 0) != 0) {
+        if (CALL16(write_game_file, DS_GAME_FILE_NAME, NO_PLAYER, 0) != 0) {
           g_password_given = (uint32_t)hash;
         } else {
           CALL(show_message, NOT_WRITTEN, MB_ICONHAND);

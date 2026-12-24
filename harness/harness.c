@@ -665,6 +665,33 @@ int harness_hook_x87_transc(uint32_t lin) {
   return 0;
 }
 
+/* The throw function 34:0x0825, watched behind its first five bytes (MOV BP,SP; MOV AX,[BP+6]): a test double that
+ * takes the whole function's place never comes here, and a switch that a test puts before it does. */
+#define THROW_OFF 0x082Au
+static bool g_thrown;
+static uint16_t g_thrown_to;
+
+static void on_throw(uc_engine *uc, uint64_t addr, uint32_t size, void *ud) {
+  Regs16 r;
+  (void)uc; (void)addr; (void)size; (void)ud;
+  get_regs(&r);
+  g_thrown = true;
+  g_thrown_to = rd16(mem_arena() + desc_base(r.ss) + (uint16_t)(r.bp + 4));
+}
+
+bool harness_take_throw(uint16_t *buffer) {
+  bool thrown = g_thrown;
+  *buffer = g_thrown_to;
+  g_thrown = false;
+  return thrown;
+}
+
+static int hook_throw(void) {
+  uc_hook h;
+  uint32_t at = desc_base(MEM_SEL_SEG(34)) + THROW_OFF;
+  return uc_hook_add(g_uc, &h, UC_HOOK_CODE, (void *)on_throw, NULL, at, at) == UC_ERR_OK ? 0 : -1;
+}
+
 /* The FYL2X and F2XM1 instructions of the original (segment 34; the raw D9 F1 matches in
  * segments 6 and 8 are data, docs/inventory.md). Each is checked against the loaded bytes. */
 static int hook_seg34_transc(void) {
@@ -1159,7 +1186,7 @@ int harness_load(const char *exe_path) {
   /* Not idempotent: the hooks live on g_uc (created by harness_init, not here), so a second
    * harness_load without harness_shutdown adds a second set of hooks; where they land on the same
    * site, each one runs the helper and advances IP again. */
-  if (f.n_segs >= 34 && hook_seg34_transc() != 0) goto done;
+  if (f.n_segs >= 34 && (hook_seg34_transc() != 0 || hook_throw() != 0)) goto done;
   if (f.hdr.auto_data_seg != MEM_SEL_DGROUP >> 3) {
     fail("auto data segment is not segment 35");
     goto done;

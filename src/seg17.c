@@ -421,8 +421,8 @@ void ai_player_turn(uint16_t player, uint16_t type)
                     MK_FP(rt_ss, (uint16_t)(sp0 - 2)));
     rt_sp = sp0;
   }
-  (void)CALL_ORIG(14, 0x2992, FAR_CDECL, 0);
-  if ((uint16_t)CALL_ORIG(14, 0x0508, FAR_CDECL, 2, 0x5764, (uint16_t)(rt_bp - 6)) != 0) {
+  CALL(close_game);
+  if (CALL16(load_game, 0x5764, (uint16_t)(rt_bp - 6)) != 0) {
     if ((drd8((uint16_t)(0x5ab8 + (uint16_t)(drd16(0x014c) * 0xc0))) & 1) == 0) {
       uint32_t r;
       {

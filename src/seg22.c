@@ -155,8 +155,8 @@ static inline struct ShipDesign *design_of(uint32_t designs, uint16_t slot)
 {
   return FAR_REC(struct ShipDesign, FP_SEG(designs), (uint16_t)(FP_OFF(designs) + (uint16_t)(slot * sizeof(struct ShipDesign))));
 }
-/* A design's mask of the players who have seen it (ShipDesign.fld_8b, zeroed when the game is loaded). */
-static inline void design_seen_by(struct ShipDesign *design, uint16_t players) { design->fld_8b |= players; }
+/* A design's mask of the players who have seen it (ShipDesign.seen_by_players, zeroed when the game is loaded). */
+static inline void design_seen_by(struct ShipDesign *design, uint16_t players) { design->seen_by_players |= players; }
 /* Byte +7 of a map object (the high byte of MapObject.packet_target; for a packet bits 2 to 5 are its warp). */
 static inline uint8_t map_object_byte7(uint16_t seg, uint16_t off) { return (uint8_t)(FAR_REC(struct MapObject, seg, off)->packet_target >> 8); }
 /* A double constant of the data segment. */
@@ -797,7 +797,7 @@ static double points_distance(uint32_t from, uint32_t to)
  * warp of the fleet's next waypoint; the distance 0xffffffff means any distance. */
 static uint32_t fleet_fuel_figure(uint32_t fleet, uint16_t warp, uint32_t distance, uint16_t flag)
 {
-  return (uint32_t)CALL_ORIG(10, 0x6312, FAR_CDECL, 7, FP_OFF(fleet), FP_SEG(fleet), 0, warp, (uint16_t)distance, (uint16_t)(distance >> 16), flag);
+  return (uint32_t)CALL(fleet_range, FP_OFF(fleet), FP_SEG(fleet), 0, warp, (uint16_t)distance, (uint16_t)(distance >> 16), flag);
 }
 /* The fleet's maximum fuel: 10:0x292a(fleet, 1). */
 static uint32_t fleet_max_fuel(uint32_t fleet) { return (uint32_t)CALL(fleet_capacity, FP_OFF(fleet), FP_SEG(fleet), 1); }
@@ -1812,7 +1812,7 @@ enum {
   FLEET_SUBJECT_FLAG = 0x8000,          /* or-ed into a fleet id to make the subject of a message "this fleet" */
   FLEET_FLAG_HIT_MINEFIELD = 0x40,      /* Fleet.flags bit 6, set by 22:0x30b6 */
   FLEET_FLAG_FOLLOWS_FLEET = 0x80,      /* Fleet.flags bit 7: the fleet's only waypoint follows another fleet (set here) */
-  WAYPOINT_SPEED_BYTES_maybe = 10,      /* the bytes of a waypoint from fld_08 on (fuel and speed figures?) */
+  WAYPOINT_SPEED_BYTES_maybe = 10,      /* the bytes of a waypoint from patrol_warp on (fuel and speed figures?) */
   FOLLOW_TARGET_FLEET = 2,            /* target kind of a waypoint that follows a fleet */
   FOLLOW_PASSES = 8,                    /* the passes that resolve fleets following fleets that follow fleets */
   PLANET_FLAG_HOME_maybe = 0x04,        /* Planet.flags bit 2: the home planet of a player (cleared for all, then set for the homes) */
@@ -1872,11 +1872,9 @@ static inline uint8_t waypoint_list_capacity_maybe(uint32_t list) { return rd8(F
 static inline void set_design_rating_maybe(struct ShipDesign *design, uint32_t rating) { memcpy(&design->rating, &rating, sizeof rating); }
 
 /* ---- the game's calls ---- */
-static void forget_loaded_game(void) { (void)CALL_ORIG(14, 0x2992, FAR_CDECL, 0); }
+static void forget_loaded_game(void) { CALL(close_game); }
 static void seed_random_maybe(uint32_t seed) { CALL(seed_random, (uint16_t)seed, (uint16_t)(seed >> 16)); }
-static bool load_game_file(uint16_t name, uint16_t extension) { return (uint16_t)CALL_ORIG(14, 0x0508, FAR_CDECL, 2, name, extension) != 0; }
-/* The catch frame of the C runtime (34:0x0800): 0 when it is set, nonzero when a Throw comes back to it. */
-static uint16_t catch_here(uint16_t buffer) { return (uint16_t)CALL_ORIG(34, 0x0800, FAR_CDECL, 1, buffer); }
+static bool load_game_file(uint16_t name, uint16_t extension) { return CALL16(load_game, name, extension) != 0; }
 static void show_progress(uint16_t position) { CALL(set_progress, position); }
 /* The share of a progress step that each of the players and the host file gets: step / (player count + 1). */
 static uint16_t progress_share(uint16_t step) { return (uint16_t)((int16_t)step / (int16_t)(uint16_t)(g_player_count + 1)); }
@@ -2007,7 +2005,7 @@ static void check_orders_keys(void)
     }
     const struct OrdersKey *mine = orders_key(player);
     if (mine->key != ORDERS_KEY_NONE) {
-      if ((uint16_t)CALL_ORIG(14, 0x2bb4, FAR_CDECL, 2, (uint16_t)mine->key, (uint16_t)(mine->key >> 16)) == 0) {
+      if (CALL16(is_serial_number, (uint16_t)mine->key, (uint16_t)(mine->key >> 16)) == 0) {
         *flags = (uint8_t)(*flags | ORDERS_KEY_PROBLEM);
         continue;
       }
@@ -2085,7 +2083,7 @@ static void give_follower_the_route(uint16_t fseg, uint16_t foff, uint16_t tseg,
   }
   struct Waypoint *second = fleet_waypoint(fseg, foff, 1);
   *second = *fleet_waypoint(tseg, toff, 1);
-  memcpy((uint8_t *)second + FLD(struct Waypoint, fld_08), (uint8_t *)fleet_waypoint(fseg, foff, 0) + FLD(struct Waypoint, fld_08), WAYPOINT_SPEED_BYTES_maybe);
+  memcpy((uint8_t *)second + FLD(struct Waypoint, patrol_warp), (uint8_t *)fleet_waypoint(fseg, foff, 0) + FLD(struct Waypoint, patrol_warp), WAYPOINT_SPEED_BYTES_maybe);
   FLEET(fseg, foff)->waypoint_count = 2;
   list = FLEET(fseg, foff)->waypoints;
   FAR_REC(struct WaypointListHdr, FP_SEG(list), FP_OFF(list))->count = 2;
@@ -2304,7 +2302,7 @@ static void write_new_files(const uint8_t *had_no_orders_file)
     const bool host_file = (int16_t)g_player_count <= (int16_t)slot;
     const uint16_t file = host_file ? PLAYER_INDEX_HOST : slot;
     const uint16_t no_orders = (!host_file && had_no_orders_file[slot]) ? 1 : 0;
-    (void)CALL_ORIG(14, 0x35b0, FAR_CDECL, 3, DS_GAME_FILE_NAME, file, no_orders);
+    CALL(write_game_file, DS_GAME_FILE_NAME, file, no_orders);
     if (host_file) break;
   }
 }
@@ -2362,7 +2360,7 @@ uint16_t generate_turn(void)
   }
   number_players_of_old_file();
   g_catch_buffer = catch_buffer_address();
-  if (catch_here(catch_buffer_address()) == 0) {
+  if (!CATCH_ERRORS(catch_buffer_address())) {
     allocate_turn_tables();
     show_progress(PROGRESS_TABLES_READY);
     g_ui_flags_a_maybe = (uint8_t)(g_ui_flags_a_maybe | UI_FLAG_BUSY);
@@ -2510,16 +2508,16 @@ enum {
 #define MINING_OUT L16(-0x18)                      /* 5:0x3a72 gets its address */
 #define BP_NEAR(off) ((uint16_t)(rt_bp + (off)))
 
-/* The five cargo order words of a waypoint (Waypoint.fld_08 on). */
+/* The five cargo order words of a waypoint (Waypoint.patrol_warp on). */
 static inline uint16_t waypoint_order(const struct Waypoint *w, uint16_t k)
 {
   uint16_t v;
-  memcpy(&v, (const uint8_t *)w + FLD(struct Waypoint, fld_08) + 2 * k, sizeof v);
+  memcpy(&v, (const uint8_t *)w + FLD(struct Waypoint, patrol_warp) + 2 * k, sizeof v);
   return v;
 }
 static inline void set_waypoint_order(struct Waypoint *w, uint16_t k, uint16_t v)
 {
-  memcpy((uint8_t *)w + FLD(struct Waypoint, fld_08) + 2 * k, &v, sizeof v);
+  memcpy((uint8_t *)w + FLD(struct Waypoint, patrol_warp) + 2 * k, &v, sizeof v);
 }
 /* The cargo of a fleet: the minerals, the colonists and the fuel are five consecutive dwords (Fleet.cargo[4], Fleet.fuel). */
 static inline uint32_t fleet_cargo(uint16_t seg, uint16_t off, uint16_t k) { return rd32(seg, (uint16_t)(off + FLD(struct Fleet, cargo) + 4 * k)); }

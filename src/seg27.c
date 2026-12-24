@@ -2428,7 +2428,7 @@ void paint_tech_item_panel(uint16_t hdc, int16_t width, int16_t height, uint16_t
     const uint16_t sheet = NEAR_AT(uint16_ua, (uint16_t)(0x2808 + ((int16_t)(picture & 0xffef) >> 4)));
     CALL(draw_bitmap, hdc, 5, (uint16_t)(g_cell_height_10pt + 5), 0x40, 0x40, sheet, source_x, source_y, 0x40, 0x40, (uint16_t)SRCCOPY, (uint16_t)(SRCCOPY >> 16));
   } else {
-    (void)CALL_ORIG(10, 0x2d28, FAR_CDECL, 11, 0, 0, hdc, 5, (uint16_t)(g_cell_height_10pt + 5), 0, record_word(req, 0x32), 0, 0, 0xffff, 0);
+    CALL(draw_fleet_picture, 0, 0, hdc, 5, (uint16_t)(g_cell_height_10pt + 5), 0, record_word(req, 0x32), 0, 0, 0xffff, 0);
   }
   /* "Tech Req:" and the levels the item requires */
   (void)SelectObject(hdc, g_font_arial_bold_8pt);
@@ -2507,7 +2507,7 @@ void paint_tech_item_panel(uint16_t hdc, int16_t width, int16_t height, uint16_t
   }
   cost_label_width = (int16_t)(cost_label_width + 0x4d);
   const uint16_t cost_args[3] = {g_current_player, req, (uint16_t)(rt_bp - 0x3c)};
-  (void)CALL_ORIG(10, 0x7a92, FAR_CDECL, 3, cost_args[0], cost_args[1], cost_args[2]);
+  CALL(part_cost, cost_args[0], cost_args[1], cost_args[2]);
   for (uint16_t row = 0; row < 6; row++) {
     const uint16_t color_at = (uint16_t)(DS_COST_COLORS + 4 * row);
     if (color_at == 0x0428 || color_at == 0x0424) continue; /* colonists and fuel have no row */

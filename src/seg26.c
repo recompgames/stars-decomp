@@ -355,7 +355,7 @@ uint16_t production_dialog(int16_t skip_dialog)
   uint16_t saved_catch = g_catch_buffer;
   g_catch_buffer = bpoff(-0x1a);
   L16(-8) = saved_catch;
-  if ((uint16_t)CALL_ORIG(34, 0x0800, FAR_CDECL, 1, bpoff(-0x1a)) != 0) {
+  if (CATCH_ERRORS(bpoff(-0x1a))) {
     if (g_production_list != 0) free_typed_array(g_production_list);
     g_production_list = 0;
     if (production_dialog_hwnd != 0) (void)EndDialog(production_dialog_hwnd, 0);
@@ -856,7 +856,7 @@ void production_item_cost(uint32_t planet, uint32_t item, uint16_t out, int16_t 
         L16(-0x2a) = 0;
         L16(-0x26) = (uint16_t)hull;
         L16(-0x24) = (uint16_t)(hull >> 16);
-        (void)CALL_ORIG(10, 0x7a92, FAR_CDECL, 3, player, bpoff(-0x2a), bpoff(-0x3a));
+        CALL(part_cost, player, bpoff(-0x2a), bpoff(-0x3a));
         for (uint16_t k = 0; k < 4; k++) L16((int16_t)(-0x32 + 2 * k)) = (uint16_t)(L16((int16_t)(-0x32 + 2 * k)) - L16((int16_t)(-0x3a + 2 * k)));
         uint16_t slots = rd8(cseg, (uint16_t)(cur + 0x7a));
         if ((int16_t)slots > 0) {
@@ -865,10 +865,10 @@ void production_item_cost(uint32_t planet, uint32_t item, uint16_t out, int16_t 
             if (rd8(cseg, (uint16_t)(cur_slot + 1)) == 0 || rd8(tseg, (uint16_t)(this_slot + 1)) == 0) continue;
             L32(-0x2a) = rd32(cseg, (uint16_t)(cur_slot - 2));
             (void)far_call(2, 0x50f8, (const uint16_t[1]){bpoff(-0x2a)}, 1);
-            (void)CALL_ORIG(10, 0x7a92, FAR_CDECL, 3, player, bpoff(-0x2a), bpoff(-0x3a));
+            CALL(part_cost, player, bpoff(-0x2a), bpoff(-0x3a));
             L32(-0x2a) = rd32(tseg, (uint16_t)(this_slot - 2));
             (void)far_call(2, 0x50f8, (const uint16_t[1]){bpoff(-0x2a)}, 1);
-            (void)CALL_ORIG(10, 0x7a92, FAR_CDECL, 3, player, bpoff(-0x2a), bpoff(-0x22));
+            CALL(part_cost, player, bpoff(-0x2a), bpoff(-0x22));
             const uint16_t same_category = (rd16(tseg, (uint16_t)(this_slot - 2)) == rd16(cseg, (uint16_t)(cur_slot - 2)));
             const uint16_t same_part = (uint8_t)(rd8(tseg, this_slot) ^ rd8(cseg, cur_slot)) == 0;
             for (uint16_t k = 0; k < 4; k++) {
@@ -967,7 +967,7 @@ void production_item_cost(uint32_t planet, uint32_t item, uint16_t out, int16_t 
       L16(-0x2a) = 0x8000;
       L16(-0x28) = (uint16_t)((L16(-0x28) & 0xff00) | 0x0e);
       (void)far_call(2, 0x50f8, (const uint16_t[1]){bpoff(-0x2a)}, 1);
-      (void)CALL_ORIG(10, 0x7a92, FAR_CDECL, 3, player, bpoff(-0x2a), bpoff(-0x32));
+      CALL(part_cost, player, bpoff(-0x2a), bpoff(-0x32));
       for (uint16_t k = 0; k < 4; k++) cost_out(out, k, L16((int16_t)(-0x32 + 2 * k)));
       break;
     case 0x0e:
@@ -983,7 +983,7 @@ void production_item_cost(uint32_t planet, uint32_t item, uint16_t out, int16_t 
       L16(-0x2a) = 0x8000;
       L16(-0x28) = (uint16_t)((L16(-0x28) & 0xff00) | (uint8_t)part);
       (void)far_call(2, 0x50f8, (const uint16_t[1]){bpoff(-0x2a)}, 1);
-      (void)CALL_ORIG(10, 0x7a92, FAR_CDECL, 3, player, bpoff(-0x2a), bpoff(-0x32));
+      CALL(part_cost, player, bpoff(-0x2a), bpoff(-0x32));
       for (uint16_t k = 0; k < 4; k++) cost_out(out, k, L16((int16_t)(-0x32 + 2 * k)));
       break;
     }

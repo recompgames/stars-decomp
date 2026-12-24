@@ -1,5 +1,5 @@
-/* Segment 11, part 1 (the scanner: its window procedure, the drawing of the star map and of the paths of the selection, the circles,
- * the ship counts and the zoom) DIFF against the original machine code. The game is started and plays some turns, so that its
+/* Segment 11 (the scanner: its window procedure, the drawing of the star map and of the paths of the selection, the circles, the ship
+ * counts, the zoom, the status line, scrolling, the selection, waypoints and the find dialog) DIFF against the original machine code. The game is started and plays some turns, so that its
  * windows, planets and fleets are there (see live.h); the states of the calls are built on them. No test doubles. */
 #include "live.h"
 
@@ -8,6 +8,9 @@
 
 static const LiveTarget targets[] = {
     {0x0000, 5}, {0x0a18, 1}, {0x0ab0, 1}, {0x0b46, 2}, {0x3414, 6}, {0x3638, 2}, {0x37ba, 2}, {0x3b0c, 2},
+    {0x4b96, 3}, {0x44bc, 4}, {0x4c62, 1}, {0x4d26, 2}, {0x5270, 1}, {0x4eaa, 2}, {0x5142, 3}, {0x506c, 3}, {0x52a0, 1}, {0x5650, 4},
+    {0x62f2, 2}, {0x52ee, 3}, {0x5aaa, 3}, {0x61b2, 3}, {0x62b2, 1}, {0x5b26, 2}, {0x65c8, 2}, {0x6814, 1}, {0x66d6, 5}, {0x69f8, 4},
+    {0x6a8a, 4}, {0x6b0a, 3},
 };
 
 static void play(void)
@@ -100,9 +103,14 @@ static void some_designs(void)
     for (unsigned slot = 0; slot < 16; slot++)
       if (rn(2)) design_of(owner, slot)->flags &= (uint8_t)~DESIGN_FLAG_FREE, design_of(owner, slot)->hull = (uint16_t)rn(32);
 }
-/* Ships only of designs that exist. */
+/* Ships only of designs that exist, and designs with no more parts than there is room for (a slot never used holds anything). */
 static void tidy_ships(void)
 {
+  for (unsigned owner = 0; owner < 3; owner++)
+    for (unsigned slot = 0; slot < 16; slot++) {
+      if (design_of(owner, slot)->slot_count > 16) design_of(owner, slot)->slot_count = 0;
+      design_of(owner, slot)->slots[0].item %= 16; /* the engine */
+    }
   for (unsigned n = 0; n < DS_W(DS_FLEET_COUNT); n++) {
     struct Fleet *f = fleet(n);
     for (unsigned k = 0; k < 16; k++)
@@ -134,6 +142,7 @@ static void some_fleets(void)
       w->flags = (uint16_t)((w->flags & ~WAYPOINT_TASK_MASK) | rn(10));
     }
   }
+  tidy_ships();
 }
 
 /* A table of map objects of its own: mine fields, packets and salvage, wormholes and traders, sorted by their id word. */
@@ -340,6 +349,7 @@ static void some_rect(unsigned i)
 static void drawing(void)
 {
   if (!live_want("0b46")) return;
+  uint16_t bits = DS_W(BITS), brush = DS_W(0x5750), pen = DS_W(0x5740);
   for (unsigned i = 0; i < 600; i++) {
     DS_W(ME) = 0;
     if (i % 4 == 0) some_objects(1 + i % 3);
@@ -367,6 +377,10 @@ static void drawing(void)
   }
   DS_B(UI_A) = 0;
   DS_B(CMD_FLAGS) = 0;
+  /* the title window paints by the colour depth too, and gets a paint message while a later scenario shows a message box */
+  DS_W(BITS) = bits;
+  DS_W(0x5750) = brush;
+  DS_W(0x5740) = pen;
 }
 
 /* The keys a modal loop (the popup menu, a drag) takes, kept in the arena so that both runs of a DIFF see the same. */
@@ -551,6 +565,493 @@ static void window_procedure(void)
   user_wait_hook = NULL;
 }
 
+/* ---- the status line and scrolling ---- */
+
+enum {
+  HELD = 0x4b78, PLACE_WAYPOINT = 0x4b88, SELECTED_WAYPOINT = 0x4b7a, KINDS = 0x4b76, PANE_FLEET = 0x4b8c, AI_RUNS = 0x15fe,
+  PRODUCTION_RUNS = 0xcd8, MODELESS = 0x14e, NAMES = 0x700, HIT = 0x540, POINTS = 0x560
+};
+static uint32_t the_fleet(void) { return MK_FP(MEM_SEL_DGROUP, PANE_FLEET); }
+static uint32_t waypoint_ref(unsigned n) { return MK_FP(DS_W(WP_LIST + 2), (uint16_t)(DS_W(WP_LIST) + 4 + n * sizeof(struct Waypoint))); }
+static struct Waypoint *waypoint(unsigned n) { return LIN(waypoint_ref(n)); }
+static unsigned capacity(void) { return ((struct WaypointListHdr *)LIN(DS_D(WP_LIST)))->capacity; }
+
+/* Every WM_SIZE posts a command that sets the scroll ranges again. At some sizes that shows and hides the scroll bars for ever, so no
+ * such command may wait for the message loop of a dialog. */
+static void drop_messages(void)
+{
+  for (unsigned n = 0; n < 200 && PeekMessage(MK_FP(MEM_SEL_DGROUP, room(OUT)), 0, 0, 0, PM_REMOVE); n++) continue;
+}
+static void map_size(int width, int height)
+{
+  MoveWindow(g_map, 0, 0, (int16_t)width, (int16_t)height, 1);
+  drop_messages();
+}
+
+static void some_scroll(void)
+{
+  DS_W(SCROLL_X) = (uint16_t)(1000 + 4 * rn(60));
+  DS_W(SCROLL_Y) = (uint16_t)(1000 + 4 * rn(60));
+}
+
+static void status_line(void)
+{
+  if (live_want("4b96"))
+    for (unsigned i = 0; i < 12; i++) {
+      some_rect(i);
+      DIFF(11, 0x4b96, FAR_CDECL, g_dc, room(RECT), i % 2);
+    }
+  if (!live_want("44bc")) return;
+  for (unsigned i = 0; i < 260; i++) {
+    if (i % 20 == 0) map_size(i % 40 == 0 ? 520 : 200 + (int)rn(170), 300);
+    some_view();
+    if (i % 5 == 0) some_objects(1 + i % 3);
+    some_selection(i);
+    if (i % 6 == 5) {
+      DS_W(MODE) = 4;
+      DS_W(PLACE_WAYPOINT) = (uint16_t)rn(9);
+      static const uint16_t allowed[] = {4, 0, 5, 1};
+      DS_W(ALLOWED) = allowed[rn(4)];
+      if ((DS_W(ALLOWED) & 1) != 0) DS_W(0x4b84) = (uint16_t)rn(DS_W(0x7a));
+    }
+    if (i % 23 == 22) DS_W(MODE) = 0;
+    if (i % 29 == 28) DS_W(MODE) = 1, DS_W(0x4b84) = 0xffff, DS_W(MODE) = 0;
+    if (i % 31 == 30) DS_D(PLACE) = 0xffffffff;
+    if (i % 37 == 36) DS_D(GOTO) = 0xffffffff;
+    uint16_t subject = 0;
+    if (i % 4 == 3) {
+      struct Subject { uint16_ua kind, id; uint32_ua place; uint16_ua text, from; } *s = (struct Subject *)LINN(room(OUT));
+      static const uint16_t kinds[] = {0, 1, 2, 4, 8};
+      s->kind = kinds[rn(5)];
+      s->id = s->kind == 1 ? (uint16_t)rn(DS_W(0x7a)) : s->kind == 2 ? fleet(rn(DS_W(DS_FLEET_COUNT)))->id : (uint16_t)rn(9);
+      if (s->kind == 8) s->id = ((struct MapObject *)LIN(g_objects))[rn(DS_W(MOBJ_COUNT))].id_kind;
+      s->place = some_place();
+      s->text = s->kind == 0 && rn(4) != 0 ? 0x5d5 : 0;
+      s->from = 0;
+      if (rn(2)) *(uint32_ua *)LINN(room(HIT)) = some_place(), s->from = room(HIT);
+      subject = room(OUT);
+    }
+    some_rect(i);
+    if (i % 7 == 6) *(RectUA *)LINN(room(RECT)) = (RectUA){0, 0, 40, 20};
+    DIFF(11, 0x44bc, FAR_CDECL, i % 3 == 0 ? 0 : g_dc, i % 3 == 1 ? room(RECT) : 0, subject, (uint16_t)(i % 2));
+  }
+  map_size(520, 300);
+}
+
+static void scrolling(void)
+{
+  uint16_t point = room(OUT);
+  for (unsigned i = 0; i < 90; i++) {
+    DS_W(ZOOM) = (uint16_t)((int)rn(9) - 4);
+    some_scroll();
+    *(POINT16 *)LINN(point) = (POINT16){(int16_t)(rn(8) ? 900 + rn(700) : rnd()), (int16_t)(rn(8) ? 900 + rn(700) : rnd())};
+    if (live_want("5270")) DIFF(11, 0x5270, FAR_CDECL, point);
+    *(POINT16 *)LINN(point) = (POINT16){(int16_t)(rn(8) ? rn(700) : rnd()), (int16_t)(rn(8) ? rn(700) : rnd())};
+    if (live_want("52a0")) DIFF(11, 0x52a0, FAR_CDECL, point);
+  }
+  for (unsigned i = 0; i < 40; i++) {
+    if (i % 4 == 0) map_size(100 + (int)rn(500), 100 + (int)rn(300));
+    some_view();
+    some_scroll();
+    if (live_want("4c62")) DIFF(11, 0x4c62, FAR_CDECL, g_map);
+  }
+  map_size(520, 300);
+  for (unsigned i = 0; i < 200; i++) {
+    some_view();
+    some_scroll();
+    some_selection(i);
+    tidy_ships();
+    (void)rt_call_orig(7, 0x11d0, FAR_CDECL, 1, 0);
+    DS_W(PRODUCTION_RUNS) = (uint16_t)(i % 19 == 18);
+    DS_W(MODELESS) = (uint16_t)(i % 23 == 22 ? g_map : 0);
+    DS_B(UI_E) = (uint8_t)(i % 41 == 40);
+    int16_t dx = (int16_t)(i % 4 == 0 ? 0 : (int)rn(81) - 40), dy = (int16_t)(i % 4 == 1 ? 0 : (int)rn(81) - 40);
+    if (i % 17 == 16) dx = (int16_t)((int)rn(1200) - 600);
+    if (i % 18 == 16) dy = (int16_t)((int)rn(800) - 400);
+    if (i % 50 == 49) dx = dy = 0;
+    if (i % 51 == 50) ShowWindow(g_map, SW_HIDE);
+    if (live_want("4d26")) DIFF(11, 0x4d26, FAR_CDECL, (uint16_t)dx, (uint16_t)dy);
+    ShowWindow(g_map, SW_SHOW);
+    DS_W(PRODUCTION_RUNS) = DS_W(MODELESS) = 0;
+    uint32_t to = some_place();
+    if (rn(4) == 0) to = (900 + rn(700)) | (uint32_t)(900 + rn(700)) << 16;
+    if (rn(8) == 0) to = (DS_W(SCROLL_X) + rn(30)) | (uint32_t)(DS_W(0xb2) - DS_W(SCROLL_Y) - rn(30)) << 16;
+    if (i % 33 == 32) DS_W(MAP_WINDOW) = 0;
+    if (live_want("5142")) DIFF(11, 0x5142, FAR_CDECL, lo(to), hi(to), (uint16_t)(i % 3 != 0));
+    DS_W(MAP_WINDOW) = g_map;
+    if (live_want("506c")) DIFF(11, 0x506c, FAR_CDECL, lo(to), hi(to), (uint16_t)(i % 3 != 0));
+    DS_B(UI_E) = 0;
+  }
+}
+
+/* ---- the selection ---- */
+
+/* The fleets keep their rings, and a fleet of the player is selected with a route of some waypoints. */
+static void select_own_fleet(unsigned count)
+{
+  unsigned tries = 0, n;
+  do n = rn(DS_W(DS_FLEET_COUNT));
+  while ((fleet(n)->owner != DS_W(ME) || fleet(n)->waypoints == 0) && ++tries < 200);
+  select_thing(2, fleet(n)->id);
+  if (count < 1) count = 1;
+  if (capacity() < count) DS_D(WP_LIST) = rt_call_orig(12, 0x0528, FAR_CDECL, 3, DS_W(WP_LIST), DS_W(WP_LIST + 2), (uint16_t)(count + 1));
+  unsigned most = capacity();
+  for (unsigned k = 1; k < count && k < most; k++) {
+    uint32_t place = some_place();
+    if (place == *(uint32_ua *)waypoint(k - 1)) place += 7;
+    *waypoint(k) = (struct Waypoint){.x = (uint16_t)place, .y = hi(place), .target_id = 0, .flags = (uint16_t)(0x1000 | 4 << 8 | (1 + rn(9)) << 4)};
+  }
+  if (count > most) count = most;
+  DS_W(WP_COUNT) = (uint16_t)count;
+  ((struct WaypointListHdr *)LIN(DS_D(WP_LIST)))->count = (uint8_t)count;
+  DS_W(SELECTED_WAYPOINT) = 0;
+  (void)rt_call_orig(7, 0x153e, FAR_CDECL, 2, 0xffff, PANE_FLEET);
+}
+static struct NearestHit *hit_at_place(uint32_t place, uint16_t kinds)
+{
+  (void)rt_call_orig(7, 0x294e, FAR_CDECL, 4, lo(place), hi(place), kinds, room(HIT));
+  return (struct NearestHit *)LINN(room(HIT));
+}
+static void ring_fleets(void) { (void)rt_call_orig(7, 0x11d0, FAR_CDECL, 1, 0); }
+
+static void selection(void)
+{
+  for (unsigned i = 0; i < 160; i++) {
+    DS_W(ME) = 0;
+    if (i % 6 == 0) some_objects(1 + i % 3);
+    if (i % 9 == 0) some_fleets();
+    tidy_ships();
+    some_view();
+    if (i % 2) DS_W(ZOOM) = (uint16_t)(3 + rn(2)), DS_W(VIEW) = (uint16_t)((DS_W(VIEW) & ~0xfu) | 4);
+    ring_fleets();
+    some_selection(i);
+    if (i % 5 == 1) select_own_fleet(1 + rn(5));
+    if (i % 11 == 10) DS_W(KIND) = 0;
+    if (i % 31 == 30) ShowWindow(g_map, SW_HIDE);
+    static const uint16_t show[] = {0, 1, 0xffff};
+    if (live_want("4eaa")) DIFF(11, 0x4eaa, FAR_CDECL, i % 4 == 0 ? 0 : g_dc, show[i % 3]);
+    ShowWindow(g_map, SW_SHOW);
+    uint32_t to = some_place();
+    if (i % 3 == 0) to = ((struct MapObject *)LIN(g_objects))[rn(DS_W(MOBJ_COUNT))].xy;
+    if (i % 5 == 1 && DS_W(WP_COUNT) > 1) to = *(uint32_ua *)waypoint(1 + rn(DS_W(WP_COUNT) - 1u));
+    struct NearestHit *hit = hit_at_place(to, i % 5 == 1 ? 4 : 0x4f);
+    if (i % 13 == 12) *hit = *(struct NearestHit *)LINN(PLACE);
+    if (i % 13 == 11) hit->first_kind = 0xf, hit->position = to;
+    if (i % 17 == 16) DS_W(THE_PLANET) = 0xffff;
+    if (live_want("62f2")) DIFF(11, 0x62f2, FAR_CDECL, room(HIT), (uint16_t)(i % 13 == 11 ? 0 : 1 + rn(2)));
+    if (DS_W(KIND) == 2 && live_want("62b2")) DIFF(11, 0x62b2, FAR_CDECL, (uint16_t)rn(DS_W(WP_COUNT)));
+  }
+}
+
+static void cycling(void)
+{
+  if (!live_want("65c8")) return;
+  for (unsigned i = 0; i < 240; i++) {
+    if (i % 12 == 0) some_fleets();
+    struct Fleet *f = fleet(rn(DS_W(DS_FLEET_COUNT)));
+    uint32_t place = f->xy;
+    for (unsigned k = 0; k < rn(4); k++) fleet(rn(DS_W(DS_FLEET_COUNT)))->xy = place;
+    ring_fleets();
+    DS_W(ME) = (uint16_t)rn(3);
+    DS_W(KIND) = (uint16_t)(1 + rn(2));
+    DS_W(HELD) = rn(9) == 0 ? 0x1fff : f->id;
+    DS_D(GOTO) = place;
+    DS_W(KINDS) = (uint16_t)rn(4);
+    DS_W(THE_PLANET + 2) = (uint16_t)(rn(2) ? DS_W(ME) : 0xffff);
+    hit_at_place(place, 3);
+    if (i % 10 == 9) ((struct NearestHit *)LINN(room(HIT)))->position = 5;
+    DIFF(11, 0x65c8, FAR_CDECL, room(HIT), (uint16_t)rn(2));
+  }
+  DS_W(ME) = 0;
+}
+
+/* ---- waypoints ---- */
+
+static void warp_speeds(void)
+{
+  if (!live_want("5650")) return;
+  for (unsigned i = 0; i < 700; i++) {
+    DS_W(ME) = 0;
+    if (i % 60 == 0) some_fleets(), some_planets(), tidy_ships(), ring_fleets();
+    select_own_fleet(2 + rn(4));
+    struct Fleet *f = LIN(the_fleet());
+    f->fuel = rn(6) == 0 ? 0 : rn(4) == 0 ? 100000 : rn(3000);
+    unsigned count = DS_W(WP_COUNT), n = i % 40 == 0 ? 0 : 1 + rn(count > 1 ? count - 1 : 1);
+    if (n >= count) n = 0;
+    struct Waypoint *w = waypoint(n);
+    static const uint16_t tasks[] = {0, 0, 0, 2, 5, 1};
+    w->flags = (uint16_t)((w->flags & 0x10f0) | (rn(5) == 0 ? 2 : 1) << 8 | tasks[rn(6)]);
+    if (n > 0 && rn(3) != 0) {
+      unsigned id = rn(DS_W(DS_PLANET_COUNT));
+      struct Planet *p = planet(id);
+      *(uint32_ua *)w = place_of(p->id);
+      w->target_id = p->id;
+      p->owner = (uint16_t)(rn(3) == 0 ? 0xffff : rn(3) != 0 ? 0 : 1);
+      if (p->owner == 0 && rn(2)) {
+        struct ShipDesign *bases = LIN(DS_D(0x10c));
+        p->flags |= 2;
+        p->starbase = (p->starbase & ~0xfu) | rn(3);
+        bases[p->starbase & 15].hull = (uint16_t)(32 + rn(5));
+        bases[p->starbase & 15].flags &= (uint8_t)~DESIGN_FLAG_FREE;
+      } else {
+        p->flags &= (uint8_t)~2;
+      }
+    }
+    if (n > 0 && rn(4) == 0) *(uint32_ua *)w = *(uint32_ua *)waypoint(n - 1) + rn(30);
+    for (unsigned k = 0; k < 16; k++) {
+      struct ShipDesign *d = design_of(f->owner, k);
+      if (f->ship_count[k] != 0 && d->slot_count != 0 && rn(8) == 0) d->slots[0].category = 0x1000, d->slots[0].item = (uint8_t)rn(3);
+      else if (d->slots[0].category == 0x1000) d->slots[0].item = 5;
+    }
+    if (i % 4 == 2 && n > 0) {
+      /* a short leg into empty space with full tanks */
+      *(uint32_ua *)w = *(uint32_ua *)waypoint(n - 1) + 5 + rn(12);
+      w->flags &= (uint16_t)~15u;
+      f->fuel = 1000000;
+    }
+    DS_W(AI_RUNS) = (uint16_t)(i % 4 == 3);
+    uint32_t at = waypoint_ref(n);
+    DIFF(11, 0x5650, FAR_CDECL, lo(the_fleet()), hi(the_fleet()), lo(at), hi(at));
+    DS_W(AI_RUNS) = 0;
+  }
+}
+
+static void waypoints(void)
+{
+  drop_messages();
+  user_wait_hook = key_hook;
+  for (unsigned i = 0; i < 160; i++) {
+    DS_W(ME) = 0;
+    if (i % 8 == 0) some_objects(1 + i % 3);
+    some_view();
+    tidy_ships();
+    ring_fleets();
+    select_own_fleet(i % 5 == 0 ? 1 : 1 + rn(6));
+    if (i % 4 == 3) DS_W(WP_COUNT) = (uint16_t)capacity(), ((struct WaypointListHdr *)LIN(DS_D(WP_LIST)))->count = (uint8_t)capacity();
+    DS_W(SELECTED_WAYPOINT) = (uint16_t)rn(DS_W(WP_COUNT));
+    struct Waypoint *w = waypoint(DS_W(SELECTED_WAYPOINT));
+    if (i % 6 == 5) w->flags = (uint16_t)((w->flags & ~15u) | 6), w->cargo_orders[0] = (uint16_t)(rn(4) ? 5 : 2);
+    uint32_t to = some_place();
+    if (i % 5 == 4) to = ((struct MapObject *)LIN(g_objects))[rn(DS_W(MOBJ_COUNT))].xy;
+    if (i % 10 == 9) to = *(uint32_ua *)waypoint(rn(DS_W(WP_COUNT)));
+    hit_at_place(to, 0xf);
+    uint32_t mouse = to + rn(6);
+    if (rn(3) == 0) mouse = (lo(to) + 40 + rn(60)) | (uint32_t)(hi(to) + rn(30)) << 16;
+    script(0, true);
+    uint16_t count = DS_W(WP_COUNT);
+    if (i % 40 == 39) DS_W(WP_COUNT) = 87;
+    if (live_want("52ee")) DIFF(11, 0x52ee, FAR_CDECL, lo(mouse), hi(mouse), room(HIT));
+    DS_W(WP_COUNT) = count;
+    uint32_t near = *(uint32_ua *)waypoint(rn(count));
+    if (rn(4) == 0) near = some_place();
+    if (i % 9 == 8 && count > 2) *(uint32_ua *)waypoint(2) = near = DS_D(GOTO);
+    bool in_map = rn(2);
+    POINT16 point = {(int16_t)near, (int16_t)hi(near)};
+    if (!in_map) point = on_screen(near);
+    if (i % 25 == 24) DS_W(KIND) = 1;
+    if (live_want("5aaa")) DIFF(11, 0x5aaa, FAR_CDECL, (uint16_t)point.x, (uint16_t)point.y, in_map);
+    DS_W(KIND) = 2;
+  }
+  user_wait_hook = NULL;
+}
+
+/* ---- dragging and measuring ---- */
+
+static uint32_t window_point(uint32_t place)
+{
+  POINT16 at = on_screen(place);
+  return (uint16_t)at.x | (uint32_t)(uint16_t)at.y << 16;
+}
+static void look_at(uint32_t place)
+{
+  DS_W(SCROLL_X) = (uint16_t)(lo(place) - 40);
+  DS_W(SCROLL_Y) = (uint16_t)(DS_W(0xb2) - hi(place) - 40);
+}
+static void drop_mouse_messages(void)
+{
+  for (unsigned n = 0; n < 50 && PeekMessage(MK_FP(MEM_SEL_DGROUP, room(OUT)), 0, WM_MOUSEMOVE, WM_MBUTTONDBLCLK, PM_REMOVE); n++) continue;
+}
+
+/* A fleet of another player away from the planets; answers its place. */
+static uint32_t lone_fleet(void)
+{
+  struct Fleet *f = fleet(rn(DS_W(DS_FLEET_COUNT)));
+  if (f->id == DS_W(PANE_FLEET)) return some_place();
+  f->planet_id = 0xffff;
+  f->xy = (1003 + rn(390)) | (uint32_t)(1003 + rn(390)) << 16;
+  return f->xy;
+}
+
+static void drag_lines(void)
+{
+  if (!live_want("61b2")) return;
+  POINT16 *p = (POINT16 *)LINN(room(POINTS));
+  for (unsigned i = 0; i < 30; i++) {
+    for (unsigned k = 0; k < 4; k++) p[k] = (POINT16){(int16_t)rn(400), (int16_t)rn(250)};
+    if (i % 3 == 0) p[3] = p[2];
+    DIFF(11, 0x61b2, FAR_CDECL, g_dc, room(POINTS), (uint16_t)(3 + i % 2 + (i % 3 == 0 && i % 2 == 0)));
+  }
+}
+
+static void dragging(void)
+{
+  if (!live_want("5b26")) return;
+  drop_messages();
+  user_wait_hook = key_hook;
+  for (unsigned i = 0; i < 200; i++) {
+    DS_W(ME) = 0;
+    if (i % 8 == 0) some_objects(1 + i % 3);
+    if (i % 25 == 0) some_fleets();
+    tidy_ships();
+    ring_fleets();
+    select_own_fleet(2 + rn(5));
+    if (DS_W(WP_COUNT) < 2) continue;
+    DS_W(VIEW) = (uint16_t)(rn(6) | (rn(2) ? 128 : 0));
+    DS_W(ZOOM) = (uint16_t)((int)rn(6) - 2);
+    unsigned n = 1 + rn(DS_W(WP_COUNT) - 1u);
+    uint32_t from = *(uint32_ua *)waypoint(n);
+    if (i % 5 == 4) from = DS_D(PANE_FLEET + 8), *(uint32_ua *)waypoint(n) = from, DS_W(SELECTED_WAYPOINT) = 0;
+    else DS_W(SELECTED_WAYPOINT) = (uint16_t)n;
+    look_at(from);
+    uint32_t to = some_place();
+    if (rn(3) == 0) to = ((struct MapObject *)LIN(g_objects))[rn(DS_W(MOBJ_COUNT))].xy;
+    if (i % 4 == 1) to = *(uint32_ua *)waypoint(n - 1);
+    if (i % 4 == 2 && n + 1 < DS_W(WP_COUNT)) to = *(uint32_ua *)waypoint(n + 1);
+    if (i % 4 == 3) to = (lo(from) + 60 + rn(40)) | (uint32_t)(hi(from) - 50) << 16;
+    if (i % 8 == 7) to = lone_fleet(), ring_fleets();
+    static const uint16_t answers[] = {'Y', 'N'};
+    uint16_ua *s = (uint16_ua *)LINN(room(SCRIPT));
+    s[0] = 0;
+    s[1] = 4;
+    for (unsigned k = 0; k < 4; k++) s[2 + k] = k == 0 ? answers[rn(2)] : VK_ESCAPE;
+    bool shift = i % 6 == 5;
+    if (shift) rt_input_key(VK_SHIFT, 1, 1, i);
+    if (i % 11 != 10) {
+      PostMessage(g_map, WM_MOUSEMOVE, 0, window_point(from));
+      PostMessage(g_map, WM_MOUSEMOVE, 0, window_point(from) + 1);
+      if (rn(2)) PostMessage(g_map, WM_MOUSEMOVE, 0, (uint16_t)-20 | (uint32_t)(uint16_t)(rn(2) ? 2000 : -9) << 16);
+      if (rn(4) != 0) PostMessage(g_map, WM_MOUSEMOVE, 0, window_point(some_place()));
+      PostMessage(g_map, WM_MOUSEMOVE, 0, window_point(to));
+    }
+    PostMessage(g_map, WM_LBUTTONUP, 0, window_point(to));
+    DIFF(11, 0x5b26, FAR_CDECL, lo(from), hi(from));
+    drop_mouse_messages();
+    if (shift) rt_input_key(VK_SHIFT, 1, 0, i);
+    ReleaseCapture();
+  }
+  user_wait_hook = NULL;
+}
+
+static void measuring(void)
+{
+  if (!live_want("6b0a")) return;
+  for (unsigned i = 0; i < 80; i++) {
+    if (i % 8 == 0) some_objects(1 + i % 3);
+    if (i % 20 == 0) some_fleets();
+    tidy_ships();
+    ring_fleets();
+    some_view();
+    some_selection(i);
+    if (i % 4 == 1) select_own_fleet(2 + rn(4));
+    uint32_t from = some_place(), lone = lone_fleet();
+    ring_fleets();
+    look_at(from);
+    hit_at_place(from, 0xf);
+    bool shift = i % 3 == 2;
+    if (shift) rt_input_key(VK_SHIFT, 1, 1, i);
+    PostMessage(g_map, WM_MOUSEMOVE, 0, window_point(from) + 1);
+    for (unsigned k = 0; k < i % 6; k++) {
+      uint32_t to = some_place();
+      if (rn(3) == 0) to = ((struct MapObject *)LIN(g_objects))[rn(DS_W(MOBJ_COUNT))].xy;
+      if (rn(3) == 0 && DS_W(KIND) == 2) to = *(uint32_ua *)waypoint(rn(DS_W(WP_COUNT)));
+      if (k == 2) to = lone;
+      PostMessage(g_map, WM_MOUSEMOVE, 0, window_point(to));
+      if (rn(3) == 0) PostMessage(g_map, WM_MOUSEMOVE, 0, window_point(to));
+    }
+    PostMessage(g_map, WM_RBUTTONUP, 0, 0);
+    DIFF(11, 0x6b0a, FAR_CDECL, room(HIT), lo(from), hi(from));
+    drop_mouse_messages();
+    if (shift) rt_input_key(VK_SHIFT, 1, 0, i);
+  }
+}
+
+/* ---- finding and sprites ---- */
+
+/* Texts for the find dialog: names, their beginnings, fleet numbers in the forms the game takes, and nonsense. */
+static void some_name(unsigned i, char *out)
+{
+  uint16_t text = 0;
+  if (i % 4 == 0) text = (uint16_t)rt_call_orig(8, 0x8b56, FAR_CDECL, 1, DS_W(0x29e8 + 2 * rn(DS_W(0x7a))));
+  if (i % 4 == 1) text = (uint16_t)rt_call_orig(7, 0x1a70, FAR_CDECL, 1, fleet(rn(DS_W(DS_FLEET_COUNT)))->id);
+  if (text != 0) {
+    snprintf(out, 40, "%s", (char *)LINN(text));
+    if (i % 8 == 4) out[2 + rn(2)] = 0;
+    if (i % 8 == 0) out[0] ^= 0x20;
+    return;
+  }
+  static const char *const forms[] = {"Fleet #%u", "fleet  # %u", "#%u", "%u", "  %u", "Fleet %ux", "9%u99", "0%u", "zzz%u", "", " "};
+  unsigned number = 1 + rn(12);
+  for (unsigned n = 0; n < DS_W(DS_FLEET_COUNT) && rn(2); n++)
+    if (fleet(n)->owner == DS_W(ME)) number = (fleet(n)->id & 0x1ff) + 1u;
+  snprintf(out, 40, forms[(i / 2) % 11], number); /* NOLINT */
+}
+
+static void finding(void)
+{
+  int year, month, day, hour, minute, second;
+  rt_clock_get(&year, &month, &day, &hour, &minute, &second);
+  ShowWindow(g_map, SW_SHOW);
+  char *name = (char *)LINN(room(NAMES));
+  for (unsigned i = 0; i < 90 && live_want("6814"); i++) {
+    DS_W(ME) = 0;
+    tidy_ships();
+    ring_fleets();
+    some_view();
+    some_name(i, name);
+    clock_before_wrap();
+    DIFF(11, 0x6814, FAR_CDECL, room(NAMES));
+    rt_clock_set(year, month, day, hour, minute, second);
+  }
+  if (!live_want("66d6")) return;
+  drop_messages();
+  uint16_t dialog = CreateDialog(DS_W(0x54f4), 0x106a, DS_W(MAIN), MK_FP(SEG_SEL(11), 0x66d6));
+  CHECK(dialog != 0);
+  user_wait_hook = key_hook;
+  DIFF(11, 0x66d6, FAR_PASCAL, dialog, WM_INITDIALOG, 0, 0, 0);
+  DIFF(11, 0x66d6, FAR_PASCAL, dialog, WM_ERASEBKGND, g_dc, 0, 0);
+  DIFF(11, 0x66d6, FAR_PASCAL, dialog, WM_CTLCOLOR, g_dc, 6, 0);
+  DIFF(11, 0x66d6, FAR_PASCAL, dialog, WM_CTLCOLOR, g_dc, 3, 0);
+  DIFF(11, 0x66d6, FAR_PASCAL, dialog, WM_TIMER, 0, 0, 0);
+  DIFF(11, 0x66d6, FAR_PASCAL, dialog, WM_COMMAND, 0x76, 0, 0);
+  DIFF(11, 0x66d6, FAR_PASCAL, dialog, WM_COMMAND, 0x10c, 0, 0);
+  for (unsigned i = 0; i < 8; i++) {
+    some_name(i, name);
+    if (i % 4 == 3) strcpy(name, "no such name");
+    SetDlgItemText(dialog, 0x10c, MK_FP(MEM_SEL_DGROUP, room(NAMES)));
+    script(0, true);
+    clock_before_wrap();
+    DIFF(11, 0x66d6, FAR_PASCAL, dialog, WM_COMMAND, 1, 0, 0);
+    rt_clock_set(year, month, day, hour, minute, second);
+  }
+  DIFF(11, 0x66d6, FAR_PASCAL, dialog, WM_COMMAND, 2, 0, 0);
+  user_wait_hook = NULL;
+  DestroyWindow(dialog);
+}
+
+static void sprites(void)
+{
+  for (unsigned i = 0; i < 200; i++) {
+    DS_W(ZOOM) = (uint16_t)((int)rn(9) - 4);
+    int16_t dx = (int16_t)(i % 8 == 0 ? 0 : (int)rn(255) - 127), dy = (int16_t)(i % 5 == 0 ? 0 : (int)rn(255) - 127);
+    if (live_want("6a8a")) DIFF(11, 0x6a8a, FAR_CDECL, (uint16_t)dx, (uint16_t)dy, room(OUT), room(OUT + 4));
+    if (i % 20 == 0) some_fleets();
+    DS_W(ME) = (uint16_t)rn(3);
+    uint32_t at = live_fleet(rn(DS_W(DS_FLEET_COUNT)));
+    if (live_want("69f8")) DIFF(11, 0x69f8, FAR_CDECL, lo(at), hi(at), room(OUT), room(OUT + 4));
+  }
+  DS_W(ME) = 0;
+}
+
 static void scenarios(void)
 {
   g_map = DS_W(MAP_WINDOW);
@@ -567,6 +1068,21 @@ static void scenarios(void)
   paths();
   drawing();
   window_procedure();
+  ShowWindow(DS_W(MAIN), SW_SHOW);
+  CHECK(IsWindowVisible(g_map));
+  status_line();
+  scrolling();
+  selection();
+  cycling();
+  warp_speeds();
+  /* hidden again, as the play left it: the message loops of the dialogs would paint the other panes for ever */
+  ShowWindow(DS_W(MAIN), SW_HIDE);
+  waypoints();
+  drag_lines();
+  dragging();
+  measuring();
+  finding();
+  sprites();
 }
 
 int main(void) { return live_main(11, targets, sizeof targets / sizeof targets[0], play, scenarios); }

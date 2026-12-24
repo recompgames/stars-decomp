@@ -194,6 +194,11 @@ bool harness_near_conv(int conv);
  * limit (0xFFFF for a 64 KB segment). The call ends when the callee returns
  * to it. */
 uint16_t harness_near_return_offset(uint16_t sel);
+/* True when original code threw an error (34:0x0825) since the last call of this function; *buffer is the catch
+ * buffer it threw to. A throw to a buffer that C code set ends the run at the return address of that catch call,
+ * so the caller of harness_call has to look here (harness/difftest.c call_emulated). */
+bool harness_take_throw(uint16_t *buffer);
+
 /* Nesting depth of emulation runs: 0 when no code is running. */
 int harness_depth(void);
 /* Offset in the thunk segment that harness_call pushes as the return address

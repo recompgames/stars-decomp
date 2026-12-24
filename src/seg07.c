@@ -1582,10 +1582,10 @@ uint16_t delete_fleet(uint16_t id, uint16_t reselect_kind, uint16_t reselect_id)
     return 0;
   }
   BP_LOCAL(uint32_ua, -0xa) = fleet;
-  if (id == g_current_fleet_id) (void)CALL_ORIG(11, 0x4eaa, FAR_CDECL, 2, 0, 0);
+  if (id == g_current_fleet_id) CALL(show_selection_marks, 0, 0);
   struct Fleet *record = FAR_REC(struct Fleet, FP_SEG(fleet), FP_OFF(fleet));
   record->flags |= FLEET_FLAG_EMPTY;
-  (void)CALL_ORIG(10, 0x796c, FAR_CDECL, 2, FP_OFF(fleet), FP_SEG(fleet));
+  CALL(retarget_waypoints, FP_OFF(fleet), FP_SEG(fleet));
   record = FAR_REC(struct Fleet, FP_SEG(fleet), FP_OFF(fleet));
   (void)CALL(typed_array_free, FP_OFF(record->waypoints), FP_SEG(record->waypoints));
   record = FAR_REC(struct Fleet, FP_SEG(fleet), FP_OFF(fleet));
@@ -2643,7 +2643,7 @@ void recompute_design_stats(uint32_t design_ptr)
   uint32_t hull = CALL(kind4000_400_record, design->hull);
   BP_LOCAL(uint16_ua, ITEM_REF_AT) = 0;
   BP_LOCAL(uint32_ua, ITEM_RECORD_AT) = hull;
-  (void)CALL_ORIG(10, 0x7a92, FAR_CDECL, 3, g_current_player, (uint16_t)(rt_bp + ITEM_REF_AT), (uint16_t)(rt_bp + ITEM_COST_AT));
+  CALL(part_cost, g_current_player, (uint16_t)(rt_bp + ITEM_REF_AT), (uint16_t)(rt_bp + ITEM_COST_AT));
   uint16_t minerals[3];
   for (uint16_t i = 0; i < 3; i++) minerals[i] = BP_LOCAL(uint16_ua, ITEM_COST_AT + 2 * i);
   uint16_t resources = BP_LOCAL(uint16_ua, ITEM_COST_AT + 6);
@@ -2656,7 +2656,7 @@ void recompute_design_stats(uint32_t design_ptr)
       if (part->count != 0) {
         BP_LOCAL(uint32_ua, ITEM_REF_AT) = *(const uint32_ua *)part;
         (void)CALL(check_item_usable, (uint16_t)(rt_bp + ITEM_REF_AT));
-        (void)CALL_ORIG(10, 0x7a92, FAR_CDECL, 3, g_current_player, (uint16_t)(rt_bp + ITEM_REF_AT), (uint16_t)(rt_bp + ITEM_COST_AT));
+        CALL(part_cost, g_current_player, (uint16_t)(rt_bp + ITEM_REF_AT), (uint16_t)(rt_bp + ITEM_COST_AT));
         uint16_t count = part->count, category = part->category;
         uint8_t item = part->item;
         for (uint16_t i = 0; i < 3; i++) minerals[i] = (uint16_t)(minerals[i] + (uint16_t)(count * BP_LOCAL(uint16_ua, ITEM_COST_AT + 2 * i)));

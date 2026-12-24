@@ -32,6 +32,25 @@ enum {
 enum { PART_CARGO = 1, PART_WAYPOINTS = 32, PART_LOCATION = 64, PART_TASK = 256, PART_COMPOSITION = 512 }; /* the tiles of a fleet */
 enum { KIND_PLANET = 1, KIND_FLEET = 2, KIND_PACKET = 8 }; /* g_selection_kind_maybe and the kind word of an ObjectAt */
 
+/* The bits of g_view_flags: the low four pick what the planets show, the others are the toolbar switches and filters. */
+enum {
+  VIEW_MODE_MASK = 15,
+  VIEW_SURFACE_MINERALS = 1,
+  VIEW_MINERAL_CONCENTRATION = 2,
+  VIEW_PLANET_VALUE = 3,
+  VIEW_POPULATION = 4,
+  VIEW_NO_INFORMATION = 5,
+  VIEW_ADDING_WAYPOINTS = 16,
+  VIEW_SCANNER_RANGES = 32,
+  VIEW_MINEFIELDS = 64,
+  VIEW_FLEET_PATHS = 128,
+  VIEW_IDLE_FLEETS_ONLY = 256,
+  VIEW_DESIGN_FILTER = 512,
+  VIEW_PLANET_NAMES = 1024,
+  VIEW_ENEMY_CLASS_FILTER = 2048,
+  VIEW_SHIP_COUNTS = 4096,
+  VIEW_OWNER_COLORS = 8192
+};
 /* The buttons of the panes: indexes of g_pane_buttons. */
 enum {
   PANE_CARGO, PANE_GOTO_FLEET, PANE_MERGE, PANE_GOTO, PANE_PREVIOUS, PANE_NEXT, PANE_RENAME, PANE_JETTISON, PANE_SPLIT, PANE_SPLIT_ALL,

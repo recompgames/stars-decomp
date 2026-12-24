@@ -669,7 +669,7 @@ static void order_log(void)
     }
     if (live_want("5d8a")) {
       struct BattlePlan *plan = (struct BattlePlan *)LINN(out);
-      plan->fld_00 = (uint8_t)(rn(16) << 4 | DS_W(0x14c)), plan->flags = (uint8_t)(rn(7) | (rn(4) == 0 ? 0x40 : 0)), plan->fld_02 = (uint8_t)rnd();
+      plan->owner_and_number = (uint8_t)(rn(16) << 4 | DS_W(0x14c)), plan->flags = (uint8_t)(rn(7) | (rn(4) == 0 ? 0x40 : 0)), plan->targets = (uint8_t)rnd();
       strcpy((char *)plan->name, i % 2 ? "Kill Starbase" : "\x91#");
       DIFF(9, 0x5d8a, FAR_CDECL, out);
     }
@@ -753,8 +753,24 @@ static uint16_t some_thing(uint16_t *kind)
   if (*kind == 8) *kind = 1;
   return *kind == 1 ? ((struct Planet *)live_planet(rn(DS_W(DS_PLANET_COUNT))))->id : some_fleet_id();
 }
+/* A design has 16 slots at most and one of the hulls of the game: orders with random designs can say anything. */
+static void sane_designs(void)
+{
+  for (unsigned p = 0; p < 16; p++) {
+    uint32_t ships = DS_D(0xbe + 4 * p), bases = DS_D(0x10c + 4 * p);
+    for (unsigned n = 0; ships != 0 && n < 16; n++) {
+      struct ShipDesign *d = (struct ShipDesign *)LIN(ships) + n;
+      d->slot_count %= 17, d->hull %= 32;
+    }
+    for (unsigned n = 0; bases != 0 && n < 10; n++) {
+      struct ShipDesign *d = (struct ShipDesign *)LIN(bases) + n;
+      d->slot_count %= 17, d->hull = (uint16_t)(32 + d->hull % 5);
+    }
+  }
+}
 static void put_cargo_order(unsigned i)
 {
+  sane_designs();
   uint8_t *o = LIN(g_order), *amounts = o + 6;
   uint16_t from, to, order_kind = (uint16_t)(i % 3 == 2 ? 25 : 1 + i % 3);
   uint16_t a = some_thing(&from), b = some_thing(&to);
@@ -890,12 +906,12 @@ static void carried_out(void)
     DS_W(0x14c) = (uint16_t)rn(3);
     struct BattlePlan *plan = LIN(g_order);
     memset(plan, 0, 40);
-    plan->fld_00 = (uint8_t)((rn(10) ? DS_W(0x14c) : 5) | (rn(3) ? rn(DS_B(0x4a4a + DS_W(0x14c)) + 1u) : rn(16)) << 4);
+    plan->owner_and_number = (uint8_t)((rn(10) ? DS_W(0x14c) : 5) | (rn(3) ? rn(DS_B(0x4a4a + DS_W(0x14c)) + 1u) : rn(16)) << 4);
     if (DS_B(0x4a4a + DS_W(0x14c)) > 12) DS_B(0x4a4a + DS_W(0x14c)) = 12;
     plan->flags = (uint8_t)(rn(8) | rnd() << 7 | (rn(8) == 0 ? 0x40 : 0));
-    plan->fld_02 = (uint8_t)(rn(10) | rn(10) << 4);
+    plan->targets = (uint8_t)(rn(10) | rn(10) << 4);
     strcpy((char *)plan->name + 1, "Plan");
-    if ((plan->flags & 0x40) == 0 || (plan->fld_00 >> 4) != 0) ORDER(LOG_BATTLE_PLAN, 10);
+    if ((plan->flags & 0x40) == 0 || (plan->owner_and_number >> 4) != 0) ORDER(LOG_BATTLE_PLAN, 10);
     o[0] = (uint16_t)((rn(8) ? rn(101) : rn(256)) | rn(rn(2) ? 6 : 16) << 8 | rn(9) << 12);
     ORDER(LOG_RESEARCH, 2);
     ORDER(LOG_PASSWORD, 4);
@@ -926,7 +942,12 @@ static void carried_out(void)
     DS_W(0x14c) = (uint16_t)rn(3);
     bool starbase = rn(3) == 0;
     uint16_t number = (uint16_t)(rn(20) == 0 ? 26 + rn(6) : starbase ? 16 + rn(10) : rn(16));
-    if (number < 26) {
+    sane_designs();
+    if (number >= 26) { /* no such design: the order still carries a real one */
+      DS_W(room(RECT)) = room(OUT);
+      (void)rt_call_orig(14, 0x342a, FAR_CDECL, 3, lo(DS_D(0xbe)), hi(DS_D(0xbe)), room(RECT));
+      memcpy(o + 1, LINN(room(OUT)), 200);
+    } else {
       struct ShipDesign *d = (struct ShipDesign *)LIN(DS_D((starbase ? 0x10c : 0xbe) + 4 * DS_W(0x14c))) + (starbase ? number - 16 : number);
       if (rn(2)) d->total_remaining = 0;
       uint32_t design = DS_D((starbase ? 0x10c : 0xbe) + 4 * DS_W(0x14c)) + (starbase ? number - 16u : number) * sizeof *d;
@@ -939,6 +960,7 @@ static void carried_out(void)
     }
     o[0] = (uint16_t)((rn(8) == 0 ? rn(4) : rn(4) ? 1 : 0) | (rn(12) ? DS_W(0x14c) : rn(6)) << 4 | number << 8);
     ORDER(LOG_DESIGN, 150);
+    sane_designs();
     if (i % 4 == 0) {
       f = some_fleet();
       DS_W(0x14c) = f->owner;
@@ -990,17 +1012,26 @@ static void whole_log(void)
 /* 34:0x0800 answers DS:g_throws when that is not 0, as if a file function had thrown an error; otherwise it does its work. */
 static uint16_t g_throws;
 static void no_trace(uint32_t at, void *ud) { (void)at, (void)ud; }
-static void let_files_throw(void)
+/* Puts `mov ax, [flag]; or ax, ax; jz over; retf` before a function of segment 34. */
+static void put_switch(uint16_t function, unsigned size, uint16_t flag)
 {
-  uint8_t code[64] = {0xa1, 0, 0, 0x09, 0xc0, 0x74, 0x01, 0xcb}, *at = LIN(MK_FP(SEG_SEL(34), 0x0800));
-  g_throws = room(RECT) + 60;
-  memcpy(code + 1, &g_throws, 2);
-  memcpy(code + 8, at, 37);
-  uint16_t selector = harness_alloc_code(code, 8 + 37);
+  uint8_t code[64] = {0xa1, 0, 0, 0x09, 0xc0, 0x74, 0x01, 0xcb}, *at = LIN(MK_FP(SEG_SEL(34), function));
+  memcpy(code + 1, &flag, 2);
+  memcpy(code + 8, at, size);
+  const uint8_t back[] = {0xea, (uint8_t)(function + size), (uint8_t)((function + size) >> 8), (uint8_t)SEG_SEL(34), (uint8_t)(SEG_SEL(34) >> 8)};
+  memcpy(code + 8 + size, back, sizeof back); /* on behind the bytes that moved, when they do not return */
+  uint16_t selector = harness_alloc_code(code, 8 + size + sizeof back);
   uint8_t jump[] = {0xea, 0, 0, (uint8_t)selector, (uint8_t)(selector >> 8)};
   memcpy(at, jump, sizeof jump);
+  harness_trace(desc_base(selector), desc_base(selector) + 8 + size, no_trace, NULL); /* drops what is translated of an earlier block there */
+  harness_trace(0, 0, NULL, NULL);
+}
+static void let_files_throw(void)
+{
+  g_throws = room(RECT) + 60;
+  put_switch(0x0800, 37, g_throws);
   uint32_t base = desc_base(SEG_SEL(34));
-  harness_trace(base + 0x800, base + 0x825, no_trace, NULL); /* drops the code that is already translated */
+  harness_trace(base + 0x800, base + 0x850, no_trace, NULL); /* drops the code that is already translated */
   harness_trace(0, 0, NULL, NULL);
 }
 static bool answer_all(void) { return answer_dialog(); }

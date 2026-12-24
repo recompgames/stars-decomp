@@ -672,7 +672,7 @@ uint16_t decode_serial(uint16_t key, uint16_t data, uint16_t text)
     di++;
   } while (si < bpoff(-0xf));
   L32(-6) = L32(-0x3a);
-  if ((uint16_t)CALL_ORIG(14, 0x2bb4, FAR_CDECL, 2, L16(-0x3a), L16(-0x38)) == 0) {
+  if (CALL16(is_serial_number, L16(-0x3a), L16(-0x38)) == 0) {
     FRAME_LEAVE();
     return 0;
   }
@@ -766,8 +766,8 @@ void run_computer_player_turns(void)
     uint16_t ax = (uint16_t)(drd8(0x0790) & 8);
     L16(-8) = (uint16_t)(ax >> 3);
     if (ax == 0) {
-      (void)CALL_ORIG(14, 0x2992, FAR_CDECL, 0);
-      (void)CALL_ORIG(14, 0x0508, FAR_CDECL, 2, 0x5764, 0x03ad);
+      CALL(close_game);
+      CALL(load_game, 0x5764, 0x03ad);
     }
   }
   L16(-4) = 0;
@@ -795,7 +795,7 @@ void run_computer_player_turns(void)
       if ((rd8(rt_ss, (uint16_t)(di + 1)) & 2) != 0) {
         L16(-0xa) = 1;
         dwr8(0x0790, (uint8_t)(drd8(0x0790) | 0x0a));
-        L16(-2) = (uint16_t)CALL_ORIG(14, 0x2caa, FAR_CDECL, 3, 1, si, 0x20);
+        L16(-2) = CALL16(open_player_file, 1, si, 0x20);
         {
           uint8_t al = (uint8_t)(L16(-8) << 3);
           dwr8(0x0790, (uint8_t)(drd8(0x0790) & 0xfd));
@@ -803,7 +803,7 @@ void run_computer_player_turns(void)
           dwr16(0x0790, (uint16_t)(drd16(0x0790) ^ (al & 8)));
         }
         if (L16(-2) != 0) {
-          (void)CALL_ORIG(14, 0x31c2, FAR_CDECL, 0);
+          CALL(close_read_file);
         } else {
           const uint16_t a[2] = {si, rd16(rt_ss, di)};
           (void)far_call(17, 0x0000, a, 2, FAR_CDECL);
@@ -819,8 +819,8 @@ void run_computer_player_turns(void)
     dwr16(0x0790, (uint16_t)(drd16(0x0790) ^ (al & 0x10)));
   }
   if (L16(-0xa) != 0) {
-    (void)CALL_ORIG(14, 0x2992, FAR_CDECL, 0);
-    (void)CALL_ORIG(14, 0x0508, FAR_CDECL, 2, 0x5764, 0x03b1);
+    CALL(close_game);
+    CALL(load_game, 0x5764, 0x03b1);
   }
   dwr16(0x076e, L16(-6));
   dwr8(0x0791, (uint8_t)(drd8(0x0791) | 4));
@@ -855,20 +855,20 @@ uint16_t check_game_file(uint16_t name, uint16_t strict)
   dwr16(0x006e, bpoff(-0x1e));
   L16(-0xa) = bx;
   L16(-8) = dx;
-  if ((uint16_t)CALL_ORIG(34, 0x0800, FAR_CDECL, 1, bpoff(-0x1e)) != 0) goto L4046;
-  (void)CALL_ORIG(14, 0x3100, FAR_CDECL, 2, name, 0x20);
-  (void)CALL_ORIG(14, 0x305a, FAR_CDECL, 0);
+  if (CATCH_ERRORS(bpoff(-0x1e))) goto L4046;
+  CALL(open_file_to_read, name, 0x20);
+  CALL(read_block);
   if ((drd8(0x2911) & 0xfc) != 0x20) goto L403c;
   if ((drd8(0x4dbb) & 0xf0) != 0x20) goto L403c;
   if ((drd16(0x4dba) & 0x0fe0) < 0x0620) goto L403c;
   if ((drd16(0x4dba) & 0x0fe0) >= 0x0a40) goto L403c;
   dwr16(0x0772, drd16(0x4dba));
   if (drd8(0x4dc0) != 5) goto L4046;
-  (void)CALL_ORIG(14, 0x305a, FAR_CDECL, 0);
+  CALL(read_block);
   if ((drd8(0x2911) & 0xfc) != 0x18) goto L4046;
   L16(-0xc) = 3;
-  (void)CALL_ORIG(14, 0x0370, FAR_CDECL, 2, bpoff(-0xde), 0x4db2);
-  (void)CALL_ORIG(14, 0x305a, FAR_CDECL, 0);
+  CALL(read_player, bpoff(-0xde), 0x4db2);
+  CALL(read_block);
   if ((drd8(0x2911) & 0xfc) != 0) goto L4046;
   L32(-4) = drd32(0x031c);
   dwr32(0x031c, L32(-0xd2));
@@ -885,7 +885,7 @@ uint16_t check_game_file(uint16_t name, uint16_t strict)
     dwr8(0x1434, 0);
   for (uint16_t k = 0; k < 0xc0; k++) dwr8((uint16_t)(0x51b4 + k), rd8(rt_ss, bpoff((int16_t)(-0xde + k))));
   strcpy_at(MEM_SEL_DGROUP, 0x1444, name);
-  (void)CALL_ORIG(14, 0x31c2, FAR_CDECL, 0);
+  CALL(close_read_file);
   dwr16(0x076e, L16(-0xa));
   dwr16(0x006e, L16(-8));
   FRAME_LEAVE();
@@ -895,7 +895,7 @@ L403c:
 L4041:
   L16(-6) = 0xffff;
 L4046:
-  (void)CALL_ORIG(14, 0x31c2, FAR_CDECL, 0);
+  CALL(close_read_file);
   dwr16(0x006e, L16(-8));
   dwr16(0x076e, L16(-0xa));
   if (L16(-0xa) == 0 && L16(-0xc) != 0xffff) {
@@ -939,7 +939,7 @@ void host_timer_proc(uint16_t hwnd, uint16_t msg, uint16_t id, uint32_t time)
   dwr16(0x03c0, 1);
   L16(-6) = drd16(0x076e);
   if (drd16(0x0164) == 0x000e) {
-    if ((uint16_t)CALL_ORIG(14, 0x2f40, FAR_CDECL, 1, drd16(0x014c)) == 0) goto L4fc3;
+    if (CALL16(has_newer_turn, drd16(0x014c)) == 0) goto L4fc3;
     di = drd16(0x014c);
     (void)KillTimer(hwnd, drd16(0x0162));
     {
@@ -949,8 +949,8 @@ void host_timer_proc(uint16_t hwnd, uint16_t msg, uint16_t id, uint32_t time)
       (void)_wsprintf(bpfp(-0xa), dsfp(drd16(0x0190)), MK_FP(rt_ss, (uint16_t)(sp0 - 2)));
       rt_sp = sp0;
     }
-    (void)CALL_ORIG(14, 0x2992, FAR_CDECL, 0);
-    if ((uint16_t)CALL_ORIG(14, 0x0508, FAR_CDECL, 2, 0x5764, bpoff(-0xa)) == 0) {
+    CALL(close_game);
+    if (CALL16(load_game, 0x5764, bpoff(-0xa)) == 0) {
       CALL(show_message, 0x001b, 0x0010);
       goto L4fc3;
     }
@@ -1068,7 +1068,7 @@ L4149:
 L4158:
   if ((drd8(0x0792) & 0x20) == 0) (void)CALL_ORIG(14, 0x54ea, FAR_CDECL, 4, 0x0002, 0xffff, 0x0001, 0x0000);
   dwr8(0x0790, (uint8_t)(drd8(0x0790) & 0xf7));
-  (void)CALL_ORIG(14, 0x2992, FAR_CDECL, 0);
+  CALL(close_game);
   if ((drd8(0x251a) & 8) != 0) {
     FRAME_LEAVE();
     return;
@@ -1169,7 +1169,7 @@ L039f:
     InvalidateRect(drd16(0x0150), 0, 1);
     dwr16(0x27ea, 0x03e8);
     dwr16(0x27ec, 0x03e8);
-    (void)CALL_ORIG(11, 0x4c62, FAR_CDECL, 1, drd16(0x0150));
+    CALL(set_map_scroll_range, drd16(0x0150));
   }
   if (drd16(0x0154) == 0)
     dwr16(0x0154, child_window(0x01ac, (int16_t)0xfe0c, (int16_t)0xfe0c, (int16_t)L16(-4), (int16_t)L16(-2)));
@@ -1218,7 +1218,7 @@ uint16_t open_game_file(uint16_t hwnd, uint16_t mode)
     dwr8(bx, 0);
     L16(-2) = (uint16_t)CALL_ORIG(34, 0x0578, FAR_CDECL, 2, bpoff(-0x14a), 0x2e);
     if (L16(-2) == 0) {
-      (void)CALL_ORIG(14, 0x52bc, FAR_CDECL, 2, 0x0002, 0xffff);
+      CALL(make_file_name, 0x0002, 0xffff);
       strcpy_at(MEM_SEL_DGROUP, bpoff(-0x14a), 0x5866);
       L16(-2) = (uint16_t)CALL_ORIG(34, 0x0578, FAR_CDECL, 2, bpoff(-0x14a), 0x2e);
     }
@@ -1285,9 +1285,9 @@ L3c1e:
   }
   /* 3d5e */
   L8((int16_t)(-0x14b + (int16_t)L16(-0x14))) = 0;
-  (void)CALL_ORIG(14, 0x2992, FAR_CDECL, 0);
+  CALL(close_game);
   strcpy_at(rt_ss, 0x5764, bpoff(-0x14a));
-  if ((uint16_t)CALL_ORIG(14, 0x0508, FAR_CDECL, 2, bpoff(-0x14a), (uint16_t)(bpoff(-0x14a) + L16(-0x14))) == 0) {
+  if (CALL16(load_game, bpoff(-0x14a), (uint16_t)(bpoff(-0x14a) + L16(-0x14))) == 0) {
     if ((drd8(0x251a) & 1) != 0) {
       dwr16(0x251a, 0);
       dwr16(0x076e, 0);
@@ -1710,7 +1710,7 @@ m02: /* WM_DESTROY */
   (void)call4(0x506c, NULL, 0);
   dwr16(0x0162, 0);
   if ((drd8(0x0790) & 8) != 0) (void)CALL_ORIG(14, 0x54ea, FAR_CDECL, 4, 2, 0xffff, 1, 0);
-  (void)CALL_ORIG(14, 0x2992, FAR_CDECL, 0);
+  CALL(close_game);
 L067d:
   frame_quit();
   goto ret0;
@@ -1889,7 +1889,7 @@ m112: /* WM_SYSCOMMAND */
     dwr16(0x0162, 0);
     (void)call4(0x02ca, NULL, 0);
   }
-  if (drd16(0x014c) != 0xffff && (uint16_t)CALL_ORIG(14, 0x2f40, FAR_CDECL, 1, drd16(0x014c)) != 0) {
+  if (drd16(0x014c) != 0xffff && CALL16(has_newer_turn, drd16(0x014c)) != 0) {
     if (di != 0) {
       CALL(show_message, 0x02b6, 0x0040);
       si = 6;
@@ -1904,8 +1904,8 @@ m112: /* WM_SYSCOMMAND */
         (void)_wsprintf(bpfp(-4), dsfp(drd16(0x0190)), MK_FP(rt_ss, (uint16_t)(sp0 - 2)));
         rt_sp = sp0;
       }
-      (void)CALL_ORIG(14, 0x2992, FAR_CDECL, 0);
-      if ((uint16_t)CALL_ORIG(14, 0x0508, FAR_CDECL, 2, 0x5764, bpoff(-4)) == 0)
+      CALL(close_game);
+      if (CALL16(load_game, 0x5764, bpoff(-4)) == 0)
         CALL(show_message, 0x001b, 0x0010);
       else
         (void)call4(0x02ca, NULL, 0);
@@ -1938,8 +1938,8 @@ m112: /* WM_SYSCOMMAND */
           (void)_wsprintf(bpfp(-4), dsfp(drd16(0x0190)), MK_FP(rt_ss, (uint16_t)(sp0 - 2)));
           rt_sp = sp0;
         }
-        (void)CALL_ORIG(14, 0x2992, FAR_CDECL, 0);
-        if ((uint16_t)CALL_ORIG(14, 0x0508, FAR_CDECL, 2, 0x5764, bpoff(-4)) == 0)
+        CALL(close_game);
+        if (CALL16(load_game, 0x5764, bpoff(-4)) == 0)
           CALL(show_message, 0x001b, 0x0010);
         else
           (void)call4(0x02ca, NULL, 0);
@@ -1954,7 +1954,7 @@ m112: /* WM_SYSCOMMAND */
 L0da0:
   (void)SendMessage(drd16(0x2806), 0x0111, 0x0fa1, 0);
   if ((int16_t)drd16(0x4b70) > 0x3e8 && (int16_t)drd16(0x4b72) > 0x3e8)
-    (void)CALL_ORIG(11, 0x5142, FAR_CDECL, 3, drd16(0x4b70), drd16(0x4b72), 1);
+    CALL(scroll_map_to, drd16(0x4b70), drd16(0x4b72), 1);
   goto deflt;
 
 m116: /* 0x116 */
@@ -2065,7 +2065,7 @@ m464: /* 0x464 */
   if ((drd8(0x251a) & 2) == 0) goto L11b6;
   dwr8(0x251a, (uint8_t)(drd8(0x251a) & 0xfd));
   if ((drd8(0x251b) & 4) != 0) {
-    if (drd32(0x0872) != 0) (void)CALL_ORIG(15, 0x39d4, FAR_CDECL, 1, 0x5764);
+    if (drd32(0x0872) != 0) CALL(create_game_from_definition, 0x5764);
     goto L067d;
   }
   if ((drd8(0x251a) & 8) == 0) goto L10dc;
@@ -2085,7 +2085,7 @@ L1039:
   dwr16(0x2526, (uint16_t)(drd16(0x2526) - 1));
   goto L1039;
 L1087:
-  (void)CALL_ORIG(14, 0x2992, FAR_CDECL, 0);
+  CALL(close_game);
   {
     uint16_t dst = 0x5764;
     uint16_t offs = drd16(0x015e), segs = drd16(0x0160);
@@ -2138,7 +2138,7 @@ L11b6:
     dwr16(0x0314, 0);
   }
   dwr8(0x251a, (uint8_t)(drd8(0x251a) & 0xfe));
-  (void)CALL_ORIG(14, 0x2992, FAR_CDECL, 0);
+  CALL(close_game);
 L120b:
   if (drd32(0x0872) != 0 && ds_equal11(0x5382, 0x564c)) goto ret0;
   dwr8(0x588e, (drd32(0x0872) != 0) ? 1 : 0);
@@ -2169,11 +2169,11 @@ L12f1:
 m466: /* 0x466 */
   (void)CALL_ORIG(31, 0x5cc2, FAR_CDECL, 1, 0);
   dwr16(0x007e, 0);
-  (void)CALL_ORIG(14, 0x2992, FAR_CDECL, 0);
+  CALL(close_game);
   di = drd16(0x076e);
   dwr16(0x076e, 1);
   dwr8(0x0792, (uint8_t)(drd8(0x0792) | 2));
-  if ((uint16_t)CALL_ORIG(14, 0x0508, FAR_CDECL, 2, 0x5764, 0x036f) == 0) {
+  if (CALL16(load_game, 0x5764, 0x036f) == 0) {
     dwr16(0x076e, di);
     dwr8(0x0792, (uint8_t)(drd8(0x0792) & 0xfd));
     goto ret0;
@@ -2551,7 +2551,7 @@ L21a6:
 L21c4:
   if (drd16(0x4b74) != 2) goto L2073;
   if (GetFocus() == drd16(0x083a)) goto L2073;
-  (void)CALL_ORIG(10, 0x606a, FAR_CDECL, 1, si == 0x67 ? 1 : 0);
+  CALL(delete_selected_waypoint, si == 0x67 ? 1 : 0);
   goto L2073;
 L21f2:
   if ((drd8(0x0080) & 4) == 0) {
@@ -2617,15 +2617,15 @@ L32b9:
 L3398:
   if ((drd8(0x0080) & 4) != 0) {
     dwr16(0x0770, 0xffff);
-    if ((uint16_t)CALL_ORIG(14, 0x2f88, FAR_CDECL, 3, 2, 0xffff, 1) == 0) goto L346e;
-    if ((uint16_t)CALL_ORIG(14, 0x30d8, FAR_CDECL, 1, drd16(0x0770)) != 0) goto L32b9;
+    if (CALL16(file_has_mark, 2, 0xffff, 1) == 0) goto L346e;
+    if (CALL16(is_bad_file_error, drd16(0x0770)) != 0) goto L32b9;
     if (CALL16(show_message, 0x0062, 0x2024) != 6) goto L3796;
   }
 L33df:
   if (drd32(0x00b6) == 0) goto L3796;
   if (drd16(0x014c) == 0xffff) goto L3796;
   if ((drd8(0x0080) & 4) != 0) goto L3796;
-  if ((uint16_t)CALL_ORIG(14, 0x2f40, FAR_CDECL, 1, drd16(0x014c)) != 0) goto L356c;
+  if (CALL16(has_newer_turn, drd16(0x014c)) != 0) goto L356c;
   dwr8(0x0790, (uint8_t)(drd8(0x0790) | 0x10));
   CALL(save_orders, 0x5764, drd16(0x014c));
   CALL(write_history_file, drd16(0x014c));
@@ -2663,13 +2663,13 @@ L346e:
   }
   dwr16(0x0378, 0);
 L34eb:
-  (void)CALL_ORIG(14, 0x2992, FAR_CDECL, 0);
+  CALL(close_game);
   {
     pushw((uint16_t)(di + 1));
     (void)_wsprintf(bpfp(-0x38), dsfp(drd16(0x0190)), MK_FP(rt_ss, rt_sp));
     popw(1);
   }
-  if ((uint16_t)CALL_ORIG(14, 0x0508, FAR_CDECL, 2, 0x5764, bpoff(-0x38)) == 0) {
+  if (CALL16(load_game, 0x5764, bpoff(-0x38)) == 0) {
     (void)SetCursor(si);
     CALL(close_progress_window);
     CALL(show_message, 0x001b, 0x0010);
@@ -2715,7 +2715,7 @@ L22aa:
     if ((uint16_t)CALL_ORIG(31, 0x64f8, FAR_CDECL, 0) == 0) goto L3796;
   }
   (void)call4(0x506c, NULL, 0);
-  (void)CALL_ORIG(14, 0x2992, FAR_CDECL, 0);
+  CALL(close_game);
   strcpy_at(MEM_SEL_DGROUP, 0x5764, 0x5866);
   dwr16(0x251a, (uint16_t)(drd16(0x251a) & 0xfe1f));
   dwr16(0x251e, 0);
@@ -2829,10 +2829,10 @@ L2dc3:
     goto L3796;
   }
   if (drd16(0x014c) == 0xffff) {
-    (void)CALL_ORIG(14, 0x35b0, FAR_CDECL, 3, 0x5764, drd16(0x014c), 0);
+    CALL(write_game_file, 0x5764, drd16(0x014c), 0);
     goto L3796;
   }
-  if ((uint16_t)CALL_ORIG(14, 0x2f40, FAR_CDECL, 1, drd16(0x014c)) != 0) goto L356c;
+  if (CALL16(has_newer_turn, drd16(0x014c)) != 0) goto L356c;
   dwr8(0x0790, (uint8_t)((drd8(0x0790) & 0xef) | (si == 0x0edb ? 0x10 : 0)));
   CALL(save_orders, 0x5764, drd16(0x014c));
   CALL(write_history_file, drd16(0x014c));
@@ -2990,7 +2990,7 @@ L2f54:
   dwr16(0x0576, (uint16_t)(si - 0x0f41));
   (void)CheckMenuItem(di, (uint16_t)(drd16(0x0576) + 4), 0x0408);
   DrawMenuBar(hwnd);
-  (void)CALL_ORIG(11, 0x4c62, FAR_CDECL, 1, drd16(0x0150));
+  CALL(set_map_scroll_range, drd16(0x0150));
   InvalidateRect(drd16(0x0150), 0, 1);
   if (drd16(0x4b80) != 0) {
     L32(-0x34) = drd32(0x4b7c);
@@ -2998,7 +2998,7 @@ L2f54:
     L16(-0x34) = (uint16_t)(L16(-4) + L16(-0x4c));
     L16(-0x32) = (uint16_t)(L16(-2) - L16(-0x4a));
   }
-  (void)CALL_ORIG(11, 0x5142, FAR_CDECL, 3, L16(-0x34), L16(-0x32), 0);
+  CALL(scroll_map_to, L16(-0x34), L16(-0x32), 0);
   goto L3796;
 L3030:
   if (drd16(0x0150) == 0) goto L3796;
@@ -3032,8 +3032,8 @@ L3090:
   L16(-2) = (uint16_t)CALL_ORIG(34, 0x0578, FAR_CDECL, 2, bpoff(-0x150), 0x2e);
   if (L16(-2) == 0) goto L3796;
   dwr8(L16(-2), 0);
-  (void)CALL_ORIG(14, 0x2992, FAR_CDECL, 0);
-  if ((uint16_t)CALL_ORIG(14, 0x0508, FAR_CDECL, 2, bpoff(-0x150), (uint16_t)(L16(-2) + 1)) == 0) {
+  CALL(close_game);
+  if (CALL16(load_game, bpoff(-0x150), (uint16_t)(L16(-2) + 1)) == 0) {
     CALL(show_message, 0x0004, 0x0010);
     goto L3123;
   }
@@ -3057,8 +3057,8 @@ L356c:
     popw(1);
   }
   dwr16(0x007e, 0);
-  (void)CALL_ORIG(14, 0x2992, FAR_CDECL, 0);
-  if ((uint16_t)CALL_ORIG(14, 0x0508, FAR_CDECL, 2, 0x5764, bpoff(-0x38)) != 0) {
+  CALL(close_game);
+  if (CALL16(load_game, 0x5764, bpoff(-0x38)) != 0) {
     (void)call4(0x02ca, NULL, 0);
     (void)SendMessage(drd16(0x2806), 0x0111, 0x0fa1, 0);
     goto L3796;

@@ -411,21 +411,42 @@ enum {
   FN_design_capacity = 0x005029a0,
   FN_draw_cargo_gauge = 0x00502ab0,
   FN_draw_fleet_picture = 0x00502d28,
+  FN_count_dumped_cargo = 0x005030e8,
   FN_open_cargo_dialog = 0x0050319a,
+  FN_TRANSFERDLG = 0x00503580,
+  FN_cargo_dialog_click = 0x005036e2,
   FN_fleet_cargo_room = 0x00503a80,
   FN_fleet_fuel_room = 0x00503ac6,
   FN_change_cargo = 0x00503aec,
+  FN_move_between_sides = 0x00503dc8,
+  FN_update_cargo_buttons = 0x00503ea0,
+  FN_draw_cargo_dialog = 0x00503fe8,
+  FN_place_cargo_sides = 0x00504124,
+  FN_layout_cargo_dialog = 0x00504196,
+  FN_draw_packet_side = 0x005044f2,
+  FN_draw_fleet_side = 0x005046b0,
+  FN_draw_ships_side = 0x005049d6,
+  FN_draw_planet_side = 0x00504bda,
   FN_fleet_pane_mouse = 0x00504e38,
   FN_fill_fleet_composition_list = 0x00505a06,
   FN_fill_waypoint_list = 0x00505ab8,
+  FN_select_waypoint_line = 0x00505b60,
   FN_fill_task_combos = 0x00505bc4,
   FN_fill_battle_plan_combo = 0x00505faa,
+  FN_delete_selected_waypoint = 0x0050606a,
+  FN_remove_waypoint = 0x00506230,
   FN_fleet_range = 0x00506312,
+  FN_FAKEEDITPROC = 0x0050674e,
   FN_fleet_best_warp = 0x0050678c,
   FN_route_fuel_use = 0x00506948,
   FN_split_fleet_buffers_maybe = 0x00506c1c,
+  FN_remove_starbase_design = 0x00507426,
   FN_remove_design_from_fleets = 0x0050748c,
+  FN_remove_design_from_queues = 0x00507680,
+  FN_count_queued_ships = 0x005077cc,
   FN_merge_fleet_into = 0x005078b6,
+  FN_retarget_waypoints = 0x0050796c,
+  FN_part_cost = 0x00507a92,
 };
 /* Segment 11 */
 enum {
@@ -438,9 +459,11 @@ enum {
   FN_add_scanner_circle = 0x005837ba,
   FN_draw_selection_paths = 0x00583b0c,
   FN_draw_map_status_line = 0x005844bc,
+  FN_draw_status_field = 0x00584b96,
   FN_set_map_scroll_range = 0x00584c62,
   FN_scroll_map_by = 0x00584d26,
   FN_show_selection_marks = 0x00584eaa,
+  FN_scroll_into_view = 0x0058506c,
   FN_scroll_map_to = 0x00585142,
   FN_map_to_window = 0x00585270,
   FN_window_to_map = 0x005852a0,
@@ -448,9 +471,12 @@ enum {
   FN_waypoint_optimal_warp = 0x00585650,
   FN_waypoint_under_mouse = 0x00585aaa,
   FN_drag_waypoint = 0x00585b26,
+  FN_draw_drag_lines = 0x005861b2,
   FN_select_waypoint = 0x005862b2,
   FN_select_place = 0x005862f2,
   FN_cycle_selection_at_place = 0x005865c8,
+  FN_FINDDLG = 0x005866d6,
+  FN_find_by_name = 0x00586814,
   FN_fleet_sprite = 0x005869f8,
   FN_trader_sprite = 0x00586a8a,
   FN_measure_map_distance = 0x00586b0a,
@@ -487,21 +513,59 @@ enum {
 /* Segment 14 */
 enum {
   FN_read_design = 0x00700000,
+  FN_read_player = 0x00700370,
+  FN_load_game = 0x00700508,
+  FN_read_planet = 0x00701f0c,
+  FN_read_fleet = 0x0070235e,
   FN_read_battle_plan = 0x0070271a,
+  FN_convert_old_battles = 0x007027d4,
+  FN_SAVETURNDLG = 0x00702898,
+  FN_ask_to_save_turn = 0x00702908,
+  FN_close_game = 0x00702992,
+  FN_is_serial_number = 0x00702bb4,
   FN_report_file_error = 0x00702c60,
+  FN_note_write_protection = 0x00702c7c,
   FN_open_player_file = 0x00702caa,
+  FN_has_newer_turn = 0x00702f40,
+  FN_file_has_mark = 0x00702f88,
   FN_read_block = 0x0070305a,
+  FN_is_bad_file_error = 0x007030d8,
   FN_open_file_to_read = 0x00703100,
   FN_close_read_file = 0x007031c2,
   FN_read_file = 0x007031da,
+  FN_write_waypoints = 0x00703244,
   FN_write_player = 0x007032a0,
   FN_write_design = 0x0070342a,
-  FN_write_password_to_file = 0x007035b0,
+  FN_write_game_file = 0x007035b0,
+  FN_add_year_to_file = 0x0070441e,
+  FN_write_battles = 0x0070444e,
   FN_write_planet = 0x00704926,
+  FN_write_fleet = 0x00704c86,
+  FN_write_fleet_name = 0x00704fa2,
+  FN_show_fleet_to_player = 0x00705028,
   FN_write_battle_plan = 0x007050d6,
+  FN_show_planet_to_player = 0x007051cc,
+  FN_make_file_name = 0x007052bc,
   FN_create_player_file = 0x0070538c,
+  FN_write_file_header = 0x007053f8,
+  FN_change_file_mark = 0x007054ea,
   FN_write_block = 0x0070579a,
   FN_write_file = 0x00705836,
+  FN_mark_what_player_sees = 0x00705872,
+};
+/* Segment 15 */
+enum {
+  FN_add_battle_plan = 0x00780000,
+  FN_create_game = 0x00781334,
+  FN_add_starting_ship = 0x007838fe,
+  FN_create_game_from_definition = 0x007839d4,
+  FN_create_tutorial_game = 0x007847f0,
+  FN_SIMPLENEWGAMEDLG = 0x00784928,
+  FN_NEWGAMEDLG = 0x00784efe,
+  FN_set_new_game_title = 0x0078690e,
+  FN_computer_race = 0x0078694a,
+  FN_enable_victory_condition = 0x00786962,
+  FN_set_victory_value = 0x007869a2,
 };
 /* Segment 16 */
 enum {
@@ -671,6 +735,8 @@ enum {
 /* Segment 25 */
 enum {
   FN_open_ship_designer = 0x00c80000,
+  FN_drop_queued_packets = 0x00c847ea,
+  FN_drop_queued_ships = 0x00c84900,
 };
 /* Segment 26 */
 enum {
@@ -704,11 +770,16 @@ enum {
 };
 /* Segment 28 */
 enum {
+  FN_run_race_wizard = 0x00e00000,
   FN_race_attribute = 0x00e021ee,
   FN_race_has_trait = 0x00e02230,
+  FN_race_points = 0x00e02d30,
+  FN_randomize_race = 0x00e03b74,
+  FN_race_growth_rate = 0x00e041d4,
 };
 /* Segment 29 */
 enum {
+  FN_count_battles = 0x00e801c2,
   FN_wait_milliseconds = 0x00e8251e,
 };
 /* Segment 30 */
@@ -716,6 +787,7 @@ enum {
   FN_BATTLEPLANSDLG = 0x00f0049a,
   FN_delete_battle_plan = 0x00f00fe8,
   FN_design_has_weapons = 0x00f0158a,
+  FN_plan_attacks_player = 0x00f06db6,
 };
 /* Segment 31 */
 enum {
@@ -727,24 +799,34 @@ enum {
 };
 /* Segment 33 */
 enum {
-  FN_fn_33_0000 = 0x01080000,
+  FN_create_map_object = 0x01080000,
   FN_fn_33_015a = 0x0108015a,
   FN_fn_33_01a0 = 0x010801a0,
   FN_draw_packet_gauge = 0x010802d6,
-  FN_fn_33_0456 = 0x01080456,
+  FN_map_place_crowding = 0x01080456,
   FN_wormhole_instability = 0x01080742,
   FN_fn_33_0784 = 0x01080784,
   FN_fn_33_1194 = 0x01081194,
 };
 /* Segment 34 */
 enum {
+  FN_seek_file = 0x0110027e,
   FN_parse_number = 0x0110037a,
+  FN_file_position = 0x0110039a,
   FN_file_length = 0x011003b6,
   FN_find_character = 0x011004b4,
+  FN_compare_ignoring_case = 0x011004de,
+  FN_compare_start_ignoring_case = 0x01100520,
+  FN_find_last_character = 0x01100578,
+  FN_near_memmove = 0x011005be,
+  FN_sort_records = 0x0110069e,
   FN_catch_errors = 0x01100800,
   FN_throw_error = 0x01100825,
+  FN_check_file_access = 0x0110084e,
+  FN_delete_file = 0x01100922,
   FN_find_first_file = 0x01100958,
   FN_get_disk_free = 0x011009d2,
+  FN_compare_far_ignoring_case = 0x01100c52,
   FN_far_memmove = 0x01100c98,
 };
 

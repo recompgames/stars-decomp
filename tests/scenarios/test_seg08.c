@@ -421,7 +421,7 @@ static void passwords(void)
   uint16_t prompt = CreateWindow(far_text(POINTS, "STATIC"), 0, WS_CHILD, 0, 0, 100, 20, dialog, 0x7e2, 0x1234, 0);
   CHECK(dialog != 0 && first != 0 && second != 0 && prompt != 0);
   *(uint8_t *)LIN(MK_FP(SEG_SEL(29), 0x251e)) = 0xcb; /* the wait returns at once: the clock of the runtime stands still */
-  stub_copying(14, 0x35b0, 6, room(RECT), NULL, 0); /* the game file is always written; the stand-in fails now and then */
+  stub_copying(34, 0x0800, 6, room(RECT), NULL, 0); /* the catch point of 14:0x35b0 answers now and then that writing failed */
   user_wait_hook = press_enter;
   static const uint16_t messages[] = {WM_ERASEBKGND, WM_CTLCOLOR, WM_INITDIALOG, WM_CLOSE, WM_COMMAND, WM_COMMAND, WM_COMMAND, WM_COMMAND};
   static const uint16_t commands[] = {0, 0, 0, 0, IDOK, IDCANCEL, 0x76, 5};

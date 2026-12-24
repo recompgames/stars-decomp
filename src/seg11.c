@@ -1,6 +1,6 @@
-/* Decompiled code segment 11 (NE segment 11, selector 0x0058), part 1: the scanner, the star map of the main window: its window
+/* Decompiled code segment 11 (NE segment 11, selector 0x0058): the scanner, the star map of the main window: its window
  * procedure, the drawing of the map and of the paths of the selection, the circles of scanner ranges and minefields, the ship counts
- * over the fleets and the zoom. */
+ * over the fleets, the zoom, the status line, scrolling, the selection, adding and dragging waypoints and the find dialog. */
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -18,26 +18,6 @@
 
 /* The zoom steps of the scanner (g_zoom_preset): the percentage is the name. */
 enum { ZOOM_25 = -4, ZOOM_38, ZOOM_50, ZOOM_75, ZOOM_100, ZOOM_125, ZOOM_150, ZOOM_200, ZOOM_400 };
-
-/* The bits of g_view_flags: the low four pick what the planets show, the others are the toolbar switches and filters. */
-enum {
-  VIEW_MODE_MASK = 15,
-  VIEW_SURFACE_MINERALS = 1,
-  VIEW_MINERAL_CONCENTRATION = 2,
-  VIEW_PLANET_VALUE = 3,
-  VIEW_POPULATION = 4,
-  VIEW_NO_INFORMATION = 5,
-  VIEW_ADDING_WAYPOINTS = 16,
-  VIEW_SCANNER_RANGES = 32,
-  VIEW_MINEFIELDS = 64,
-  VIEW_FLEET_PATHS = 128,
-  VIEW_IDLE_FLEETS_ONLY = 256,
-  VIEW_DESIGN_FILTER = 512,
-  VIEW_PLANET_NAMES = 1024,
-  VIEW_ENEMY_CLASS_FILTER = 2048,
-  VIEW_SHIP_COUNTS = 4096,
-  VIEW_OWNER_COLORS = 8192
-};
 
 /* g_map_set_mask: whose minefields are drawn. */
 enum { MINES_OWN = 1, MINES_FRIENDS = 2, MINES_NEUTRALS = 4, MINES_ENEMIES = 8, MINES_OTHERS = MINES_NEUTRALS | MINES_ENEMIES };
@@ -90,6 +70,13 @@ static inline uint8_t relation_to(uint16_t owner) {
 static inline uint16_t current_player_record(void) { return (uint16_t)(DS_PLAYERS + (uint16_t)(g_current_player * sizeof(struct Player))); }
 static inline int16_t planet_x(uint16_t id) { return (int16_t)planet_position(id); }
 static inline int16_t planet_y(uint16_t id) { return (int16_t)(planet_position(id) >> 16); }
+
+/* DS:0x4b7c, the selected place, a NearestHit. */
+enum { DS_SELECTED_PLACE = 19324 };
+typedef double __attribute__((aligned(1))) DoubleUA;
+
+static inline struct MapObject *map_object_number(uint16_t n) { return map_object_at((uint16_t)(g_map_objects + (uint16_t)(n * sizeof(struct MapObject)))); }
+static inline struct MapObject *selected_map_object(void) { return map_object_number(g_selected_map_object); }
 
 /* ---- zoom ---------------------------------------------------------------------------------------------------------------------------------- */
 
@@ -2065,4 +2052,1372 @@ uint32_t SCANNERWNDPROC(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t l
   if (!handled) result = DefWindowProc(hwnd, msg, wParam, lParam);
   FRAME_LEAVE();
   return result;
+}
+
+/* ---- the status line ----------------------------------------------------------------------------------------------------------------------- */
+
+/* What the status line shows instead of the selected place, while the mouse drags a waypoint or measures a distance. */
+struct StatusSubject {
+  uint16_ua kind; /* NEAREST_* of the thing, 0 for a point in space */
+  uint16_ua id;
+  uint32_ua place;
+  uint16_ua text; /* near pointer to the name, or 0 for the name of the thing */
+  uint16_ua from; /* near pointer to the place the distance is measured from, or 0 for the selected object */
+};
+_Static_assert(sizeof(struct StatusSubject) == 12, "12 bytes at 11:0x44bc");
+
+enum {
+  STATUS_FRAME = 154,
+  STATUS_BOX_AT = -38,      /* the field that is drawn */
+  STATUS_CLIENT_AT = -46,   /* the status line; its two rows are one below the other */
+  STATUS_TEXT_BOX_AT = -54, /* the inside of a field, which clips the text */
+  STATUS_DISTANCE_AT = -154 /* the text of the second row, 100 bytes */
+};
+/* The texts of DGROUP the scanner uses. */
+enum {
+  DS_ID_WIDEST = 1400,    /* "ID #000" */
+  DS_ID_FORMAT = 1408,    /* "ID #%d" */
+  DS_WP_FORMAT = 1415,    /* "WP #%d" */
+  DS_X_WIDEST = 1422,     /* "X: 8888" */
+  DS_X_FORMAT = 1430,     /* "X: %d" */
+  DS_Y_FORMAT = 1436,     /* "Y: %d" */
+  DS_DEEP_WAYPOINT = 1442, /* "Deep Space Waypoint" */
+  DS_LY = 1462,           /* "ly" */
+  DS_LIGHT_YEARS = 1465,  /* "light years" */
+  DS_FROM = 1477,         /* " from " */
+  DS_STARS_TITLE = 1486,  /* "Stars!" */
+  DS_DRAG_DEEP_SPACE = 1493, /* "Deep Space" */
+  DS_FIND_PLACE = 1504,   /* where the find dialog was last */
+  DS_FLEET_WORD = 1508,   /* "Fleet" */
+  DS_MEASURE_DEEP_SPACE = 1514 /* "Deep Space" */
+};
+enum { STATUS_MARGIN = 4, WIDEST_LENGTH = 7 };
+
+/* draw_status_field: a field of the status line: its sunken frame, or only its empty inside.
+ * Tag: 11:0x4b96 FUN_1050_4b96, FAR CDECL (dc; box: near pointer to a rectangle; whole: 1 for the frame, 0 for the inside); no result. */
+DECOMP(11, 0x4b96, draw_status_field, FAR_CDECL)
+void draw_status_field(uint16_t dc, uint16_t box_at, uint16_t whole)
+{
+  enum { FRAME = 10, INSIDE_AT = -10 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  const RectUA *box = &NEAR_AT(RectUA, box_at);
+  int16_t width = subtract16(box->right, box->left), height = subtract16(box->bottom, box->top);
+  if (whole != 0) {
+    SelectObject(dc, g_brush_btnshadow);
+    fill_box(dc, box->left, box->top, 1, height);
+    fill_box(dc, box->left, box->top, width, 1);
+    SelectObject(dc, g_brush_btnhighlight);
+    fill_box(dc, box->right, box->top, 1, (int16_t)(height + 1));
+    fill_box(dc, box->left, box->bottom, width, 1);
+  } else {
+    BP_LOCAL(RectUA, INSIDE_AT) = *box;
+    CALL(inflate_rect, bp_near(INSIDE_AT), (uint16_t)-2, (uint16_t)-2);
+    FillRect(dc, bp_far(INSIDE_AT), g_brush_btnface);
+  }
+  FRAME_LEAVE();
+}
+
+static RectUA *status_box(void) { return &BP_LOCAL(RectUA, STATUS_BOX_AT); }
+
+/* Start a field `width` pixels wide at the left end of the box. */
+static void start_field(uint16_t dc, uint16_t whole, int16_t width) {
+  status_box()->right = add16(status_box()->left, width);
+  CALL(draw_status_field, dc, bp_near(STATUS_BOX_AT), whole);
+}
+static void leave_field(int16_t width) { status_box()->left = (int16_t)(status_box()->left + width + STATUS_MARGIN); }
+
+static int16_t status_text_x(void) { return (int16_t)(status_box()->left + 3); }
+static int16_t status_text_y(void) { return (int16_t)(status_box()->top + 2); }
+
+/* A number in the field. */
+static void field_number(uint16_t dc, uint16_t format, uint16_t value, bool opaque) {
+  int16_t length = print_int(ds_far(DS_TEXT_BUFFER), format, value);
+  if (opaque) SetBkMode(dc, OPAQUE);
+  TextOut(dc, status_text_x(), status_text_y(), ds_far(DS_TEXT_BUFFER), length);
+}
+
+/* The last field of a row reaches to the right end; its text is clipped to its inside. */
+static void start_text_field(uint16_t dc, uint16_t whole) {
+  CALL(draw_status_field, dc, bp_near(STATUS_BOX_AT), whole);
+  BP_LOCAL(RectUA, STATUS_TEXT_BOX_AT) = *status_box();
+  CALL(inflate_rect, bp_near(STATUS_TEXT_BOX_AT), (uint16_t)-2, (uint16_t)-2);
+}
+static void clipped_text(uint16_t dc, uint32_t text, uint16_t length) {
+  ExtTextOut(dc, status_text_x(), status_text_y(), ETO_CLIPPED, bp_far(STATUS_TEXT_BOX_AT), text, length, 0);
+}
+
+/* The position the line is about; 0 when nothing is selected. */
+static uint32_t status_place(const struct StatusSubject *subject, uint16_t kind) {
+  if (subject != NULL) return subject->place;
+  return kind != 0 ? g_selected_place_xy : 0;
+}
+
+/* The three small fields of a wide status line: the number of the planet or the waypoint, x and y. */
+static void draw_status_numbers(uint16_t dc, const struct StatusSubject *subject, uint16_t kind, uint16_t whole) {
+  enum { PADDING = 6 };
+  int16_t width = (int16_t)(text_width(dc, DS_ID_WIDEST, WIDEST_LENGTH) + PADDING);
+  start_field(dc, whole, width);
+  if ((kind & NEAREST_PLANETS) != 0) {
+    uint16_t id = subject != NULL ? subject->id : g_selected_planet;
+    if (id != SELECTION_NONE) field_number(dc, DS_ID_FORMAT, (uint16_t)(id + 1), true);
+  } else if (kind == NEAREST_WAYPOINTS) {
+    field_number(dc, DS_WP_FORMAT, subject != NULL ? subject->id : g_selection_extra_maybe, false);
+  }
+  int16_t number_width = (int16_t)(text_width(dc, DS_X_WIDEST, WIDEST_LENGTH) + PADDING);
+  leave_field(width);
+  start_field(dc, whole, number_width);
+  uint32_t place = status_place(subject, kind);
+  int16_t x = (int16_t)place, y = (int16_t)(place >> 16);
+  if (x > 0) field_number(dc, DS_X_FORMAT, (uint16_t)x, true);
+  leave_field(number_width);
+  start_field(dc, whole, number_width);
+  if (y > 0) field_number(dc, DS_Y_FORMAT, (uint16_t)y, true);
+  leave_field(number_width);
+}
+
+/* Write the name of the place into the text buffer; false when there is none. */
+static bool write_status_name(const struct StatusSubject *subject, uint16_t kind) {
+  uint16_t kinds = kind == NEAREST_WAYPOINTS ? g_selection_allowed_mask : kind;
+  if (subject != NULL && subject->text != 0) {
+    copy_value(ds_far(subject->text));
+  } else if ((kinds & NEAREST_PLANETS) != 0) {
+    CALL(table_string_text, subject != NULL ? subject->id : g_selected_planet);
+  } else if ((kinds & NEAREST_FLEETS) != 0) {
+    CALL(fleet_description, subject != NULL ? subject->id : fleet_at_far(fleet_table_entry(g_selected_fleet))->id);
+  } else if ((kinds & NEAREST_MAP_OBJECTS) != 0) {
+    CALL(map_object_description, subject != NULL ? subject->id : selected_map_object()->id_kind);
+  } else if (kinds == 0 && kind == NEAREST_WAYPOINTS) {
+    copy_value(ds_far(DS_DEEP_WAYPOINT));
+  } else {
+    return false;
+  }
+  return true;
+}
+
+/* The second row: "12.3 light years from <the selected object>". */
+static void draw_status_distance(uint16_t dc, const struct StatusSubject *subject, uint16_t kind) {
+  enum { NARROW = 350, NO_COORDINATE = -1 };
+  uint32_t place = status_place(subject, kind), from;
+  bool own_start = subject != NULL && subject->from != 0;
+  if (own_start) from = NEAR_AT(uint32_ua, subject->from);
+  else if (g_selection_kind_maybe == KIND_FLEET || g_selection_kind_maybe == KIND_PLANET) from = g_goto_place_xy_maybe;
+  else return;
+  if ((int16_t)place == NO_COORDINATE || (int16_t)from == NO_COORDINATE || place == from) return;
+  uint8_t *text = &BP_LOCAL(uint8_t, STATUS_DISTANCE_AT);
+  uint16_t number = CALL16(distance_text, ARG32(place), ARG32(from));
+  strcpy((void *)text, LINN(number));
+  uint8_t *unit = text;
+  while (*unit != ' ') unit++;
+  strcpy((void *)(unit + 1), LINN(BP_LOCAL(RectUA, STATUS_CLIENT_AT).right < NARROW ? DS_LY : DS_LIGHT_YEARS));
+  if (!own_start) {
+    strcat((void *)unit, LINN(DS_FROM));
+    uint16_t name = CALL16(waypoint_target_text, g_selection_kind_maybe, g_selected_object_id_maybe, ARG32(from));
+    strcat((void *)unit, LINN(name));
+  }
+  clipped_text(dc, bp_far(STATUS_DISTANCE_AT), (uint16_t)strlen((void *)text));
+}
+
+/* The background of the whole line with a light edge at the left and the top. */
+static void clear_status_line(uint16_t dc) {
+  const RectUA *line = &BP_LOCAL(RectUA, STATUS_CLIENT_AT);
+  int16_t height = (int16_t)g_panel_header_height_maybe;
+  fill_box(dc, line->left, line->top, subtract16(line->right, line->left), height);
+  SelectObject(dc, g_brush_btnhighlight);
+  fill_box(dc, line->left, line->top, 1, height);
+  fill_box(dc, line->left, line->top, subtract16(line->right, line->left), 1);
+}
+
+/* The box of a row, a margin inside the row the client rectangle holds; the right end is left to the caller. */
+static void start_row(void) {
+  RectUA *box = status_box();
+  *box = BP_LOCAL(RectUA, STATUS_CLIENT_AT);
+  box->top = add16(box->top, STATUS_MARGIN);
+  box->bottom = subtract16(box->bottom, STATUS_MARGIN);
+  box->left = add16(box->left, STATUS_MARGIN);
+}
+
+/* draw_map_status_line: draw the line under the star map: number, position and name of the selected place, and how far it is from
+ * the selected planet or fleet.
+ * Tag: 11:0x44bc FUN_1050_44bc, FAR CDECL (dc: 0 to use an own one; clip: near pointer to the paint rectangle, or 0; subject: near
+ * pointer to a StatusSubject, or 0 for the selected place; whole: 1 to draw the background and the frames too); no result. */
+DECOMP(11, 0x44bc, draw_map_status_line, FAR_CDECL)
+void draw_map_status_line(uint16_t dc, uint16_t clip_at, uint16_t subject_at, uint16_t whole)
+{
+  enum { NUMBERS_FROM_WIDTH = 360 };
+  FRAME_ENTER_REGS(STATUS_FRAME, 2);
+  RectUA *client = &BP_LOCAL(RectUA, STATUS_CLIENT_AT);
+  GetClientRect(g_hwnd_map, bp_far(STATUS_CLIENT_AT));
+  client->top = subtract16(client->bottom, (int16_t)g_panel_header_height_maybe);
+  if (clip_at != 0 && IntersectRect(bp_far(STATUS_BOX_AT), ds_far(clip_at), bp_far(STATUS_CLIENT_AT)) == 0) {
+    FRAME_LEAVE();
+    return;
+  }
+  bool own_dc = dc == 0;
+  if (own_dc) dc = GetDC(g_hwnd_map);
+  uint16_t old_font = SelectObject(dc, g_font_arial_bold_8pt);
+  const struct StatusSubject *subject = subject_at != 0 ? &NEAR_AT(struct StatusSubject, subject_at) : NULL;
+  uint16_t kind = subject != NULL ? subject->kind : g_selection_mode;
+  int16_t old_mode = SetBkMode(dc, TRANSPARENT);
+  uint32_t old_background = SetBkColor(dc, g_color_btnface);
+  SetTextColor(dc, g_color_btntext);
+  uint16_t old_brush = SelectObject(dc, g_brush_btnface);
+  if (whole != 0) clear_status_line(dc);
+  int16_t row = (int16_t)((int16_t)g_panel_header_height_maybe >> 1);
+  client->bottom = subtract16(client->bottom, row);
+  start_row();
+  if (client->right >= NUMBERS_FROM_WIDTH) draw_status_numbers(dc, subject, kind, whole);
+  status_box()->right = subtract16(client->right, STATUS_MARGIN);
+  start_text_field(dc, whole);
+  if (write_status_name(subject, kind)) clipped_text(dc, ds_far(DS_TEXT_BUFFER), lstrlen(ds_far(DS_TEXT_BUFFER)));
+  CALL(offset_rect, bp_near(STATUS_CLIENT_AT), 0, (uint16_t)row);
+  start_row();
+  status_box()->right = subtract16(status_box()->right, STATUS_MARGIN);
+  start_text_field(dc, whole);
+  draw_status_distance(dc, subject, kind);
+  SelectObject(dc, old_brush);
+  SetBkMode(dc, old_mode);
+  SetTextColor(dc, g_color_btntext);
+  SetBkColor(dc, old_background);
+  SelectObject(dc, old_font);
+  if (own_dc) ReleaseDC(g_hwnd_map, dc);
+  FRAME_LEAVE();
+}
+
+/* ---- scrolling ------------------------------------------------------------------------------------------------------------------------------ */
+
+/* The map begins at 1000; the scroll positions are multiples of 4. */
+enum { MAP_ORIGIN = 1000, SCROLL_STEP_MASK = ~3 };
+
+static int16_t smaller(int16_t a, int16_t b) { return a < b ? a : b; }
+static int16_t larger(int16_t a, int16_t b) { return a > b ? a : b; }
+
+/* The highest scroll position that keeps `shown` map units in view, rounded up to a step. */
+static int16_t last_scroll_position(int16_t shown) {
+  int16_t last = larger((int16_t)(g_universe_max_coord_maybe - shown - MAP_ORIGIN), MAP_ORIGIN);
+  return (int16_t)((last + 3) & SCROLL_STEP_MASK);
+}
+
+/* set_map_scroll_range: fit the ranges of the scroll bars, the page and the line to the size of the scanner and the zoom.
+ * Tag: 11:0x4c62 FUN_1050_4c62, FAR CDECL (window); no result. SetScrollRange can show or hide a bar, and the WM_SIZE of that runs this
+ * function again; the outer call then stops, which the flag DS:0x5cc tells it. */
+DECOMP(11, 0x4c62, set_map_scroll_range, FAR_CDECL)
+void set_map_scroll_range(uint16_t window)
+{
+  enum { FRAME = 10, CLIENT_AT = -10, PAGE_PART = 3, LINE_PART = 8 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  g_map_scroll_range_pending = 1;
+  GetClientRect(window, bp_far(CLIENT_AT));
+  const RectUA *client = &BP_LOCAL(RectUA, CLIENT_AT);
+  int16_t width = pixels_to_map(client->right);
+  int16_t height = pixels_to_map(subtract16(client->bottom, (int16_t)g_panel_header_height_maybe));
+  int16_t last_y = last_scroll_position(height);
+  SetScrollRange(window, SB_HORZ, MAP_ORIGIN, last_scroll_position(width), 1);
+  if (g_map_scroll_range_pending != 0) {
+    SetScrollRange(window, SB_VERT, MAP_ORIGIN, last_y, 1);
+    if (g_map_scroll_range_pending != 0) {
+      int16_t page = (int16_t)(smaller(width, height) / PAGE_PART & SCROLL_STEP_MASK);
+      g_map_scroll_page = (uint16_t)page;
+      g_map_scroll_line = (uint16_t)((page / LINE_PART + 2) & SCROLL_STEP_MASK);
+      g_map_scroll_range_pending = 0;
+    }
+  }
+  FRAME_LEAVE();
+}
+
+enum { SCROLL_FRAME = 26, SCROLL_CLIENT_AT = -10, SCROLL_COLUMN_AT = -18, SCROLL_ROW_AT = -26 };
+
+/* Move the picture and draw the strips that come into view: the row first, then the column beside it. */
+static void scroll_picture(uint16_t dc, int16_t dx, int16_t dy) {
+  RectUA *client = &BP_LOCAL(RectUA, SCROLL_CLIENT_AT);
+  client->bottom = subtract16(client->bottom, (int16_t)g_panel_header_height_maybe);
+  UpdateWindow(g_hwnd_map);
+  ScrollWindow(g_hwnd_map, dx, dy, bp_far(SCROLL_CLIENT_AT), bp_far(SCROLL_CLIENT_AT));
+  if (dy > 0) {
+    SetRect(bp_far(SCROLL_ROW_AT), 0, 0, client->right, dy);
+    client->top = add16(client->top, dy);
+  } else if (dy < 0) {
+    SetRect(bp_far(SCROLL_ROW_AT), 0, add16(client->bottom, dy), client->right, client->bottom);
+    client->bottom = add16(client->bottom, dy);
+  }
+  if (dx > 0) {
+    SetRect(bp_far(SCROLL_COLUMN_AT), 0, client->top, dx, client->bottom);
+  } else if (dx < 0) {
+    BP_LOCAL(RectUA, SCROLL_COLUMN_AT) = *client;
+    BP_LOCAL(RectUA, SCROLL_COLUMN_AT).left = add16(client->right, dx);
+  }
+  if (dx != 0) ValidateRect(g_hwnd_map, bp_far(SCROLL_COLUMN_AT));
+  if (dy != 0) ValidateRect(g_hwnd_map, bp_far(SCROLL_ROW_AT));
+  if (dx != 0) CALL(draw_scanner_map, dc, bp_near(SCROLL_COLUMN_AT));
+  if (dy != 0) CALL(draw_scanner_map, dc, bp_near(SCROLL_ROW_AT));
+  UpdateWindow(g_hwnd_map);
+}
+
+/* scroll_map_by: move the picture of the star map by some pixels and draw what comes into view.
+ * Tag: 11:0x4d26 FUN_1050_4d26, FAR CDECL (dx, dy: signed pixels); no result. More than half the window, or a dialog that may lie over
+ * the map, draws the whole map again. */
+DECOMP(11, 0x4d26, scroll_map_by, FAR_CDECL)
+void scroll_map_by(int16_t dx, int16_t dy)
+{
+  FRAME_ENTER_REGS(SCROLL_FRAME, 2);
+  if ((dx != 0 || dy != 0) && IsWindowVisible(g_hwnd_map) != 0 && (g_ui_flags_e_maybe & 1) == 0) {
+    uint16_t dc = GetDC(g_hwnd_map);
+    GetClientRect(g_hwnd_map, bp_far(SCROLL_CLIENT_AT));
+    const RectUA *client = &BP_LOCAL(RectUA, SCROLL_CLIENT_AT);
+    if (client->right >> 1 < abs16(dx) || client->bottom >> 1 < abs16(dy) || g_production_dialog_running != 0 || g_hwnd_modeless_dialog != 0)
+      CALL(draw_scanner_map, dc, bp_near(SCROLL_CLIENT_AT));
+    else
+      scroll_picture(dc, dx, dy);
+    ReleaseDC(g_hwnd_map, dc);
+  }
+  FRAME_LEAVE();
+}
+
+/* map_to_window: turn a place of the map into a point of the scanner window; the map's y grows upwards.
+ * Tag: 11:0x5270 FUN_1050_5270, FAR CDECL (point: near pointer, changed); no result. No frame is mirrored (its callee is a leaf). */
+DECOMP(11, 0x5270, map_to_window, FAR_CDECL)
+void map_to_window(uint16_t point_at)
+{
+  /* lint: leaf-frame-ok the zoom functions it calls use no stack address */
+  PointUA *point = &NEAR_AT(PointUA, point_at);
+  point->x = map_to_pixels((int16_t)((uint16_t)point->x - g_map_scroll_x));
+  point->y = map_to_pixels((int16_t)(g_universe_max_coord_maybe - (uint16_t)point->y - g_map_scroll_y));
+}
+
+/* window_to_map: turn a point of the scanner window into a place of the map, not beyond its right and lower edge.
+ * Tag: 11:0x52a0 FUN_1050_52a0, FAR CDECL (point: near pointer, changed); no result. No frame is mirrored (its callee is a leaf). */
+DECOMP(11, 0x52a0, window_to_map, FAR_CDECL)
+void window_to_map(uint16_t point_at)
+{
+  /* lint: leaf-frame-ok the zoom functions it calls use no stack address */
+  PointUA *point = &NEAR_AT(PointUA, point_at);
+  int16_t x = (int16_t)((uint16_t)pixels_to_map(point->x) + g_map_scroll_x);
+  int16_t y = (int16_t)(g_universe_max_coord_maybe - (uint16_t)pixels_to_map(point->y) - g_map_scroll_y);
+  point->x = smaller(x, (int16_t)(g_universe_size + MAP_ORIGIN));
+  point->y = larger(y, MAP_ORIGIN);
+}
+
+/* scroll_map_to: scroll the star map so that a place comes to the middle of the window, as far as the edges of the map allow.
+ * Tag: 11:0x5142 FUN_1050_5142, FAR CDECL (x, y: map units; draw_now: 0 leaves the drawing to WM_PAINT); no result. */
+DECOMP(11, 0x5142, scroll_map_to, FAR_CDECL)
+void scroll_map_to(int16_t x, int16_t y, uint16_t draw_now)
+{
+  enum { FRAME = 16, CLIENT_AT = -16 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  if (g_hwnd_map != 0) {
+    GetClientRect(g_hwnd_map, bp_far(CLIENT_AT));
+    const RectUA *client = &BP_LOCAL(RectUA, CLIENT_AT);
+    int16_t width = pixels_to_map(client->right);
+    int16_t height = pixels_to_map(subtract16(client->bottom, (int16_t)g_panel_header_height_maybe));
+    int16_t old_x = (int16_t)g_map_scroll_x, old_y = (int16_t)g_map_scroll_y, edge = (int16_t)g_universe_max_coord_maybe;
+    int16_t upper = smaller(add16((int16_t)(height >> 1), y), subtract16(edge, MAP_ORIGIN));
+    upper = larger(upper, add16(height, MAP_ORIGIN));
+    int16_t new_y = (int16_t)((larger(subtract16(edge, upper), MAP_ORIGIN) + 2) & SCROLL_STEP_MASK);
+    int16_t left = larger(subtract16(x, (int16_t)(width >> 1)), MAP_ORIGIN);
+    left = larger(smaller(left, (int16_t)(edge - width - MAP_ORIGIN)), MAP_ORIGIN);
+    int16_t new_x = (int16_t)((left + 2) & SCROLL_STEP_MASK);
+    if (new_x != old_x || new_y != old_y) {
+      g_map_scroll_x = (uint16_t)new_x;
+      SetScrollPos(g_hwnd_map, SB_HORZ, new_x, 1);
+      g_map_scroll_y = (uint16_t)new_y;
+      SetScrollPos(g_hwnd_map, SB_VERT, new_y, 1);
+      if (draw_now != 0)
+        CALL(scroll_map_by, (uint16_t)map_to_pixels(subtract16(old_x, new_x)), (uint16_t)map_to_pixels(subtract16(old_y, new_y)));
+      else
+        InvalidateRect(g_hwnd_map, 0, 0);
+    }
+  }
+  FRAME_LEAVE();
+}
+
+/* How far a coordinate lies outside a range; negative below it. */
+static int16_t outside_range(int16_t value, int16_t low, int16_t high) {
+  if (low > value) return subtract16(value, low);
+  return high < value ? subtract16(value, high) : 0;
+}
+
+/* scroll_into_view: scroll the star map just far enough that a place is at least 10 units inside the window.
+ * Tag: 11:0x506c FUN_1050_506c, FAR CDECL (place: x and y; draw_now: as for scroll_map_to); AX = 1 when it was in view already, else 0. */
+DECOMP(11, 0x506c, scroll_into_view, FAR_CDECL)
+uint16_t scroll_into_view(uint32_t place, uint16_t draw_now)
+{
+  enum { FRAME = 12, VIEW_AT = -12, INSET = 10 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  RectUA *view = &BP_LOCAL(RectUA, VIEW_AT);
+  GetClientRect(g_hwnd_map, bp_far(VIEW_AT));
+  int16_t width = pixels_to_map(view->right);
+  int16_t height = pixels_to_map(subtract16(view->bottom, (int16_t)g_panel_header_height_maybe));
+  int16_t left = (int16_t)g_map_scroll_x, bottom = (int16_t)(g_universe_max_coord_maybe - g_map_scroll_y);
+  view->left = add16(left, INSET);
+  view->right = (int16_t)(left + width - 2 * INSET);
+  view->bottom = subtract16(bottom, INSET);
+  view->top = (int16_t)(view->bottom - height + 2 * INSET);
+  uint16_t visible = PtInRect(bp_far(VIEW_AT), place) != 0;
+  if (!visible) {
+    int16_t middle_x = (int16_t)((width >> 1) + left);
+    int16_t middle_y = (int16_t)(g_universe_max_coord_maybe - (height >> 1) - g_map_scroll_y);
+    middle_x = add16(middle_x, outside_range((int16_t)place, view->left, view->right));
+    middle_y = add16(middle_y, outside_range((int16_t)(place >> 16), view->top, view->bottom));
+    CALL(scroll_map_to, (uint16_t)middle_x, (uint16_t)middle_y, draw_now);
+  }
+  FRAME_LEAVE();
+  return visible;
+}
+
+/* ---- the selection -------------------------------------------------------------------------------------------------------------------------- */
+
+static struct NearestHit *selected_place(void) { return &NEAR_AT(struct NearestHit, DS_SELECTED_PLACE); }
+
+enum { MARKS_FRAME = 38, MARKS_POINT_AT = -14, MARKS_BOX_AT = -22 };
+
+/* Draw the part of the map around a place: `reach` pixels to each side, `below` more pixels under it. */
+static void redraw_around(uint16_t dc, uint32_t place, int16_t reach, int16_t below) {
+  BP_LOCAL(uint32_ua, MARKS_POINT_AT) = place;
+  map_to_window(bp_near(MARKS_POINT_AT));
+  const PointUA *point = &BP_LOCAL(PointUA, MARKS_POINT_AT);
+  SetRect(bp_far(MARKS_BOX_AT), subtract16(point->x, reach), subtract16(point->y, reach), (int16_t)(point->x + reach + 1),
+          (int16_t)(point->y + reach + below));
+  CALL(draw_scanner_map, dc, bp_near(MARKS_BOX_AT));
+}
+
+/* show_selection_marks: draw the marks of the selection on the star map (the paths, the ring of the selected object, the arrow at the
+ * selected place), or remove them by drawing the map there as if nothing was selected.
+ * Tag: 11:0x4eaa FUN_1050_4eaa, FAR CDECL (dc: 0 to use an own one; show: 1 to draw them, 0 to remove them, -1 to remove them but not
+ * around the selected object); no result. */
+DECOMP(11, 0x4eaa, show_selection_marks, FAR_CDECL)
+void show_selection_marks(uint16_t dc, uint16_t show)
+{
+  enum {
+    KEEP_OBJECT = 0xFFFF, POPULATION_SPREAD = 11, SHIP_COUNT_SPREAD = 7, OBJECT_REACH = 11, OBJECT_BELOW = 12, PLACE_REACH = 6, PLACE_BELOW = 9
+  };
+  FRAME_ENTER_REGS(MARKS_FRAME, 2);
+  uint16_t id = g_selected_object_id_maybe, kind = g_selection_kind_maybe, kinds = g_selection_kinds;
+  struct NearestHit place = *selected_place();
+  if (g_hwnd_map != 0 && IsWindowVisible(g_hwnd_map) != 0) {
+    bool keep_object = show == KEEP_OBJECT;
+    if (keep_object) show = 0;
+    bool own_dc = dc == 0;
+    if (own_dc) dc = GetDC(g_hwnd_map);
+    CALL(draw_selection_paths, dc, show);
+    if (show == 0) {
+      g_selected_fleet = SELECTION_NONE;
+      g_selection_extra_maybe = SELECTION_NONE;
+      g_selected_planet = SELECTION_NONE;
+      g_selected_object_id_maybe = SELECTION_NONE;
+      g_selection_kind_maybe = 0;
+      g_selection_kinds = 0;
+      g_selection_mode = 0;
+      g_selection_allowed_mask = 0;
+    }
+    int16_t spread = 0;
+    if (zoom_preset() >= ZOOM_200 && (g_view_flags & VIEW_MODE_MASK) == VIEW_POPULATION) spread = POPULATION_SPREAD;
+    else if ((g_view_flags & VIEW_SHIP_COUNTS) != 0) spread = SHIP_COUNT_SPREAD;
+    if (kind != 0 && !keep_object) redraw_around(dc, g_goto_place_xy_maybe, (int16_t)(spread + OBJECT_REACH), OBJECT_BELOW);
+    if (place.first_kind != 0 && place.position != g_goto_place_xy_maybe)
+      redraw_around(dc, place.position, (int16_t)(spread + PLACE_REACH), PLACE_BELOW);
+    if (show == 0) {
+      g_selected_object_id_maybe = id;
+      g_selection_kind_maybe = kind;
+      g_selection_kinds = kinds;
+      *selected_place() = place;
+    }
+    if (own_dc) ReleaseDC(g_hwnd_map, dc);
+  }
+  FRAME_LEAVE();
+}
+
+enum { SELECT_FRAME = 20, SELECT_FIELD_AT = -12 };
+
+/* The window rectangle around the selected minefield, into the frame; false when no minefield is selected. */
+static bool selected_minefield_box(void) {
+  if (g_selection_mode != NEAREST_MAP_OBJECTS || map_object_kind(selected_map_object()->owner_kind_bits) != MAPOBJ_KIND_MINEFIELD) return false;
+  const struct MapObject *field = selected_map_object();
+  Fp80 radius_up = fp80_add(crt_sqrt_34_0d68(fp80_from_i32(field->mine_count)), fp80_from_f64(NEAR_AT(double, DS_ONE)));
+  uint16_t radius = (uint16_t)fp80_to_i32_ftol(radius_up);
+  RectUA *box = &BP_LOCAL(RectUA, SELECT_FIELD_AT);
+  *box = (RectUA){(int16_t)(field->x - radius), (int16_t)(field->y + radius), (int16_t)(field->x + radius), (int16_t)(field->y - radius)};
+  map_to_window(bp_near(SELECT_FIELD_AT));
+  map_to_window(bp_near(SELECT_FIELD_AT + (int16_t)offsetof(RECT16, right)));
+  InflateRect(bp_far(SELECT_FIELD_AT), 1, 1);
+  return true;
+}
+static void redraw_minefield_box(void) {
+  uint16_t dc = GetDC(g_hwnd_map);
+  CALL(draw_scanner_map, dc, bp_near(SELECT_FIELD_AT));
+  ReleaseDC(g_hwnd_map, dc);
+}
+
+/* Show the information about the selected place again. */
+static void refresh_info_panel(void) {
+  InvalidateRect(g_hwnd_info_panel, 0, 1);
+  CALL(update_info_header, g_hwnd_info_panel);
+}
+
+/* select_place: make a place the selected place: its marks on the map, the status line, the information panel and, when it is another
+ * waypoint of the selected fleet, the waypoint list.
+ * Tag: 11:0x62f2 FUN_1050_62f2, FAR CDECL (place: near pointer to a NearestHit; how: 0 looks up what is there first, 1 prefers a planet at
+ * the place, 2 takes the thing as it is); no result. A selected minefield is drawn again before and after, as its hatching changes. */
+DECOMP(11, 0x62f2, select_place, FAR_CDECL)
+void select_place(uint16_t place_at, uint16_t how)
+{
+  enum { LOOK_UP = 0, AS_IT_IS = 2, WAYPOINT_PARTS = PART_WAYPOINTS | PART_TASK | 2, OBJECT_PARTS = PART_VALUES_ONLY | 2, SCANNER_CHANGED = 3,
+         TUTORIAL = 8 };
+  FRAME_ENTER_REGS(SELECT_FRAME, 2);
+  struct NearestHit *place = &NEAR_AT(struct NearestHit, place_at);
+  if (how == LOOK_UP) CALL(find_nearest_object, ARG32(place->position), place->first_kind, place_at);
+  if (memcmp(place, selected_place(), sizeof *place) != 0) {
+    bool other_waypoint = place->waypoint != SELECTION_NONE && place->waypoint != g_selected_waypoint_index_maybe;
+    bool was_minefield = selected_minefield_box();
+    CALL(show_selection_marks, 0, SELECTION_NONE);
+    *selected_place() = *place;
+    if ((g_selection_allowed_mask & NEAREST_PLANETS) != 0 && how != AS_IT_IS) g_selection_mode = NEAREST_PLANETS;
+    if (other_waypoint) {
+      g_selected_waypoint_index_maybe = place->waypoint;
+      CALL(fill_waypoint_list);
+      CALL(select_waypoint_line, place->waypoint);
+      CALL(fill_task_combos, 0);
+      CALL(draw_pane, 0, WAYPOINT_PARTS);
+    }
+    CALL(show_selection_marks, 0, 1);
+    if (other_waypoint) CALL(scroll_into_view, ARG32(place->position), 1);
+    CALL(draw_map_status_line, 0, 0, 0, 0);
+    refresh_info_panel();
+    if (was_minefield) redraw_minefield_box();
+    if (selected_minefield_box()) redraw_minefield_box();
+    if (g_cursor_planet_maybe != PLANET_NONE) CALL(draw_pane, 0, OBJECT_PARTS);
+    CALL(report_changed, SCANNER_CHANGED, 0);
+    if ((g_ui_flags_b_maybe & TUTORIAL) != 0 && g_current_player == 0) CALL(next_tutorial_step);
+  }
+  FRAME_LEAVE();
+}
+
+/* Is the fleet at the place, and the player's own if only those count? */
+static bool is_fleet_at(const struct Fleet *fleet, uint32_t place, bool own_only) {
+  return fleet->xy == place && (!own_only || fleet->owner == g_current_player);
+}
+
+/* The next fleet at the place of the selected object, after the selected one (from the start when that is no fleet). */
+static int16_t next_fleet_at_place(bool own_only, bool *passed_selected) {
+  bool passed = g_selection_kind_maybe != KIND_FLEET;
+  int16_t n = 0;
+  for (; n < (int16_t)g_fleet_count; n++) {
+    uint32_t fleet_at = fleet_table_entry((uint16_t)n);
+    if (fleet_at == 0) break;
+    const struct Fleet *fleet = fleet_at_far(fleet_at);
+    if (!passed) passed = fleet->id == g_selected_object_id_maybe;
+    else if (is_fleet_at(fleet, g_goto_place_xy_maybe, own_only)) break;
+  }
+  *passed_selected = passed;
+  return n;
+}
+
+/* cycle_selection_at_place: a click on the selected object: find the next thing at that place, the fleets one after the other, then the
+ * player's planet, then the first fleet again.
+ * Tag: 11:0x65c8 FUN_1050_65c8, FAR CDECL (hit: near pointer to the NearestHit of the click, whose kind and index are set; own_only: 1 for
+ * the player's fleets only); AX = 0 when there is nothing else. */
+DECOMP(11, 0x65c8, cycle_selection_at_place, FAR_CDECL)
+uint16_t cycle_selection_at_place(uint16_t hit_at, uint16_t own_only)
+{
+  struct NearestHit *hit = &NEAR_AT(struct NearestHit, hit_at);
+  int16_t count = (int16_t)g_fleet_count;
+  bool passed_selected;
+  int16_t n = next_fleet_at_place(own_only != 0, &passed_selected);
+  if (!passed_selected) return 0;
+  if (n >= count) {
+    if ((g_selection_kinds & NEAREST_PLANETS) != 0 && g_cursor_owner_maybe == g_current_player) {
+      hit->first_kind = NEAREST_PLANETS;
+      hit->planet = g_cursor_planet_maybe;
+      return 1;
+    }
+    uint32_t fleet_at = 0;
+    for (n = 0; n < count; n++) {
+      fleet_at = fleet_table_entry((uint16_t)n);
+      if (fleet_at == 0 || is_fleet_at(fleet_at_far(fleet_at), hit->position, own_only != 0)) break;
+    }
+    if (n >= count || fleet_at_far(fleet_at)->id == g_selected_object_id_maybe) return 0;
+  }
+  hit->fleet = (uint16_t)n;
+  hit->first_kind = NEAREST_FLEETS;
+  return 1;
+}
+
+/* ---- waypoints ------------------------------------------------------------------------------------------------------------------------------ */
+
+static uint32_t waypoint_at(uint16_t n) {
+  uint32_t list = NEAR_AT(uint32_ua, DS_CURSOR_WAYPOINTS);
+  return MK_FP(FP_SEG(list), (uint16_t)(FP_OFF(list) + sizeof(struct WaypointListHdr) + n * sizeof(struct Waypoint)));
+}
+static struct Waypoint *waypoint_far(uint32_t at) { return FAR_AT(struct Waypoint, at); }
+static uint32_ua *waypoint_xy(uint32_t at) { return FAR_AT(uint32_ua, at); }
+static bool has_later_waypoint(void) { return (int16_t)(g_waypoint_count_maybe - 1) > (int16_t)g_selected_waypoint_index_maybe; }
+static void set_waypoint_warp(uint32_t at, uint16_t warp) {
+  struct Waypoint *waypoint = waypoint_far(at);
+  waypoint->flags = (uint16_t)((waypoint->flags & ~WAYPOINT_WARP_MASK) | ((uint16_t)(warp << WAYPOINT_WARP_SHIFT) & WAYPOINT_WARP_MASK));
+}
+static void set_waypoint_target_kind(uint32_t at, uint16_t kind) {
+  enum { TARGET_SHIFT = 8 };
+  struct Waypoint *waypoint = waypoint_far(at);
+  waypoint->flags = (uint16_t)((waypoint->flags & ~WAYPOINT_TARGET_MASK) | ((uint16_t)(kind << TARGET_SHIFT) & WAYPOINT_TARGET_MASK));
+}
+static uint16_t waypoint_warp(uint32_t at) { return (uint16_t)((waypoint_far(at)->flags & WAYPOINT_WARP_MASK) >> WAYPOINT_WARP_SHIFT); }
+static void save_selected_fleet(void) { CALL(fleet_record_io, SELECTION_NONE, DS_CURRENT_FLEET); }
+/* The number of the waypoint, from the second on, at a place; the number of waypoints when there is none. */
+static int16_t find_waypoint_at(uint32_t place) {
+  int16_t n = 1;
+  while (n < (int16_t)g_waypoint_count_maybe && waypoint_place((uint16_t)n) != place) n++;
+  return n;
+}
+/* The id a waypoint or the status line needs of the thing that was hit: of a planet, fleet or map object, else the waypoint number. */
+static uint16_t hit_id(const struct NearestHit *hit) {
+  switch (hit->first_kind) {
+    case NEAREST_PLANETS: return hit->planet;
+    case NEAREST_FLEETS: return fleet_at_far(fleet_table_entry(hit->fleet))->id;
+    case NEAREST_MAP_OBJECTS: return map_object_number(hit->map_object)->id_kind;
+    default: return hit->waypoint;
+  }
+}
+
+/* A fleet that does not come back: it colonizes, is scrapped, or carries a colony module. */
+static bool flies_one_way(const struct Fleet *fleet, const struct Waypoint *waypoint) {
+  enum { MECHANICAL = 4096, LAST_COLONY_MODULE = 1 };
+  uint16_t task = (uint16_t)(waypoint->flags & WAYPOINT_TASK_MASK);
+  if (task == WAYPOINT_TASK_COLONIZE || task == WAYPOINT_TASK_SCRAP) return true;
+  uint32_t designs = NEAR_AT(uint32_ua, (uint16_t)(DS_SHIP_DESIGNS + (uint16_t)(fleet->owner * 4)));
+  for (uint16_t n = 0; n < FLEET_DESIGN_SLOTS; n++) {
+    if (fleet_ships(fleet, n) <= 0) continue;
+    const struct ShipDesign *design = FAR_REC(struct ShipDesign, FP_SEG(designs), (uint16_t)(FP_OFF(designs) + n * sizeof(struct ShipDesign)));
+    for (uint16_t slot = 0; slot < design->slot_count; slot++)
+      if (design->slots[slot].category == MECHANICAL && design->slots[slot].item <= LAST_COLONY_MODULE) return true;
+  }
+  return false;
+}
+
+static int32_t fuel_to_waypoint(uint32_t fleet_at, uint16_t number) { return (int32_t)CALL(route_fuel_use, ARG32(fleet_at), number, 1); }
+static int32_t fuel_tanks(uint32_t fleet_at) { return (int32_t)CALL(fleet_capacity, ARG32(fleet_at), 1); }
+static uint16_t starbase_hull(const struct Planet *planet) { return own_starbase_design((uint16_t)(planet->starbase & 15))->hull; }
+
+/* Is the planet an own one with a dock, where the fleet gets new fuel? */
+static bool can_refuel_at(uint32_t planet_at) {
+  enum { HULL_DOCK = 52 };
+  if (planet_at == 0) return false;
+  const struct Planet *planet = FAR_AT(struct Planet, planet_at);
+  if ((planet->flags & PLANET_FLAG_HAS_STARBASE) == 0 || planet->owner != g_current_player) return false;
+  uint32_t hull = CALL(kind4000_400_record, starbase_hull(planet));
+  return *FAR_AT(uint16_ua, hull + HULL_DOCK) != 0;
+}
+
+/* The highest warp above `base` the fuel is enough for: all of it to an own dock or one way, else half of it. */
+static int16_t warp_for_fuel(uint32_t fleet_at, uint32_t at, uint16_t number, uint32_t planet_at, bool one_way, int16_t base, int16_t warp) {
+  uint16_t old_warp = waypoint_warp(at);
+  for (; warp > base; warp--) {
+    set_waypoint_warp(at, (uint16_t)warp);
+    int32_t needed = fuel_to_waypoint(fleet_at, number);
+    if ((int32_t)fleet_at_far(fleet_at)->fuel < needed) continue;
+    if (can_refuel_at(planet_at) || (int32_t)fleet_at_far(fleet_at)->fuel / 2 >= needed || one_way) break;
+  }
+  set_waypoint_warp(at, old_warp);
+  return warp;
+}
+
+/* A warp above the free one for a leg into foreign or empty space: that of the leg before, and one more when most of the fuel is left. */
+static int16_t faster_warp(uint32_t fleet_at, uint32_t at, uint16_t number, uint32_t planet_at, int16_t base) {
+  enum { SAFE_WARP = 10, FUEL_TENTHS = 7 };
+  int16_t warp = base;
+  if ((int16_t)number > 1) {
+    uint16_t before = waypoint_warp(at - sizeof(struct Waypoint));
+    if (before > (uint16_t)warp && before <= SAFE_WARP) warp = (int16_t)before;
+  }
+  int32_t tenth = fuel_tanks(fleet_at) / 10;
+  if (tenth <= fuel_to_waypoint(fleet_at, number)) return warp;
+  if (mul32(fuel_tanks(fleet_at), FUEL_TENTHS) / 10 > (int32_t)fleet_at_far(fleet_at)->fuel) return warp;
+  return warp_for_fuel(fleet_at, at, number, planet_at, false, base, (int16_t)(warp + 1));
+}
+
+/* The years a leg takes at a warp speed. */
+static int16_t years_at_warp(int16_t distance, int16_t warp) {
+  int16_t per_year = (int16_t)(warp * warp);
+  return idiv16((int16_t)(distance + per_year - 1), per_year);
+}
+
+/* waypoint_optimal_warp: the warp speed a new leg of a fleet gets: as fast as the fuel allows, but no faster than its whole years need.
+ * Tag: 11:0x5650 FUN_1050_5650, FAR CDECL (fleet, waypoint: far pointers, the waypoint one of the fleet's list); AX = the warp, 11 for a
+ * jump through a stargate. fleet_best_warp is asked about the selected fleet, whatever fleet is given. While DS:0x15fe is set (the computer
+ * players) a fleet that comes back may use all its fuel too, but is held to the second answer of fleet_best_warp, unless the leg ends at an
+ * own planet whose starbase has another hull than 32. */
+DECOMP(11, 0x5650, waypoint_optimal_warp, FAR_CDECL)
+uint16_t waypoint_optimal_warp(uint32_t fleet_at, uint32_t at)
+{
+  enum { FRAME = 52, HIT_AT = -42, FASTEST = 9, STARGATE_WARP = 11, SMALLEST_BASE_HULL = 32 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  int16_t warp = CALLS(fleet_best_warp, 0, 0, 0), limit = 0;
+  if (g_busy_flag_maybe != 0) limit = CALLS(fleet_best_warp, 0, 0, 1);
+  const struct Fleet *fleet = fleet_at_far(fleet_at);
+  int16_t number = (int16_t)(fleet->waypoint_count - 1);
+  uint32_t list = fleet->waypoints;
+  while (number >= 0 && MK_FP(FP_SEG(list), (uint16_t)(FP_OFF(list) + sizeof(struct WaypointListHdr) + number * (int16_t)sizeof(struct Waypoint))) != at)
+    number--;
+  if (number <= 0) {
+    FRAME_LEAVE();
+    return (uint16_t)warp;
+  }
+  bool one_way = flies_one_way(fleet, waypoint_far(at)), limited = false;
+  if (!one_way && g_busy_flag_maybe != 0) one_way = limited = true;
+  if (warp < FASTEST) {
+    uint32_t planet_at = 0;
+    if (CALL16(find_nearest_object, ARG32(*waypoint_xy(at)), NEAREST_PLANETS | NEAREST_EXACT, bp_near(HIT_AT)) != 0)
+      planet_at = CALL(planet_by_id, BP_LOCAL(struct NearestHit, HIT_AT).planet);
+    const struct Planet *planet = planet_at != 0 ? FAR_AT(struct Planet, planet_at) : NULL;
+    if (!one_way && (planet == NULL || (planet->owner != OWNER_NONE && planet->owner != g_current_player))) {
+      warp = faster_warp(fleet_at, at, (uint16_t)number, planet_at, warp);
+    } else {
+      if (limited && planet != NULL && planet->owner == g_current_player && starbase_hull(planet) != SMALLEST_BASE_HULL) limited = false;
+      warp = warp_for_fuel(fleet_at, at, (uint16_t)number, planet_at, one_way, warp, FASTEST);
+    }
+  }
+  if (limited && limit < warp) warp = limit;
+  uint32_t before_at = at - sizeof(struct Waypoint);
+  int16_t years = 2;
+  if (warp > 1 && (waypoint_far(at)->flags & WAYPOINT_TARGET_MASK) != WAYPOINT_TARGET_FLEET) {
+    uint16_t distance_at = CALL16(distance_between_places, ARG32(*waypoint_xy(at)), ARG32(*waypoint_xy(before_at)));
+    int16_t distance = (int16_t)fp80_to_i32_ftol(fp80_from_f64(NEAR_AT(DoubleUA, distance_at)));
+    years = years_at_warp(distance, warp);
+    while (warp > 2 && years_at_warp(distance, (int16_t)(warp - 1)) == years) warp--;
+  }
+  if (years > 1 && CALL16(stargate_jump_check_maybe, ARG32(fleet_at), ARG32(*waypoint_xy(before_at)), ARG32(*waypoint_xy(at))) == 1)
+    warp = STARGATE_WARP;
+  FRAME_LEAVE();
+  return (uint16_t)(warp > STARGATE_WARP ? FASTEST : warp);
+}
+
+/* Is the place farther than 20 pixels from what was found near it? The square of the 20 pixels is taken in 16 bits. */
+static bool is_far_from(int16_t dx, int16_t dy) {
+  enum { NEAR_PIXELS = 20 };
+  int16_t near_by = pixels_to_map(NEAR_PIXELS);
+  return add32(mul32(dx, dx), mul32(dy, dy)) > (int16_t)(near_by * near_by);
+}
+
+/* Make room in the list after the selected waypoint and answer the new entry, a copy of the selected one. */
+static uint32_t insert_waypoint(void) {
+  enum { ROOM_FOR_MORE = 3, SIZE = sizeof(struct Waypoint) };
+  uint32_t list = NEAR_AT(uint32_ua, DS_CURSOR_WAYPOINTS);
+  uint16_t capacity = FAR_AT(struct WaypointListHdr, list)->capacity;
+  if (capacity == g_waypoint_count_maybe) {
+    list = CALL(typed_array_resize, ARG32(list), (uint16_t)(capacity + ROOM_FOR_MORE));
+    NEAR_AT(uint32_ua, DS_CURSOR_WAYPOINTS) = list;
+  }
+  uint32_t added = waypoint_at((uint16_t)(g_selected_waypoint_index_maybe + 1));
+  uint16_t later = (uint16_t)(g_waypoint_count_maybe - g_selected_waypoint_index_maybe - 1);
+  if (later != 0) CALL(far_memmove, ARG32(added + SIZE), ARG32(added), (uint16_t)(later * SIZE));
+  *waypoint_far(added) = *waypoint_far(added - SIZE);
+  return added;
+}
+
+/* Mine laying without an end at the waypoint before stops now that the route goes on from there. */
+static void drop_endless_mine_laying(uint32_t before_at) {
+  enum { FOR_EVER = 5 };
+  struct Waypoint *before = waypoint_far(before_at);
+  if ((before->flags & WAYPOINT_TASK_MASK) != WAYPOINT_TASK_LAY_MINES || before->cargo_orders[0] != FOR_EVER) return;
+  memset(before->cargo_orders, 0, sizeof before->cargo_orders);
+  before->flags &= (uint16_t)~WAYPOINT_TASK_MASK;
+  save_selected_fleet();
+}
+
+static uint16_t refuse_waypoint(void) {
+  enum { TOO_MANY = 1287, WAYPOINTS_AT_MOST = 86 };
+  MessageBeep(MB_ICONASTERISK);
+  print_int(ds_far(DS_TEXT_BUFFER), game_text(TOO_MANY), WAYPOINTS_AT_MOST);
+  MessageBox(GetFocus(), ds_far(DS_TEXT_BUFFER), ds_far(DS_STARS_TITLE), MB_ICONHAND);
+  return 0;
+}
+
+enum { ADD_FRAME = 34, ADD_BOX_AT = -18, ADD_POINTS_AT = -30 };
+
+/* add_waypoint_at: give the selected fleet a new waypoint after the selected one, at a place or at the thing found near it.
+ * Tag: 11:0x52ee FUN_1050_52ee, FAR CDECL (x, y: map units; hit: near pointer to the NearestHit there, changed); AX = 1 when it was added.
+ * Nothing is added at the place of the waypoint before or after it, or beyond 87 waypoints. */
+DECOMP(11, 0x52ee, add_waypoint_at, FAR_CDECL)
+uint16_t add_waypoint_at(int16_t x, int16_t y, uint16_t hit_at)
+{
+  enum { MOST_WAYPOINTS = 87 };
+  FRAME_ENTER_REGS(ADD_FRAME, 2);
+  struct NearestHit *hit = &NEAR_AT(struct NearestHit, hit_at);
+  uint16_t selected = g_selected_waypoint_index_maybe;
+  uint32_t clicked = (uint16_t)x | (uint32_t)(uint16_t)y << 16;
+  if (g_waypoint_count_maybe == MOST_WAYPOINTS) {
+    uint16_t refused = refuse_waypoint();
+    FRAME_LEAVE();
+    return refused;
+  }
+  uint32_ua *points = &BP_LOCAL(uint32_ua, ADD_POINTS_AT);
+  uint16_t point_count = has_later_waypoint() ? 3 : 2;
+  if ((g_view_flags & VIEW_FLEET_PATHS) != 0) {
+    points[0] = clicked;
+    points[1] = hit->position;
+    if (point_count > 2) points[2] = waypoint_place((uint16_t)(selected + 1));
+  }
+  int16_t dy = (int16_t)((uint16_t)y - (uint16_t)(hit->position >> 16));
+  if (is_far_from((int16_t)((uint16_t)x - (uint16_t)hit->position), dy))
+    *hit = (struct NearestHit){clicked, NEAREST_WAYPOINTS, NEAREST_WAYPOINTS, SELECTION_NONE, SELECTION_NONE, (uint16_t)(selected + 1), hit->map_object};
+  if (waypoint_place(selected) == hit->position || (has_later_waypoint() && waypoint_place((uint16_t)(selected + 1)) == hit->position)) {
+    FRAME_LEAVE();
+    return 0;
+  }
+  uint16_t dc = GetDC(g_hwnd_map);
+  CALL(draw_selection_paths, dc, 0);
+  uint32_t added = insert_waypoint();
+  *waypoint_xy(added) = hit->position;
+  waypoint_far(added)->target_id = hit->first_kind != 0 ? hit_id(hit) : (uint16_t)dy;
+  set_waypoint_target_kind(added, hit->first_kind);
+  g_waypoint_count_maybe++;
+  FAR_AT(struct WaypointListHdr, NEAR_AT(uint32_ua, DS_CURSOR_WAYPOINTS))->count++;
+  uint16_t warp = CALL16(waypoint_optimal_warp, ARG32(ds_far(DS_CURRENT_FLEET)), ARG32(added));
+  set_waypoint_warp(added, warp);
+  hit->first_kind = NEAREST_WAYPOINTS;
+  hit->kinds |= NEAREST_WAYPOINTS;
+  hit->waypoint = (uint16_t)(g_selected_waypoint_index_maybe + 1);
+  CALL(show_selection_marks, 0, 0);
+  save_selected_fleet();
+  drop_endless_mine_laying(added - sizeof(struct Waypoint));
+  CALL(select_place, hit_at, 1);
+  ReleaseDC(g_hwnd_map, dc);
+  if ((g_view_flags & VIEW_FLEET_PATHS) != 0) {
+    for (uint16_t n = 0; n < point_count; n++) map_to_window((uint16_t)(bp_near(ADD_POINTS_AT) + n * sizeof(PointUA)));
+    CALL(rect_around_points, bp_near(ADD_BOX_AT), bp_near(ADD_POINTS_AT), point_count);
+    InvalidateRect(g_hwnd_map, bp_far(ADD_BOX_AT), 0);
+  }
+  FRAME_LEAVE();
+  return 1;
+}
+
+/* The arguments x and y as a point in the frame: the original passes their address. */
+enum { ARGUMENTS_AT = 6 };
+
+/* waypoint_under_mouse: is there a waypoint of the selected fleet that can be dragged? The place where the fleet is does not count unless
+ * its route comes back to it.
+ * Tag: 11:0x5aaa FUN_1050_5aaa, FAR CDECL (x, y; map_units: 0 when they are window coordinates); AX = 1 or 0. */
+DECOMP(11, 0x5aaa, waypoint_under_mouse, FAR_CDECL)
+uint16_t waypoint_under_mouse(int16_t x, int16_t y, uint16_t map_units)
+{
+  enum { FRAME = 16, HIT_AT = -16 };
+  FRAME_ENTER(FRAME);
+  uint16_t found = 0;
+  if (g_selection_kind_maybe != KIND_FLEET) {
+    FRAME_LEAVE();
+    return found;
+  }
+  BP_LOCAL(PointUA, ARGUMENTS_AT) = (PointUA){x, y};
+  if (map_units == 0) window_to_map(bp_near(ARGUMENTS_AT));
+  const struct NearestHit *hit = &BP_LOCAL(struct NearestHit, HIT_AT);
+  if (CALL16(find_nearest_object, ARG32(BP_LOCAL(uint32_ua, ARGUMENTS_AT)), NEAREST_ALL_KINDS | NEAREST_NEAR_ONLY, bp_near(HIT_AT)) != 0 &&
+      (hit->kinds & NEAREST_WAYPOINTS) != 0)
+    found = hit->position != g_goto_place_xy_maybe || find_waypoint_at(hit->position) != (int16_t)g_waypoint_count_maybe;
+  FRAME_LEAVE();
+  return found;
+}
+
+/* select_waypoint: make a waypoint of the selected fleet the selected one.
+ * Tag: 11:0x62b2 FUN_1050_62b2, FAR CDECL (n); AX = n. */
+DECOMP(11, 0x62b2, select_waypoint, FAR_CDECL)
+uint16_t select_waypoint(uint16_t n)
+{
+  enum { FRAME = 16, HIT_AT = -16 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  if (g_selected_waypoint_index_maybe != n) {
+    CALL(find_nearest_object, ARG32(waypoint_place(n)), NEAREST_WAYPOINTS, bp_near(HIT_AT));
+    BP_LOCAL(struct NearestHit, HIT_AT).waypoint = n;
+    CALL(select_place, bp_near(HIT_AT), 1);
+  }
+  FRAME_LEAVE();
+  return n;
+}
+
+/* ---- dragging and measuring ----------------------------------------------------------------------------------------------------------------- */
+
+/* The window points of a drag: where the waypoint is now and was at the start, the waypoint before it, and the one after it if any. */
+enum { DRAG_NOW, DRAG_START, DRAG_BEFORE, DRAG_AFTER, DRAG_POINTS };
+
+/* The part of the window under the map belongs to the status line. */
+static void exclude_line_under_map(uint16_t dc, const RectUA *client) {
+  ExcludeClipRect(dc, 0, subtract16(client->bottom, (int16_t)g_panel_header_height_maybe), client->right, client->bottom);
+}
+
+/* draw_drag_lines: draw, or remove again, the XOR lines from the dragged waypoint to its neighbours, but not over the waypoints.
+ * Tag: 11:0x61b2 FUN_1050_61b2, FAR CDECL (dc; points: near pointer to the DRAG_* points; count: 3 when no waypoint follows, else 4); no
+ * result. When both neighbours are the same place there is one white line. */
+DECOMP(11, 0x61b2, draw_drag_lines, FAR_CDECL)
+void draw_drag_lines(uint16_t dc, uint16_t points_at, int16_t count)
+{
+  enum { FRAME = 16, CLIENT_AT = -16 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  const PointUA *points = &NEAR_AT(PointUA, points_at);
+  GetClientRect(g_hwnd_map, bp_far(CLIENT_AT));
+  exclude_line_under_map(dc, &BP_LOCAL(RectUA, CLIENT_AT));
+  uint16_t pen = g_pen_green;
+  if (count == DRAG_POINTS && points[DRAG_BEFORE].x == points[DRAG_AFTER].x && points[DRAG_BEFORE].y == points[DRAG_AFTER].y) {
+    count = DRAG_AFTER;
+    pen = GetStockObject(WHITE_PEN);
+  }
+  for (int16_t n = 1; n < count; n++) exclude_waypoint_dot(dc, &points[n]);
+  uint16_t old_pen = SelectObject(dc, pen);
+  int16_t old_mode = SetROP2(dc, R2_XORPEN);
+  MoveTo(dc, points[DRAG_BEFORE].x, points[DRAG_BEFORE].y);
+  LineTo(dc, points[DRAG_NOW].x, points[DRAG_NOW].y);
+  if (count > DRAG_AFTER) LineTo(dc, points[DRAG_AFTER].x, points[DRAG_AFTER].y);
+  SetROP2(dc, old_mode);
+  SelectObject(dc, old_pen);
+  SelectClipRgn(dc, g_region_huge);
+  FRAME_LEAVE();
+}
+
+/* Keep the mouse position on the map part of the window. */
+static void keep_on_map(PointUA *mouse, const RectUA *map) {
+  mouse->x = larger(smaller(mouse->x, map->right), 0);
+  mouse->y = larger(smaller(mouse->y, map->bottom), 0);
+}
+
+/* What a drag snaps to: things near the mouse, with Shift only those at the very place. */
+static uint16_t snapping_kinds(void) {
+  bool shift = (GetAsyncKeyState(VK_SHIFT) & 0xFFFE) != 0;
+  return NEAREST_ALL_KINDS | (shift ? NEAREST_EXACT : NEAREST_NEAR_ONLY);
+}
+
+/* The status line about what the mouse is over. */
+static void show_hit_status(uint16_t dc, int16_t subject_at, const struct NearestHit *hit, uint32_t place, uint16_t deep_space, uint16_t from) {
+  bool in_space = hit->first_kind == 0;
+  uint16_t id = in_space ? SELECTION_NONE : hit_id(hit);
+  BP_LOCAL(struct StatusSubject, subject_at) = (struct StatusSubject){hit->first_kind, id, place, in_space ? deep_space : 0, from};
+  CALL(draw_map_status_line, dc, 0, bp_near(subject_at), 0);
+}
+
+enum {
+  DRAG_FRAME = 90,
+  DRAG_MOUSE_AT = -18,
+  DRAG_PLACE_AT = -22, /* the mouse in map units */
+  DRAG_CLIENT_AT = -38,
+  DRAG_SUBJECT_AT = -50,
+  DRAG_POINTS_AT = -66,
+  DRAG_HIT_AT = -82
+};
+static uint32_ua *drag_points(void) { return &BP_LOCAL(uint32_ua, DRAG_POINTS_AT); }
+static struct NearestHit *drag_hit(void) { return &BP_LOCAL(struct NearestHit, DRAG_HIT_AT); }
+static void flip_drag_lines(uint16_t dc, uint16_t count) { CALL(draw_drag_lines, dc, bp_near(DRAG_POINTS_AT), count); }
+
+/* The dragged waypoint follows the mouse, or snaps to a thing near it. */
+static void drag_to_mouse(uint16_t dc, uint16_t count) {
+  struct NearestHit *hit = drag_hit();
+  BP_LOCAL(uint32_ua, DRAG_PLACE_AT) = BP_LOCAL(uint32_ua, DRAG_MOUSE_AT);
+  window_to_map(bp_near(DRAG_PLACE_AT));
+  uint16_t kinds = snapping_kinds();
+  CALL(find_nearest_object, ARG32(BP_LOCAL(uint32_ua, DRAG_PLACE_AT)), kinds, bp_near(DRAG_HIT_AT));
+  flip_drag_lines(dc, count);
+  uint32_t place = hit->first_kind == 0 ? BP_LOCAL(uint32_ua, DRAG_PLACE_AT) : hit->position;
+  drag_points()[DRAG_NOW] = place;
+  map_to_window(bp_near(DRAG_POINTS_AT));
+  flip_drag_lines(dc, count);
+  show_hit_status(dc, DRAG_SUBJECT_AT, hit, place, DS_DRAG_DEEP_SPACE, 0);
+}
+
+/* Follow the mouse until the button is released. The waypoint only starts to move once the mouse has left it. */
+static void follow_drag(uint16_t dc, uint16_t count) {
+  PointUA *mouse = &BP_LOCAL(PointUA, DRAG_MOUSE_AT);
+  uint32_ua *last = &BP_LOCAL(uint32_ua, ARGUMENTS_AT);
+  bool at_rest = true;
+  while (CALL16(left_button_down, bp_near(DRAG_MOUSE_AT)) != 0) {
+    keep_on_map(mouse, &BP_LOCAL(RectUA, DRAG_CLIENT_AT));
+    if (*(uint32_ua *)mouse == *last) continue;
+    if (!at_rest || CALL16(waypoint_under_mouse, ARG32(*(uint32_ua *)mouse), 0) == 0) {
+      at_rest = false;
+      drag_to_mouse(dc, count);
+    }
+    *last = *(uint32_ua *)mouse;
+  }
+}
+
+/* With the paths switch on: the two legs as the map shows them, in blue. */
+static void draw_blue_legs(uint16_t dc, uint16_t count, bool clip_first) {
+  if ((g_view_flags & VIEW_FLEET_PATHS) == 0) return;
+  const PointUA *points = &BP_LOCAL(PointUA, DRAG_POINTS_AT);
+  const RectUA *client = &BP_LOCAL(RectUA, DRAG_CLIENT_AT);
+  if (clip_first) exclude_line_under_map(dc, client);
+  uint16_t old_pen = SelectObject(dc, g_pen_blue);
+  MoveTo(dc, points[DRAG_BEFORE].x, points[DRAG_BEFORE].y);
+  LineTo(dc, points[DRAG_NOW].x, points[DRAG_NOW].y);
+  if (count > DRAG_AFTER) {
+    if (!clip_first) exclude_line_under_map(dc, client);
+    LineTo(dc, points[DRAG_AFTER].x, points[DRAG_AFTER].y);
+  }
+  SelectObject(dc, old_pen);
+}
+
+/* The lines of the drag go away and the waypoint is drawn at its old place again. */
+static void draw_legs_as_before(uint16_t dc, uint16_t count, bool clip_first) {
+  draw_blue_legs(dc, count, clip_first);
+  flip_drag_lines(dc, count);
+  drag_points()[DRAG_NOW] = drag_points()[DRAG_START];
+  draw_blue_legs(dc, count, clip_first);
+  flip_drag_lines(dc, count);
+}
+
+/* Give the selected waypoint its new place and target. */
+static void move_selected_waypoint(void) {
+  enum { NO_WAYPOINT_SHOWN = 0xFFFE };
+  struct NearestHit *hit = drag_hit();
+  CALL(show_selection_marks, 0, 0);
+  uint16_t id = hit_id(hit);
+  uint32_t at = waypoint_at(g_selected_waypoint_index_maybe);
+  set_waypoint_target_kind(at, hit->first_kind);
+  waypoint_far(at)->target_id = id;
+  *waypoint_xy(at) = hit->position;
+  uint16_t warp = CALL16(waypoint_optimal_warp, ARG32(ds_far(DS_CURRENT_FLEET)), ARG32(at));
+  set_waypoint_warp(at, warp);
+  save_selected_fleet();
+  hit->waypoint = g_selected_waypoint_index_maybe;
+  hit->kinds |= NEAREST_WAYPOINTS;
+  g_selected_waypoint_index_maybe = NO_WAYPOINT_SHOWN; /* so that select_place shows it anew */
+  CALL(select_place, bp_near(DRAG_HIT_AT), 1);
+}
+
+/* Is the waypoint dropped on the one before it (1) or after it (2)? */
+enum { DROPPED_ELSEWHERE, DROPPED_ON_BEFORE, DROPPED_ON_AFTER };
+static uint16_t dropped_on(uint32_t before) {
+  uint32_t place = drag_hit()->position;
+  if (place == before) return DROPPED_ON_BEFORE;
+  return has_later_waypoint() && waypoint_place((uint16_t)(g_selected_waypoint_index_maybe + 1)) == place ? DROPPED_ON_AFTER : DROPPED_ELSEWHERE;
+}
+
+/* The button is released: put the waypoint down. Answers false when it was dropped on a neighbour, which can delete it. */
+static bool drop_waypoint(uint16_t dc, uint16_t count, uint32_t before) {
+  enum { DELETE_WAYPOINT = 97, YES_OR_NO = 8228 };
+  struct NearestHit *hit = drag_hit();
+  if (hit->first_kind == 0) {
+    hit->position = BP_LOCAL(uint32_ua, DRAG_PLACE_AT);
+    hit->first_kind = NEAREST_WAYPOINTS;
+    hit->waypoint = g_selected_waypoint_index_maybe;
+  }
+  uint16_t onto = dropped_on(before);
+  GetClientRect(g_hwnd_map, bp_far(DRAG_CLIENT_AT));
+  if (onto == DROPPED_ELSEWHERE) {
+    draw_legs_as_before(dc, count, true);
+    move_selected_waypoint();
+    return true;
+  }
+  bool confirmed = CALL16(show_message, DELETE_WAYPOINT, YES_OR_NO) == IDYES;
+  draw_legs_as_before(dc, count, false);
+  if (confirmed) CALL(delete_selected_waypoint, onto == DROPPED_ON_BEFORE);
+  return false;
+}
+
+/* drag_waypoint: drag the selected waypoint with the mouse, to a new place or onto a neighbour to delete it.
+ * Tag: 11:0x5b26 FUN_1050_5b26, FAR CDECL (x, y: map units of the click); AX = 1 when it was moved.
+ * At the place where the fleet is the later waypoint there is dragged. After a drop on a neighbour the mouse capture and the cursor are
+ * not given back here. */
+DECOMP(11, 0x5b26, drag_waypoint, FAR_CDECL)
+uint16_t drag_waypoint(int16_t x, int16_t y)
+{
+  FRAME_ENTER_REGS(DRAG_FRAME, 2);
+  BP_LOCAL(PointUA, ARGUMENTS_AT) = (PointUA){x, y};
+  map_to_window(bp_near(ARGUMENTS_AT));
+  if (g_selected_waypoint_index_maybe == 0) {
+    int16_t n = find_waypoint_at(NEAR_AT(struct Fleet, DS_CURRENT_FLEET).xy);
+    CALL(select_waypoint, (uint16_t)n);
+  }
+  uint16_t selected = g_selected_waypoint_index_maybe;
+  uint32_t before = waypoint_place((uint16_t)(selected - 1));
+  uint32_ua *points = drag_points();
+  points[DRAG_BEFORE] = before;
+  uint16_t count = (uint16_t)(selected + 1) == g_waypoint_count_maybe ? DRAG_AFTER : DRAG_POINTS;
+  if (count == DRAG_POINTS) points[DRAG_AFTER] = waypoint_place((uint16_t)(selected + 1));
+  points[DRAG_NOW] = points[DRAG_START] = waypoint_place(selected);
+  for (uint16_t n = 0; n < count; n++) map_to_window((uint16_t)(bp_near(DRAG_POINTS_AT) + n * sizeof(PointUA)));
+  RectUA *client = &BP_LOCAL(RectUA, DRAG_CLIENT_AT);
+  GetClientRect(g_hwnd_map, bp_far(DRAG_CLIENT_AT));
+  client->bottom = subtract16(client->bottom, (int16_t)g_panel_header_height_maybe);
+  uint16_t dc = GetDC(g_hwnd_map);
+  uint16_t old_cursor = SetCursor(g_cursor_closed_grab);
+  SetCapture(g_hwnd_map);
+  BP_LOCAL(uint32_ua, DRAG_MOUSE_AT) = BP_LOCAL(uint32_ua, ARGUMENTS_AT);
+  follow_drag(dc, count);
+  bool moved = points[DRAG_START] != points[DRAG_NOW];
+  if (!moved || drop_waypoint(dc, count, before)) {
+    CALL(draw_map_status_line, dc, 0, 0, 0);
+    ReleaseCapture();
+    SetCursor(old_cursor);
+    refresh_info_panel();
+  }
+  ReleaseDC(g_hwnd_map, dc);
+  if (moved && (g_view_flags & VIEW_FLEET_PATHS) != 0) {
+    points[DRAG_START] = BP_LOCAL(uint32_ua, DRAG_MOUSE_AT);
+    CALL(rect_around_points, bp_near(DRAG_CLIENT_AT), bp_near(DRAG_POINTS_AT), count);
+    dc = GetDC(g_hwnd_map);
+    CALL(draw_scanner_map, dc, bp_near(DRAG_CLIENT_AT));
+    ReleaseDC(g_hwnd_map, dc);
+  }
+  FRAME_LEAVE();
+  return moved;
+}
+
+enum {
+  MEASURE_FRAME = 60,
+  MEASURE_MOUSE_AT = -12,
+  MEASURE_PLACE_AT = -16, /* the mouse in map units, or the thing it snaps to */
+  MEASURE_START_AT = -20,
+  MEASURE_CLIENT_AT = -32,
+  MEASURE_SUBJECT_AT = -44,
+  MEASURE_HIT_AT = -60
+};
+
+/* The XOR line from the start to a window point. */
+static void flip_measure_line(uint16_t dc, const PointUA *to) {
+  const PointUA *start = &BP_LOCAL(PointUA, MEASURE_START_AT);
+  MoveTo(dc, start->x, start->y);
+  LineTo(dc, to->x, to->y);
+}
+
+/* measure_map_distance: while the button is held down, draw a line from a place to the mouse and show the distance in the status line.
+ * Tag: 11:0x6b0a FUN_1050_6b0a, FAR CDECL (start: near pointer to the NearestHit of the click; x, y: map units of the click); AX = 1 when a
+ * line was drawn. The line begins once the mouse is 3 units away. */
+DECOMP(11, 0x6b0a, measure_map_distance, FAR_CDECL)
+uint16_t measure_map_distance(uint16_t start_at, int16_t x, int16_t y)
+{
+  enum { BEGIN_AT = 3 };
+  FRAME_ENTER_REGS(MEASURE_FRAME, 2);
+  uint32_t shown = NEAR_AT(struct NearestHit, start_at).position;
+  BP_LOCAL(uint32_ua, MEASURE_START_AT) = shown;
+  map_to_window(bp_near(MEASURE_START_AT));
+  RectUA *client = &BP_LOCAL(RectUA, MEASURE_CLIENT_AT);
+  GetClientRect(g_hwnd_map, bp_far(MEASURE_CLIENT_AT));
+  client->bottom = subtract16(client->bottom, (int16_t)g_panel_header_height_maybe);
+  uint16_t dc = GetDC(g_hwnd_map);
+  SetCapture(g_hwnd_map);
+  uint16_t old_pen = SelectObject(dc, g_pen_green);
+  int16_t old_mode = SetROP2(dc, R2_XORPEN);
+  PointUA *mouse = &BP_LOCAL(PointUA, MEASURE_MOUSE_AT), *place = &BP_LOCAL(PointUA, MEASURE_PLACE_AT);
+  *mouse = (PointUA){x, y};
+  map_to_window(bp_near(MEASURE_MOUSE_AT));
+  PointUA line_end = {x, y};
+  bool drawn = false;
+  while (CALL16(right_button_down, bp_near(MEASURE_MOUSE_AT)) != 0) {
+    const struct NearestHit *hit = &BP_LOCAL(struct NearestHit, MEASURE_HIT_AT);
+    keep_on_map(mouse, client);
+    *place = *mouse;
+    window_to_map(bp_near(MEASURE_PLACE_AT));
+    uint16_t kinds = snapping_kinds();
+    if (CALL16(find_nearest_object, ARG32(*(uint32_ua *)place), kinds, bp_near(MEASURE_HIT_AT)) != 0) *(uint32_ua *)place = hit->position;
+    if (*(uint32_ua *)place == shown) continue;
+    *mouse = *place;
+    map_to_window(bp_near(MEASURE_MOUSE_AT));
+    if (drawn) flip_measure_line(dc, &line_end);
+    else if (abs16(subtract16(place->x, (int16_t)shown)) < BEGIN_AT && abs16(subtract16(place->y, (int16_t)(shown >> 16))) < BEGIN_AT) continue;
+    drawn = true;
+    flip_measure_line(dc, mouse);
+    show_hit_status(dc, MEASURE_SUBJECT_AT, hit, *(uint32_ua *)place, DS_MEASURE_DEEP_SPACE, start_at);
+    line_end = *mouse;
+    shown = *(uint32_ua *)place;
+  }
+  if (drawn) flip_measure_line(dc, &line_end);
+  SetROP2(dc, old_mode);
+  SelectObject(dc, old_pen);
+  CALL(draw_map_status_line, dc, 0, 0, 0);
+  ReleaseCapture();
+  ReleaseDC(g_hwnd_map, dc);
+  FRAME_LEAVE();
+  return drawn;
+}
+
+/* ---- the find dialog ------------------------------------------------------------------------------------------------------------------------ */
+
+/* The name a text function writes, asked for with `words` words of the compare that follows on the stack already (its frame shows in the log). */
+static uint16_t name_below(uint32_t function, uint16_t id, uint16_t words) {
+  rt_sp = (uint16_t)(rt_sp - 2 * words);
+  uint16_t text = (uint16_t)rt_call_far(function, FAR_CDECL, &id, 1);
+  drop_words(words);
+  return text;
+}
+
+static uint16_t skip_spaces(uint16_t at) {
+  while (NEAR_AT(uint8_t, at) == ' ') at++;
+  return at;
+}
+
+/* The planet whose name is the text, or else the first one whose name starts with it; -1 when there is none. */
+static int16_t find_planet_by_name(uint16_t name, bool *exact) {
+  int16_t starts_with = -1;
+  *exact = false;
+  for (int16_t n = 0; n < (int16_t)g_planet_count_in_game; n++) {
+    uint16_t number = (&g_planet_name_numbers)[n];
+    uint16_t planet = name_below(FN_planet_name, number, 1);
+    if (CALL16(compare_ignoring_case, planet, name) == 0) {
+      *exact = true;
+      return n;
+    }
+    if (starts_with != -1) continue;
+    planet = name_below(FN_planet_name, number, 2);
+    if (CALL16(compare_start_ignoring_case, planet, name, (uint16_t)strlen(LINN(name))) == 0) starts_with = n;
+  }
+  return starts_with;
+}
+
+/* "Fleet #12", "#12" or "12": the player's own fleet of that number; 0 when the text is no such number or there is no such fleet. */
+static uint32_t find_fleet_by_number(uint16_t name) {
+  enum { FLEET_WORD_LENGTH = 5, HIGHEST = 512, OWNER_SHIFT = 9 };
+  uint16_t at = name;
+  if (CALL16(compare_start_ignoring_case, name, DS_FLEET_WORD, FLEET_WORD_LENGTH) == 0) at = (uint16_t)(name + FLEET_WORD_LENGTH + 1);
+  at = skip_spaces(at);
+  if (NEAR_AT(uint8_t, at) == '#') at++;
+  at = skip_spaces(at);
+  if (NEAR_AT(uint8_t, at) == '0') return 0;
+  int16_t number = 0;
+  uint16_t digits = 0;
+  for (; NEAR_AT(uint8_t, at) >= '0' && NEAR_AT(uint8_t, at) <= '9'; at++, digits++) {
+    number = (int16_t)(number * 10 + NEAR_AT(uint8_t, at) - '0');
+    if (number > HIGHEST) return 0;
+  }
+  return digits != 0 ? CALL(fleet_by_id, (uint16_t)(g_current_player << OWNER_SHIFT | (uint16_t)(number - 1))) : 0;
+}
+
+static uint32_t find_fleet_by_name(uint16_t name) {
+  for (int16_t n = 0; n < (int16_t)g_fleet_count; n++) {
+    uint32_t fleet_at = fleet_table_entry((uint16_t)n);
+    if (fleet_at == 0) break;
+    uint16_t text = name_below(FN_fleet_description, fleet_at_far(fleet_at)->id, 1);
+    if (CALL16(compare_ignoring_case, text, name) == 0) return fleet_at;
+  }
+  return 0;
+}
+
+/* find_by_name: select the planet or fleet of a name and flash a cross over it: a planet of that name, the own fleet of that number, a
+ * fleet of that name, or a planet whose name starts like that.
+ * Tag: 11:0x6814 FUN_1050_6814, FAR CDECL (name: near pointer); AX = 1 when something was found. */
+DECOMP(11, 0x6814, find_by_name, FAR_CDECL)
+uint16_t find_by_name(uint16_t name)
+{
+  enum { FRAME = 22, HIT_AT = -22, AS_IT_IS = 2 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  struct NearestHit *hit = &BP_LOCAL(struct NearestHit, HIT_AT);
+  bool exact;
+  int16_t planet = find_planet_by_name(name, &exact);
+  uint32_t fleet_at = 0;
+  if (!exact) {
+    fleet_at = find_fleet_by_number(name);
+    if (fleet_at == 0) fleet_at = find_fleet_by_name(name);
+  }
+  if (fleet_at != 0) {
+    CALL(find_nearest_object, ARG32(fleet_at_far(fleet_at)->xy), NEAREST_FLEETS, bp_near(HIT_AT));
+    hit->fleet = CALL16(fleet_index_of, ARG32(fleet_at));
+    CALL(select_place, bp_near(HIT_AT), AS_IT_IS);
+  } else if (planet >= 0) {
+    CALL(find_nearest_object, ARG32(planet_position((uint16_t)planet)), NEAREST_PLANETS, bp_near(HIT_AT));
+    CALL(select_place, bp_near(HIT_AT), 1);
+  } else {
+    FRAME_LEAVE();
+    return 0;
+  }
+  CALL(scroll_into_view, ARG32(hit->position), 1);
+  UpdateWindow(g_hwnd_map);
+  SendMessage(g_hwnd_map, WM_CHAR, 'v', 0);
+  FRAME_LEAVE();
+  return 1;
+}
+
+enum { FIND_FRAME = 48, FIND_CLIENT_AT = -8, FIND_NAME_AT = -48, FIND_NAME_BOX = 268, FIND_NAME_LENGTH = 39 };
+
+/* The buttons of the find dialog; answers 1 when the message was used. A name that is not found keeps the dialog open. */
+static uint16_t find_command(uint16_t window, uint16_t button) {
+  enum { HELP_BUTTON = 118, HELP_BY_CONTEXT = 1, HELP_FIND = 1085, NOT_FOUND = 520, SELECT_ALL = (int32_t)0xFFFF0000u };
+  if (button == HELP_BUTTON) {
+    WinHelp(window, ds_far(g_help_file_name), HELP_BY_CONTEXT, HELP_FIND);
+    return 1;
+  }
+  if (button != IDOK && button != IDCANCEL) return 0;
+  if (button == IDOK) {
+    GetDlgItemText(window, FIND_NAME_BOX, bp_far(FIND_NAME_AT), FIND_NAME_LENGTH + 1);
+    if (CALL16(find_by_name, bp_near(FIND_NAME_AT)) == 0) {
+      CALL(show_message, NOT_FOUND, MB_ICONHAND);
+      SetFocus(GetDlgItem(window, FIND_NAME_BOX));
+      SendDlgItemMessage(window, FIND_NAME_BOX, EM_SETSEL, 0, (uint32_t)SELECT_ALL);
+      return 0;
+    }
+  }
+  CALL(window_place, window, DS_FIND_PLACE, 0);
+  EndDialog(window, button == IDOK);
+  return 1;
+}
+
+/* FINDDLG: the dialog "Find": ask for the name of a planet or fleet and select it.
+ * Tag: 11:0x66d6 FINDDLG, FAR PASCAL (window, message, wParam, lParam); AX = 1 when the message was used, a brush for WM_CTLCOLOR. */
+DECOMP(11, 0x66d6, FINDDLG, FAR_PASCAL)
+uint16_t FINDDLG(uint16_t window, uint16_t message, uint16_t wParam, uint32_t lParam)
+{
+  FRAME_ENTER_REGS(FIND_FRAME, 2);
+  uint16_t answer = 0;
+  switch (message) {
+    case WM_ERASEBKGND:
+      GetClientRect(window, bp_far(FIND_CLIENT_AT));
+      FillRect(wParam, bp_far(FIND_CLIENT_AT), g_brush_btnface);
+      answer = 1;
+      break;
+    case WM_CTLCOLOR:
+      if ((uint16_t)(lParam >> 16) != CTLCOLOR_STATIC) break;
+      SetBkColor(wParam, g_color_btnface);
+      answer = g_brush_btnface;
+      break;
+    case WM_INITDIALOG:
+      CALL(window_place, window, DS_FIND_PLACE, 1);
+      SendDlgItemMessage(window, FIND_NAME_BOX, EM_LIMITTEXT, FIND_NAME_LENGTH, 0);
+      answer = 1;
+      break;
+    case WM_COMMAND: answer = find_command(window, wParam); break;
+    default: break;
+  }
+  FRAME_LEAVE();
+  return answer;
+}
+
+/* ---- the pictures of moving things ---------------------------------------------------------------------------------------------------------- */
+
+/* trader_sprite: which of the eight small pictures shows a thing that moves in a direction, 9 by 9 pixels, or 7 by 7 below 100 percent.
+ * Tag: 11:0x6a8a FUN_1050_6a8a, FAR CDECL (dx, dy; offset, size: near pointers to an x and y pair of the sprite bitmap, set); no result.
+ * No frame is mirrored: only the C runtime is called. */
+DECOMP(11, 0x6a8a, trader_sprite, FAR_CDECL)
+void trader_sprite(int16_t dx, int16_t dy, uint16_t offset_at, uint16_t size_at)
+{
+  enum { DS_PI = 7984, DS_EIGHTHS_PER_RADIAN = 7992, LARGE = 9, SMALL = 7, DIRECTIONS_MASK = 7 };
+  int16_t direction = 0;
+  if (dx != 0 || dy != 0) {
+    Fp80 angle = fp80_add(crt_atan2_34_0de0(fp80_from_i16(dy), fp80_from_i16(dx)), fp80_from_f64(NEAR_AT(double, DS_PI)));
+    Fp80 eighths = fp80_mul(angle, fp80_from_f64(NEAR_AT(double, DS_EIGHTHS_PER_RADIAN)));
+    int32_t rounded = fp80_to_i32_ftol(fp80_add(eighths, fp80_from_f64(NEAR_AT(double, DS_HALF_UP))));
+    direction = (int16_t)((1 - (int16_t)rounded) & DIRECTIONS_MASK);
+  }
+  bool large = zoom_preset() >= ZOOM_100;
+  int16_t size = large ? LARGE : SMALL;
+  NEAR_AT(PointUA, size_at) = (PointUA){size, size};
+  NEAR_AT(PointUA, offset_at) = (PointUA){large ? SMALL : 0, (int16_t)(size * direction)};
+}
+
+/* fleet_sprite: the small picture of a fleet in space: it points where the fleet goes, as far as the player knows.
+ * Tag: 11:0x69f8 FUN_1050_69f8, FAR CDECL (fleet: far pointer; offset, size: near pointers as for trader_sprite, set); no result. */
+DECOMP(11, 0x69f8, fleet_sprite, FAR_CDECL)
+void fleet_sprite(uint32_t fleet_at, uint16_t offset_at, uint16_t size_at)
+{
+  enum { FRAME = 4 };
+  FRAME_ENTER_REGS(FRAME, 1);
+  const struct Fleet *fleet = fleet_at_far(fleet_at);
+  uint16_t dx = 0, dy = 0;
+  if (fleet->owner == g_current_player) {
+    if ((int16_t)fleet->waypoint_count > 1) {
+      const struct Waypoint *next = FLEET_WAYPOINT(fleet->waypoints, 1);
+      if ((next->flags & WAYPOINT_WARP_MASK) != 0) {
+        dx = (uint16_t)(next->x - fleet->x);
+        dy = (uint16_t)(next->y - fleet->y);
+      }
+    }
+  } else {
+    uint32_t state = fleet->state_flags;
+    if ((state & FLEET_HEADING_KNOWN) != 0 && ((state >> FLEET_WARP_SHIFT) & FLEET_WARP_BITS) != 0) {
+      dx = (uint16_t)((state & 0xFF) - FLEET_HEADING_BIAS);
+      dy = (uint16_t)((state >> 8 & 0xFF) - FLEET_HEADING_BIAS);
+    }
+  }
+  CALL(trader_sprite, dx, dy, offset_at, size_at);
+  FRAME_LEAVE();
 }
