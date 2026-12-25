@@ -1,13 +1,15 @@
 {
   "$schema": "https://recomp.fyi/schema/v1.json",
   "game": "Stars!",
+  "wikidata": "Q1360961",
   "system": "PC (Windows)",
   "type": "decomp",
-  "original": { "revision": "2.6i" },
+  "original": { "revision": "2.6i", "sha1": "6fc179504998abc887ae18d747a55c63d4898536" },
   "project": "stars-decomp",
-  "status": "in-progress",
+  "status": "paused",
+  "maintainers": [{ "name": "recompgames", "link": "https://github.com/recompgames" }],
   "toolchain": "Ghidra",
   "approach": "Readable C for 16-bit Windows 3.x Stars! 2.6i, verified per function against the original x86 code in Unicorn",
-  "notes": "Differential tests run each original function and its C counterpart from identical memory and compare every byte. Bring your own copy of the original executable.",
+  "notes": "All 957 functions the game uses are readable C; 34 unused ones are left out. Differential tests run each original function and its C counterpart from identical memory and compare every byte. Bring your own copy of the original executable.",
   "links": [{ "label": "Source", "url": "https://github.com/recompgames/stars-decomp" }]
 }

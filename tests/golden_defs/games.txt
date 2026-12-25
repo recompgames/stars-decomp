@@ -1,0 +1,17 @@
+# name years orders: 0 = none, 1 = the computer players play, 2 = the files in tests/golden/NAME/orders/ (tests/scenarios/test_golden_games.c)
+empty 60 0
+trait_he 40 1
+trait_ss 40 1
+trait_wm 40 1
+trait_ca 40 1
+trait_is 40 1
+trait_sd 40 1
+trait_pp 40 1
+trait_it 40 1
+trait_ar 40 1
+trait_jt 40 1
+ai_all 80 1
+ar 60 1
+crowded 60 1
+away 60 1
+people 20 2

@@ -118,7 +118,52 @@ $(RUN_ORIGINAL): harness/run_original.c $(LIBS)
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(INCLUDES) -MMD -MP -MF $@.d $< $(LIBS) $(LDFLAGS) $(LDLIBS) -o $@
 
-.PHONY: all test doctor clean check-split lint
+# Test vectors for ports: inputs and results of functions of the original (tests/vectors/emit_vectors.c).
+EMIT_VECTORS := build/emit_vectors
+$(EMIT_VECTORS): tests/vectors/emit_vectors.c $(LIBS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(INCLUDES) -MMD -MP -MF $@.d $< $(LIBS) $(LDFLAGS) $(LDLIBS) -o $@
+
+vectors: $(EMIT_VECTORS)
+	@mkdir -p build/vectors
+	./$(EMIT_VECTORS) build/vectors
+
+# Whole battles and bombings for ports (tests/vectors/emit_battle.c).
+EMIT_BATTLE := build/emit_battle
+$(EMIT_BATTLE): tests/vectors/emit_battle.c $(LIBS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Wno-unused-function $(INCLUDES) -MMD -MP -MF $@.d $< $(LIBS) $(LDFLAGS) $(LDLIBS) -o $@
+
+battle-vectors: $(EMIT_BATTLE)
+	@mkdir -p build/vectors
+	./$(EMIT_BATTLE) build/vectors
+
+# Steps of a turn around the movement of fleets for ports (tests/vectors/emit_moves.c).
+EMIT_MOVES := build/emit_moves
+$(EMIT_MOVES): tests/vectors/emit_moves.c $(LIBS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Wno-unused-function $(INCLUDES) -MMD -MP -MF $@.d $< $(LIBS) $(LDFLAGS) $(LDLIBS) -o $@
+
+move-vectors: $(EMIT_MOVES)
+	@mkdir -p build/vectors
+	./$(EMIT_MOVES) build/vectors
+
+# Packets, wormholes, traders, events, landings, repair, terraforming and scores for ports (tests/vectors/emit_events.c).
+EMIT_EVENTS := build/emit_events
+$(EMIT_EVENTS): tests/vectors/emit_events.c $(LIBS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Wno-unused-function $(INCLUDES) -MMD -MP -MF $@.d $< $(LIBS) $(LDFLAGS) $(LDLIBS) -o $@
+
+event-vectors: $(EMIT_EVENTS)
+	@mkdir -p build/vectors
+	./$(EMIT_EVENTS) build/vectors
+
+# Golden games for ports: tests/golden/<game>/ from the original (tests/scenarios/test_golden_games.c).
+GOLDEN_GAMES := build/tests/tests_scenarios_test_golden_games
+golden-games: $(GOLDEN_GAMES)
+	@awk '!/^#/ {print $$1}' tests/golden_defs/games.txt | xargs -P 4 -n 1 ./$(GOLDEN_GAMES)
+
+.PHONY: all test doctor clean check-split lint vectors battle-vectors move-vectors event-vectors golden-games
 
 # The runtime must not depend on the harness (the split is one-way: harness -> runtime).
 check-split:
