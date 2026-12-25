@@ -651,6 +651,133 @@ static void build_3ec6(unsigned it, uint16_t *args) {
   args[0] = (uint16_t)(1 + it % 4);
 }
 
+/* Part categories of a design slot. */
+enum { CAT_ENGINE = 0x0001, CAT_ROBOT = 0x0080, CAT_MINE_LAYER = 0x0100, CAT_MECHANICAL = 0x1000 };
+
+/* A design with an engine (enough of them for any hull) and one more kind of part. */
+static void plain_design(uint16_t player, unsigned slot, uint16_t hull, uint8_t engine, uint16_t category, uint8_t item, uint8_t count) {
+  uint32_t d = MK_FP(HI(g_dsg[player]), (uint16_t)(0x8d * slot));
+  memset(LIN(MK_FP(HI(d), (uint16_t)(LO(d) + 0x3a))), 0, 0x40);
+  ww(d, 0, hull);
+  ww(d, 0x28, (uint16_t)(20 + rn(100))); /* mass */
+  ww(d, 0x3a, CAT_ENGINE); wb(d, 0x3c, engine); wb(d, 0x3d, 4);
+  ww(d, 0x3e, category); wb(d, 0x40, item); wb(d, 0x41, count);
+  wb(d, 0x7a, (uint8_t)(count ? 2 : 1));
+}
+
+/* A fleet of `player` with ships of one design slot, no damage, at planet `planet` or in space. */
+static void plain_fleet(unsigned i, uint16_t player, unsigned slot, uint16_t planet, uint8_t flags) {
+  uint32_t f = g_fleet[i];
+  for (unsigned k = 0; k < 32; k++) ww(f, (uint16_t)(0xc + 2 * k), 0); /* ships and damage */
+  ww(f, (uint16_t)(0xc + 2 * slot), (uint16_t)(1 + rn(6)));
+  ww(f, 2, player);
+  ww(f, 6, planet);
+  wb(f, 5, flags);
+}
+
+/* Directed worlds for the parts of 22:0x3ec6 that random orders do not reach. Fleet 0 has the order; fleets 0 to 2 belong to player 0, fleets 3
+ * to 5 to player 1, and the orders of fleets 1 to 5 count as done (bit 7 of byte +0x76). The states, by it % 10:
+ *   0, 1  the target is an own fleet without cargo hold in orbit of an own planet: the planet gives and takes the cargo (0 unload, 1 load)
+ *   2     fuel dunnage with more fuel than the next leg takes: the target gets the rest
+ *   3     fuel dunnage with too little fuel in tanks that are large enough: the fleet waits (phase 2)
+ *   4     the same at an unowned planet that an own fleet mines
+ *   5     too little fuel in the last phase, and the target fleet is somebody else's
+ *   6     mines are laid, but the player has all 511 minefields (and another player has one)
+ *   7     a colony ship at a planet that is not in the table
+ *   8, 9  a fleet is scrapped at a starbase whose owner learns from it (9: the owner also gets the resources) */
+static void build_3ec6_directed(unsigned it, uint16_t *args) {
+  enum { STATES = 10, HULL_FREIGHTER = 0, HULL_SCOUT = 4, FLEET_STAYED = 0x20, ORDER_DUNNAGE = 0x7000, MINEFIELDS = 512, TASK_COLONIZE = 2, TASK_SCRAP = 5, TASK_MINES = 6 };
+  static uint32_t many_objects;
+  const unsigned state = it % STATES;
+  g_rng = 0x3ec7d001u + 0x9e3779b9u * (it + 1);
+  world3(W_NFL, W_NPL);
+  const uint32_t f = g_fleet[0], w = g_wpl[0], planet = MK_FP(HI(g_pln), 0x10);
+  for (unsigned i = 0; i < W_NFL; i++) {
+    const uint16_t player = i < 3 ? 0 : 1;
+    plain_fleet(i, player, i, 0, FLEET_STAYED);
+    ww(g_fleet[i], 0, (uint16_t)(player << 9 | i % 3));
+    wb(g_fleet[i], 0x76, i == 0 ? 0 : 0x80);
+  }
+  for (unsigned p = 0; p < NPLAYER; p++) DS_B((uint16_t)(0x5a64 + 0xc0 * p + 4)) = p < 2 ? 3 : 0;
+  plain_design(0, 0, HULL_FREIGHTER, 1, CAT_MECHANICAL, 5, (uint8_t)(1 + rn(3))); /* fuel tanks */
+  plain_design(0, 1, HULL_SCOUT, 1, 0, 0, 0);                                      /* no cargo hold */
+  plain_design(1, 3, HULL_SCOUT, 1, 0, 0, 0);
+  ww(planet, 2, 0);
+  wb(planet, 5, 0);
+  for (unsigned k = 0; k < 4; k++) wd(g_fleet[1], (uint16_t)(0x4c + 4 * k), 0);
+  wd(g_fleet[1], 0x5c, 0);
+  ww(f, 0x62, 3);
+  ww(w, 4, 1000); ww(w, 6, 1000);
+  ww(w, 4 + 0x12, (uint16_t)(1020 + rn(60))); ww(w, 6 + 0x12, (uint16_t)(1000 + rn(60)));
+  ww(w, 0xa + 0x12, (uint16_t)(0x0101 | (6 + rn(3)) << 4)); /* the next leg at warp 6 to 8 */
+  uint16_t task = 1, kind = 2, target = 1;
+  if (state <= 1) {
+    args[0] = (uint16_t)((state == 0 ? 1 : 2) + (chance(1, 2) ? 2 : 0));
+    static const uint16_t unload[] = {2, 4, 8, 9}, load[] = {1, 3, 5, 6, 7, 8, 9};
+    for (unsigned c = 0; c < 5; c++) {
+      const uint16_t type = state == 0 ? unload[rn(4)] : load[rn(7)];
+      ww(w, (uint16_t)(0xc + 2 * c), (uint16_t)(type << 12 | (type == 9 && state == 0 ? 0xfff : rn(100))));
+      if (state == 0 && c < 4) wd(f, (uint16_t)(0x4c + 4 * c), 1 + rn(300));
+      else if (c < 4) wd(f, (uint16_t)(0x4c + 4 * c), rn(5));
+      if (c < 4 && chance(1, 3)) wd(planet, (uint16_t)(0x1c + 4 * c), rn(20));
+    }
+  } else if (state <= 5) {
+    args[0] = (uint16_t)(state == 2 ? (chance(1, 2) ? 2 : 4) : state == 5 ? 4 : 2);
+    for (unsigned c = 0; c < 4; c++) {
+      ww(w, (uint16_t)(0xc + 2 * c), 0);
+      wd(f, (uint16_t)(0x4c + 4 * c), rn(20));
+    }
+    ww(w, 0xc + 8, ORDER_DUNNAGE);
+    wd(f, 0x5c, state == 2 ? 2000 + rn(1000) : rn(5));
+    if (state == 2) plain_design(0, 1, HULL_SCOUT, 1, CAT_MECHANICAL, 5, (uint8_t)rn(13)); /* the target takes all of it, or a part */
+    if (state == 4) {
+      plain_design(0, 1, HULL_SCOUT, 1, CAT_ROBOT, (uint8_t)rn(4), 2);
+      ww(planet, 2, 0xffff);
+      kind = 1;
+      target = 0;
+    }
+    if (state == 5) target = 1 << 9;
+  } else if (state == 6) {
+    args[0] = 3;
+    task = TASK_MINES;
+    plain_design(0, 0, HULL_FREIGHTER, 1, CAT_MINE_LAYER, (uint8_t)rn(3), 2);
+    if (!many_objects) many_objects = gblock(0x12 * (MINEFIELDS + 1));
+    memset(LIN(many_objects), 0, 0x12 * (MINEFIELDS + 1));
+    for (unsigned k = 0; k < MINEFIELDS; k++) { /* small ones, far away */
+      const uint32_t o = MK_FP(HI(many_objects), (uint16_t)(LO(many_objects) + 0x12 * k));
+      ww(o, 0, (uint16_t)k); /* the last one is of player 1 */
+      ww(o, 2, 3000); ww(o, 4, 3000);
+      wd(o, 6, 1);
+    }
+    ds_w32(0x188e, many_objects);
+    DS_W(0x1892) = MINEFIELDS;
+    DS_W(0x1894) = MINEFIELDS + 1;
+    ww(w, 0xc, (uint16_t)rn(6)); /* the years */
+  } else if (state == 7) {
+    args[0] = (uint16_t)(1 + rn(4));
+    task = TASK_COLONIZE;
+    kind = 1;
+    target = 900;
+    ww(f, 6, target);
+  } else {
+    args[0] = 1;
+    task = TASK_SCRAP;
+    kind = 1;
+    target = 0;
+    const uint16_t owner = (uint16_t)rn(2);
+    uint8_t *row = LINN((uint16_t)(0x5a64 + 0xc0 * owner));
+    memset(row + 0x1a, 0, 6 + 24); /* no technology yet */
+    row[0x4e] = (uint8_t)(state == 9 ? row[0x4e] | 0x20 : row[0x4e] & ~0x20); /* ultimate recycling */
+    row[0x52] = row[0x53] = (uint8_t)(chance(1, 2) ? 0xff : 0);               /* the special parts the owner has */
+    row[0x54] = row[0x55] = 0;                                              /* learned nothing this turn */
+    ww(planet, 2, owner);
+    wb(planet, 5, 2); /* a starbase */
+    plain_design(0, 0, HULL_FREIGHTER, 8, CAT_MECHANICAL, 4, 25); /* Multi Cargo Pods */
+  }
+  ww(w, 8, target);
+  ww(w, 0xa, (uint16_t)(kind << 8 | task));
+}
+
 /* Replaces the map objects by 2 to 8 minefields of other owners, spread along the fleet's course (fleet position to its second
  * waypoint) with random radii and types, so the crossings of one type overlap, touch, come in any order and fill the list of
  * eight (22:0x30b6 merges, inserts and drops them). */
@@ -790,6 +917,7 @@ static const Scn g_scns[] = {
     {"1f18", 0x1f18, 7000, 0, build_1f18, diff_1f18},
     {"0e92f", 0x0e92, 1000, 1, build_0e92, diff_0e92},
     {"0f6e", 0x0f6e, 7000, 1, build_0f6e, diff_0f6e},
+    {"directed", 0x3ec6, 1000, 1, build_3ec6_directed, diff_3ec6},
 };
 
 static void load_module(void) {

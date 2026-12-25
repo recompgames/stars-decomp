@@ -2,7 +2,7 @@
  * Original: stars26i.exe. Oracle: the original machine code, diffed by tests/scenarios/ai/test_ai_kind_4.c.
  *
  * The turn of the computer player of kind 4, which 17:0x0000 starts. It settles its planets with freighters full of colonists and lives by its
- * mass drivers: mineral packets go to its own starbases, to foreign planets as weapons, and into the unknown to explore. The kinds 0, 1, 5 and 7
+ * mass drivers: mineral packets go to its own starbases, to foreign planets as weapons, and into the unknown to explore. The kinds 0, 1, 2, 3, 5 and 7
  * use queue_mines_and_factories (21:0x1e2a) too.
  *
  * What it remembers about the planets is in the table g_ai_memory (kept from turn to turn in its history file):

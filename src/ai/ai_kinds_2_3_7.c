@@ -5,7 +5,7 @@
  *   2 (19:0x0400) mines with freighters from a few big starbases and attacks with bombers and battleships,
  *   3 (19:0x1594) is a smaller version of it with remote miners,
  *   7 (19:0x0000) only scouts and settles.
- * Which race each of them is has not been established. */
+ * The races are in the table at 15:0x0061: kind 2 Automitrons, kind 3 Rototills. Kind 7 is the seat of a person that the computer plays. */
 #include <string.h>
 
 #include "src/ai.h"
@@ -349,8 +349,8 @@ static int16_t ships_at(uint16_t planet_id, uint16_t slot)
   }
   return 0;
 }
-/* Does the first own fleet at a planet that is strong enough to attack still lack bombers? */
-static bool warfleet_lacks_bombers(uint16_t planet_id)
+/* Does the first own fleet at a planet that is strong enough to attack have enough bombers? */
+static bool warfleet_has_bombers(uint16_t planet_id)
 {
   for (int16_t n = 0; n < (int16_t)g_fleet_count; n++) {
     uint32_t at = fleet_table_entry((uint16_t)n);
@@ -411,7 +411,7 @@ static bool ai2_build(uint32_t at, const struct Ai2Designs *designs)
       queued = true;
     }
   }
-  if (designs->bomber != NO_DESIGN && warfleet_lacks_bombers(planet->id)) {
+  if (designs->bomber != NO_DESIGN && warfleet_has_bombers(planet->id)) {
     queue_ships(designs->bomber, BOMBERS_BUILT);
     return true;
   }

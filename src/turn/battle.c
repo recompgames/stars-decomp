@@ -1141,7 +1141,8 @@ static int32_t health_of(uint32_t token_at)
   return health;
 }
 
-/* estimate_damage: what all weapons of a token that reach another one would do to it, without chance.
+/* estimate_damage: what all weapons of a token that reach another one would do to it. Mostly averages, but torpedo_hits can draw random numbers here too
+ * (one ship with a slot of one torpedo).
  * Tag: 30:0x315a FUN_10e8_315a, FAR CDECL (token: far pointer, square it shoots from, square it shoots at, target: far pointer, any distance); DX:AX = damage.
  * With `any distance` the weapons that do not reach the target count for a part, and the damage can be more than the target can take. */
 DECOMP(30, 0x315a, estimate_damage, FAR_CDECL)

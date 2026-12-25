@@ -22,8 +22,8 @@ and a player index n (0-based). Format strings are in DGROUP: `"%s."` (DS:0x9cc)
 | 3 | `base.m<n+1>` | Player turn file: that player's view of the game | 14:0x35b0 | 14:0x0508, 4:0x3ecc (peek) |
 | 4 | `base.h<n+1>` | Player history file: remembered planets and designs | 9:0x80da | 14:0x0508 |
 
-Kind 5 is the same name as kind 0; 28:0x39d8 uses it to write an empty file (end block only) to a
-user-chosen path after a Save dialog. Other name strings: `"%s.x1"` (DS:0x372, used at 4:0x0528 to
+Kind 5 is the same name as kind 0; 28:0x39d8 uses it to write a race file (the race's player record
+and an empty end block) to a user-chosen path after a Save dialog. Other name strings: `"%s.x1"` (DS:0x372, used at 4:0x0528 to
 open player 1's orders file), `"%s.m%d"` (DS:0x9c5, used in 14:0x35b0), `"%s.hst"` (DS:0x9be).
 
 ## 2. Common layer: blocks
@@ -54,9 +54,11 @@ no checksum in these files).
   Multipliers 0x9c4e (modulus 0x7fffffab) and 0x9ef4 (modulus 0x7fffff07). Output is
   (low 32 bits of the first) minus (low 32 bits of the second).
 - Seeding: 8:0x89aa, called with fields of the file header block (14:0x305a when it reads type 8,
-  14:0x579a when it writes type 8). It indexes a small constant table at DS:0x8554 with the turn
-  field, and discards a number of outputs that depends on the game id, the player index and one flag
-  bit (see Open questions for the exact argument mapping).
+  14:0x579a when it writes type 8). It indexes a table of 128 words at 8:0x8554 (code segment 8) with two
+  5-bit parts of the salt (the upper 11 bits of player_salt; its bit 10 selects which of the two indices gets + 32),
+  and discards (player % 4 + 1) * (game_id % 4 + 1) * (turn % 4 + 1) outputs, one more when flag 0x1000 is set.
+  The player is the sign-extended 5-bit number, so the host counts as 65535. Exact algorithm:
+  [reimplementation/files.md](reimplementation/files.md) section 3.2.
 - Applying: 8:0x8ae6(buffer, size) XORs 4 bytes at a time, then the 1 to 3 trailing bytes with the low
   bytes of one more output. Same call decrypts (14:0x305a) and encrypts (14:0x579a).
 - The stream is continuous across blocks of a file: it is seeded once by the file header and then
@@ -69,7 +71,7 @@ block; it is not scrambled.
 
 | Offset | Size | Field | Notes |
 |--------|------|-------|-------|
-| +0x00 | 4 | magic | written by 14:0x53f8 as a 4-character string copied from DS:0x9dc (unconfirmed: the string at that address is "J3J3" in the exe, but the copy source is elided in the pseudo-C; open question 1); 14:0x2caa does not test it |
+| +0x00 | 4 | magic | "J3J3", written by 14:0x53f8 from DS:0x9dc; 14:0x2caa does not test it |
 | +0x04 | 4 | game_id | 14:0x53f8 writes GameHeader.game_id (DS:0x70); 14:0x2caa requires equality unless DS:0x70 is 0 (then any game is accepted) |
 | +0x08 | 2 | version | 14:0x53f8 writes the constant 0x2a2a; 14:0x2caa requires high nibble 0x2 and (version & 0xfe0) strictly between 0x61f and 0xa40; stored in DS:0x772 |
 | +0x0A | 2 | turn | 14:0x53f8 writes GameHeader.turn (DS:0x82); 14:0x2caa compares |
@@ -113,7 +115,7 @@ Block types with a name in `src/stars.h` (`BLK_*`). Sizes are body sizes.
 | 13 | BLK_PLANET_13 | `struct Planet`, full form: type 14 body plus the improvement bytes (+0x14), the starbase dword (+0x2C) and the route target (+0x30) | 14:0x4926 | 14:0x1f0c |
 | 14 | BLK_PLANET | `struct Planet`, 0x38, reduced form (none of the full-form fields) | 14:0x4926 | 14:0x1f0c |
 | 16 | BLK_FLEET | `struct Fleet` (layout version 7) | 14:0x4c86 | 14:0x235e |
-| 17 | BLK_FLEET_OLD | `struct Fleet` (older layout) | 14:0x4c86 | 14:0x235e |
+| 17 | BLK_FLEET_OLD | `struct Fleet`, reduced form: a fleet of another player as it is seen (no waypoints; way, warp and mass instead) | 14:0x4c86 | 14:0x235e |
 | 19 | BLK_WAYPOINT_19 | `struct Waypoint`, 0x12 | 14:0x444e | 14:0x235e |
 | 20 | BLK_WAYPOINT_20 | `struct Waypoint`, 0x12 | 14:0x444e | 14:0x235e |
 | 21 | BLK_FLEET_NAME | fleet name | 14:0x4fa2 | 14:0x235e |
@@ -133,7 +135,7 @@ More about some of the block types (names in `src/stars.h`):
 | 31 BLK_BATTLE, 39 BLK_BATTLE_MORE | 14:0x0508 reads (types 0x7c and 0x9c at byte-high) | bodies copied verbatim into a heap at DS:0xdbc; 39 continues the previous 31; 14:0x27d4 walks a record as a token count at +3, then that many `struct BattleToken` (0x1D bytes each) from +0x0E (the battle ship stacks, read by 30:0x5234) |
 | 32 BLK_HISTORY | 9:0x80da writes (size 4), 14:0x0508 reads | .h file first block: planet count, then a 12-bit count from Player word DS:0x5a68; reader sizes the planet array from the sum, capped at 1000 |
 | 33 BLK_MESSAGE_FILTER | 9:0x80da writes DS:0xab2 bytes from DS:0x5508 | .h file: opaque blob, reader copies it to DS:0x5508 if it fits in DS:0xab2 |
-| 15 BLK_PLANET_OLD | 9:0x80da writes (via 14:0x4926) | planet of which less than level 3 is known |
+| 15 BLK_PLANET_OLD | never in a file | 9:0x80da asks 14:0x4926 for it, for planets of which less than level 3 is known, but 14:0x4926 writes type 14 then |
 | 41 BLK_NOTES | 9:0x80da writes | the table at DS:0x1604 that a computer player keeps, in pieces of at most 1023 bytes |
 | 22 BLK_IGNORED_22 | 14:0x0508 reads over it | no writer found; the loader skips it between the map objects and the battle plans |
 
@@ -148,12 +150,12 @@ reopens that file in place (14:0x54ea) instead of creating it. Block order writt
 2. type 6 player blocks (14:0x32a0), one per player (all for .hst; the requesting player plus
    visible others for .m).
 3. type 36 (4 bytes) for .hst when DS:0x31c is non-zero.
-4. messages for the file's owner (6:0x8308, types 12 and 40).
+4. messages for the file's owner (6:0x8308, types 12 and 40). In a .m file the battles (types 31, 39) come before the players.
 5. planets (14:0x4926): type 13 when the planet's kind byte (record byte +4) is 7, followed by a
    type-28 production queue block when its queue pointer is set; kind 2 is written as kind 3, type 14;
    all other owned planets type 14.
-6. fleets (14:0x4c86 and 14:0x4fa2 for the name; 14:0x444e writes waypoints), designs (14:0x342a, type 26),
-   type 45 records, a 2-byte count block of type 43 then 0x12-byte map objects, battle plans (14:0x50d6).
+6. ship designs (14:0x342a, type 26), fleets (14:0x4c86; each with its waypoints, 14:0x444e, and name, 14:0x4fa2),
+   starbase designs (type 26), type 45 records (.m only), a 2-byte count block of type 43 then 0x12-byte map objects, battle plans (14:0x50d6).
 7. end block (type 0, size 2).
 
 Reader: 14:0x0508(base, ext). `ext` is "hst" (host) or "m<n>" (digits, minus 1 = player; any other first character
@@ -181,7 +183,7 @@ buffer. Used when the player submits turns and when the host loads x files befor
 ## 8. .h<n> (player history file)
 
 Written by 9:0x80da(player) via 14:0x538c(kind 4): type 32 (4 bytes), then planet blocks via
-14:0x4926 with the history flag set (type 14, or 15 for planets not currently owned), type 33, player blocks (14:0x32a0), designs (14:0x342a), type 45
+14:0x4926 with the history flag set (always type 14), type 33, player blocks (14:0x32a0), designs (14:0x342a), type 45
 (0x18-byte records), type 41, end block. Read by 14:0x0508 when a player file is
 loaded: 14:0x2caa(kind 4), type 32, planet blocks through 14:0x1f0c, type 33, player blocks (type 6)
 through 14:0x0370, designs (type 26) through 14:0x0000, then type 45 records.
@@ -207,11 +209,10 @@ FileHeader section 3, GameHeader section 4, all others section 5 (block-type tab
 
 ## 11. Open questions
 
-1. FileHeader magic: 14:0x53f8 copies a 4-byte string with 34:0x0352 (strncpy); the source operand is
-   elided in the pseudo-C. Confirm in disassembly that it is DS:0x9dc. Study 14:0x53f8.
-2. Cipher seed mapping: Ghidra shows five arguments to 8:0x89aa and elides a sixth (param_6). Which
-   header field supplies the discard count and which the table indices is not verified. Study 8:0x89aa
-   with the call sites in 14:0x305a and 14:0x579a.
+These are the questions of the first analysis. [reimplementation/files.md](reimplementation/files.md) answers all of them.
+
+1. FileHeader magic: answered, section 3.
+2. Cipher seed mapping: answered, section 2.
 3. FileHeader.flags bit meanings (0x100, 0x200, 0x400, 0x800, 0x1000): only tested, not named. Study
    14:0x2caa and 14:0x54ea.
 4. Types 31, 39, 33, 41 and 12 vs 40: content and purpose. Study 14:0x0508 (around the DS:0xdbc heap),
@@ -220,4 +221,4 @@ FileHeader section 3, GameHeader section 4, all others section 5 (block-type tab
 6. The outer loop of 14:0x0508 that repeats per turn: what 8:0xb1ec returns and how a file holds
    more than one turn. Study 14:0x0508 and 8:0xb1ec.
 7. Which extension each of 32:0x5954, 32:0x5ada, 32:0x67a8 writes (.map/.pla/.fle) is inferred, not read from the format strings.
-8. Block type 15 for historical planets and the "variant" Planet in types 13/14 (14:0x4926 flag argument). Type 15 is written by 9:0x80da for planets whose kind byte is below 3.
+8. Block type 15: answered, section 5. The flag argument of 14:0x4926 marks a record for a history file, which ends with the turn of the knowledge.

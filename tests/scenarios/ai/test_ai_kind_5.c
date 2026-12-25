@@ -950,6 +950,190 @@ static void t_0000(void) {
   }
 }
 
+/* 20:0x0000, the parts that the random worlds of t_0000 do not reach. Each world is a random one (world_turn, stubs_turn)
+ * with the state and the queued answers of one part set, and the numbers it compares placed on both sides of its limits.
+ * SEG20_PART=<part> runs one part alone. */
+enum TurnPart {
+  PART_GROWTH,        /* 0x0b39: a planet that grows fast builds a second and a third colony ship */
+  PART_LAYERS_HERE,   /* 0x0d4c: 10 or more mine layers at the planet */
+  PART_MANY_FLEETS,   /* 0x0df9: more than 110 warfleets */
+  PART_GENESIS,       /* 0x0f83: a genesis device for poor ground */
+  PART_RAIDERS_PAID,  /* 0x112a: the raiders the planet can pay for */
+  PART_LAYERS_JOIN,   /* 0x12e8: more than 40 fleets of mine layers */
+  PART_MINERS_HOME,   /* 0x14be: robot miners at an own planet */
+  PART_RETIRE,        /* 0x19d7: a fleet of outdated designs at a planet */
+  PART_RAIDERS_ORDER, /* 0x1b76: the orders of the raiders */
+  PART_COUNT
+};
+/* The answers of the six calls of 18:0x5d3c (in this order: raiders, miners, freighters, bombers, warships, battleships):
+ * every group has no design except `group` (0 to 5, 6 = none), whose newest design is `newest`. The outdated designs 0 to 13 all
+ * become `old`. */
+static void set_newest(unsigned group, uint16_t newest, uint8_t old) {
+  stub_clear(S_5D3C);
+  for (unsigned g = 0; g < 6; g++) {
+    uint8_t pk[16];
+    uint16_t v = g == group ? newest : 0xffff;
+    memset(pk, old, sizeof pk);
+    memcpy(pk, &v, 2);
+    stub_push(S_5D3C, (uint16_t)(g == 0 ? 1995 + rn(10) : rn(10)), 0, pk);
+  }
+}
+/* A fleet of the current player with one waypoint and ships of one design only, at a planet (0xffff = in space). */
+static void set_fleet(unsigned i, unsigned slot, uint16_t ships, uint16_t planet) {
+  uint32_t f = g_fleet[i];
+  ww(f, 2, DS_W(0x14c));
+  ww(f, 6, planet);
+  for (unsigned k = 0; k < 16; k++) ww(f, (uint16_t)(0x0c + 2 * k), 0);
+  ww(f, (uint16_t)(0x0c + 2 * slot), ships);
+  ww(f, 0x62, 1);
+}
+/* Three bytes at planet + 9 (the concentrations) with a given sum. */
+static void set_ground(uint32_t planet, unsigned sum) {
+  unsigned a = rn(sum + 1), b = rn(sum - a + 1);
+  wb(planet, 9, (uint8_t)a);
+  wb(planet, 10, (uint8_t)b);
+  wb(planet, 11, (uint8_t)(sum - a - b));
+}
+/* What a planet can spend (18:0x3558), what its queue costs (18:0x3600) and the price of a design: `rich` = enough for 20 ships. */
+static void set_price(uint16_t design, unsigned npl, bool rich) {
+  uint32_t left[4], spent[4];
+  /* the price: the resources at +0x2a and three minerals from +0x2c */
+  for (unsigned k = 0; k < 4; k++) ds_w16((uint16_t)(0x417a + 0x8d * design + 0x2a + 2 * k), (uint16_t)(10 + rn(50)));
+  for (unsigned k = 0; k < 4; k++) {
+    spent[k] = rn(100);
+    left[k] = spent[k] + (rich ? 5000 : 10 + rn(1500));
+  }
+  stub_clear(S_3558);
+  stub_clear(S_3600);
+  for (unsigned n = 0; n < npl; n++) {
+    stub_push(S_3558, 0, 0, left);
+    stub_push(S_3600, 0, 0, spent);
+  }
+}
+static void t_0000_parts(void) {
+  static const uint16_t worlds[PART_COUNT] = {
+      [PART_GROWTH] = 300, [PART_LAYERS_HERE] = 300, [PART_MANY_FLEETS] = 60, [PART_GENESIS] = 200, [PART_RAIDERS_PAID] = 120,
+      [PART_LAYERS_JOIN] = 60, [PART_MINERS_HOME] = 120, [PART_RETIRE] = 120, [PART_RAIDERS_ORDER] = 120};
+  const char *only = getenv("SEG20_PART");
+  g_trace = false;
+  g_rec_hash = 7;
+  for (unsigned part = 0; part < PART_COUNT; part++) {
+    if (only && (unsigned)atoi(only) != part) continue;
+    for (unsigned it = 0; it < worlds[part]; it++) {
+      g_rng = 0x5eed0001u + 0x9e3779b9u * (it + 1) + 0x01000193u * part;
+      stubs_clear_all();
+      unsigned npl = 1 + it % 3, nfl = it % 4;
+      const uint16_t me = (uint16_t)(3 + rn(2));
+      if (part == PART_MANY_FLEETS) nfl = 108 + it % 8;
+      if (part == PART_LAYERS_JOIN) nfl = it % 2 ? 0x27 + it / 2 % 4 : 0x36 + it / 2 % 4;
+      if (part == PART_RAIDERS_ORDER) nfl = (it % 2 ? 40 : 60) + (it % 4 > 1 ? 10 : 0) + it / 4 % 3;
+      if (part == PART_LAYERS_HERE || part == PART_MINERS_HOME || part == PART_RETIRE) nfl = 1 + it % 3;
+      world_turn(npl, nfl, me);
+      stubs_turn(npl, nfl);
+      uint8_t *row = (uint8_t *)LINN((uint16_t)(0x5a64 + 0xc0 * me));
+      /* every fleet and every planet is in its list */
+      for (unsigned i = 0; i < nfl; i++) memcpy(LIN(MK_FP(HI(g_ptrs), (uint16_t)(4 * i))), &g_fleet[i], 4);
+      for (unsigned i = 0; i < npl; i++) memcpy(LIN(MK_FP(HI(g_plist), (uint16_t)(4 * i))), &g_pl[i], 4);
+      /* planet 0 may build: a starbase of design 2, no queue, nothing in the open queue, no mass driver */
+      uint32_t p0 = g_pl[0];
+      ww(p0, 2, me);
+      wb(p0, 5, (uint8_t)(rb_(p0, 5) | 2));
+      wb(p0, 0x2c, 2);
+      wd(p0, 0x34, 0);
+      wb(g_lst, 3, 0);
+      stub_clear(S_4F76);
+      /* it wants no colony ship but in the first part, and has minerals for one: the way to the other parts is open */
+      stub_clear(S_5FE6);
+      for (unsigned k = 0; k < 3; k++) wd(p0, (uint16_t)(0x1c + 4 * k), 30 + rn(1900));
+      wd(p0, 0x28, 0xc8 + rn(30000));
+      DS_W(0x82) = (uint16_t)(0x29 + rn(0x4f)); /* 41 to 119 */
+      switch ((enum TurnPart)part) {
+      case PART_GROWTH: { /* growth (the rate 1 or 2 times the colonists) near 2300 or 3600, resources near 35 or 50, level 0 to 2 */
+        const uint32_t growth = it % 2 ? 3600 : 2300;
+        set_newest(6, 0, 0);
+        row[0x19] = 1;
+        row[7] = (uint8_t)((row[7] & 0xe3) | ((it % 8 == 0 ? 0 : 1 + rn(2)) << 2));
+        wd(p0, 0x28, growth / (chance(1, 2) ? 2 : 1) + rn(4) - 1);
+        stub_clear(S_4DE8);
+        stub_def(S_4DE8, (uint16_t)(chance(1, 3) ? 34 + rn(3) : chance(1, 2) ? 49 + rn(3) : 200), 0);
+        stub_def(S_5FE6, 1, 0);
+        stub_clear(S_2BA6);
+        {
+          uint8_t pk[16] = {(uint8_t)rn(45)};
+          stub_push(S_2BA6, 1, 0, pk);
+        }
+        break;
+      }
+      case PART_LAYERS_HERE:
+        set_newest(1, 14, 0);
+        ds_w16(0x417a, 5);
+        ds_w32(0x417a + 0x8d * 14 + 0x83, chance(1, 2) ? 7499 + rn(2) : 0);
+        set_fleet(0, 0, (uint16_t)(chance(1, 2) ? 9 + rn(3) : 15 + rn(4)), 0);
+        break;
+      case PART_MANY_FLEETS:
+        set_newest(3, 8, 0);
+        stub_def(S_4DE8, 2001, 0);
+        for (unsigned i = 0; i < nfl; i++) set_fleet(i, 5, (uint16_t)(30 + rn(70)), chance(1, 30) ? 0 : 0xffff);
+        break;
+      case PART_GENESIS:
+        set_newest(6, 0, 0);
+        DS_W(0x82) = (uint16_t)(0x79 + rn(100));
+        for (unsigned k = 0x1a; k < 0x20; k++) row[k] = 0x7f;
+        ds_w16((uint16_t)(0x5a66 + 0xc0 * me), (uint16_t)(20 + rn(300)));
+        wd(p0, 0x28, 0x2711 + rn(1000));
+        wd(p0, 0x1c, rn(1900));
+        set_ground(p0, (chance(1, 2) ? 15 : chance(1, 2) ? 30 : 60) + rn(4) - 2);
+        break;
+      case PART_RAIDERS_PAID: {
+        const uint16_t design = (uint16_t)(12 + rn(2));
+        set_newest(0, design, 0);
+        set_price(design, npl, it % 3 == 0);
+        break;
+      }
+      case PART_LAYERS_JOIN:
+        set_newest(6, 0, 0);
+        for (unsigned i = 0; i < nfl; i++) set_fleet(i, 0, (uint16_t)(5 + rn(4)), chance(1, 2) ? 0 : 0xffff);
+        break;
+      case PART_MINERS_HOME:
+        set_newest(1, 14, 0);
+        set_ground(p0, (chance(1, 2) ? 30 : 60) + rn(4) - 2);
+        ww(p0, 2, chance(1, 5) ? 0xffff : me);
+        for (unsigned i = 0; i < nfl; i++) {
+          /* the ships of design 5 keep the strength 20:0x2998 needs (see world_turn) */
+          set_fleet(i, 5, (uint16_t)(30 + rn(70)), 0);
+          ww(g_fleet[i], (uint16_t)(chance(1, 2) ? 0x28 : 0x2a), 1);
+          wb(rw(g_fleet[i], 0x64) | ((uint32_t)rw(g_fleet[i], 0x66) << 16), 0xa, 3);
+        }
+        break;
+      case PART_RETIRE:
+        set_newest(6, 0, 1);
+        ww(p0, 2, chance(1, 5) ? 0xffff : me);
+        if (chance(1, 2)) wb(p0, 5, (uint8_t)(rb_(p0, 5) & ~2));
+        for (unsigned i = 0; i < nfl; i++) {
+          set_fleet(i, 5, (uint16_t)(30 + rn(70)), chance(1, 5) ? 0xffff : 0);
+          ww(g_fleet[i], 0x62, (uint16_t)(1 + rn(2)));
+        }
+        break;
+      case PART_RAIDERS_ORDER: {
+        const uint16_t design = (uint16_t)(12 + rn(2));
+        set_newest(0, design, 0);
+        DS_W(0x82) = (uint16_t)(it % 2 ? 0x79 : 0x78);
+        for (unsigned i = 0; i < nfl; i++) {
+          set_fleet(i, design, (uint16_t)(18 + rn(4)), 0xffff);
+          ww(g_fleet[i], 0x62, (uint16_t)(1 + rn(2)));
+        }
+        if (it % 3 == 0) set_price(design, npl, true); /* the planet builds raiders: one fleet more */
+        stub_clear(S_2DB2);
+        stub_def(S_2DB2, 1, 0);
+        break;
+      }
+      case PART_COUNT: break;
+      }
+      if (DIFF(20, 0x0000, FAR_CDECL, (uint16_t)rnd()) != DT_PASS) fprintf(stderr, "  ^ part %u, world %u\n", part, it);
+    }
+  }
+}
+
 /* 21:0x1e2a is decompiled (segment 21), but here it stays a test double: the double logged by the stub is the
  * expectation. The C version of the caller reaches it through rt_call_far, which would run the C function, so an
  * adapter makes rt_call_far run the stubbed code instead (docs/CONVENTIONS.md rule j2: the doubled callee is not
@@ -1082,6 +1266,7 @@ int main(void) {
   if (want("2998")) t_2998_edges();
   if (want("1da0")) t_1da0();
   if (want("0000")) t_0000();
+  if (want("0000")) t_0000_parts();
   int rc = difftest_summary();
   harness_shutdown();
   return rc | TEST_DONE();

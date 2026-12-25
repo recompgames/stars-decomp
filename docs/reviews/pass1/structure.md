@@ -158,6 +158,9 @@ tests/scenarios/
 Each entry is name seg:offset. Step 1 moves every `segNN.c` whole to the file marked "main"; step 2 takes the other files out of it.
 A static helper, enum or table goes with its users; one that two new files use goes to a header (section 5).
 
+Done on 2026-12-25, with three changes after the review of pass 2: `change_cargo` 10:0x3aec went to `src/game/fleet_rules.c`, `show_fleet_to_player` 14:0x5028
+and `show_planet_to_player` 14:0x51cc to `src/files/visibility.c`.
+
 ### src/app/startup.c (whole segment, segment 1, 7 functions)
 
 `load_resources` 1:0x0000, `create_fonts` 1:0x08a4, `create_main_window` 1:0x0af8, `lay_out_tiles` 1:0x0bb4, `read_window_place` 1:0x0c36,

@@ -3,9 +3,13 @@
 Decompile **Stars! 2.6i** (16-bit Windows 3.x, `original/stars26i.exe`) into C source that people can
 read, and prove every function behaves exactly like the original machine code.
 
+**Version 0.1.0** ([VERSION](VERSION)): all 957 functions that the game uses are readable C, each compared with the original machine
+code. What the evidence does not cover is in [docs/reviews/pass1/correctness.md](docs/reviews/pass1/correctness.md).
+
 - Plan, decisions and phases: [docs/PLAN.md](docs/PLAN.md)
 - Rules for decompiled code: [docs/CONVENTIONS.md](docs/CONVENTIONS.md)
 - Rebuild `re/`, the inventory and the screen captures from your own copy: [docs/TOOLING.md](docs/TOOLING.md)
+- Write the game anew in another language (made for AI agents): [docs/REIMPLEMENTATION.md](docs/REIMPLEMENTATION.md)
 - Work tracking: `bd ready` (beads, prefix `stars-decomp`)
 
 ## Where to look

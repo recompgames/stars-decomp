@@ -343,7 +343,7 @@ void mark_what_fleets_see(uint16_t player)
       continue;
     }
     bool in_orbit = fleet->planet_id != FLEET_IN_DEEP_SPACE;
-    if ((fleet->flags & FLEET_FLAG_FOUGHT) != 0 && in_orbit) CALL(show_planet_to_player, ARG32(planet_far(fleet->planet_id)), player, PLANET_SEEN);
+    if ((fleet->flags & FLEET_FLAG_SEES_PLANET) != 0 && in_orbit) CALL(show_planet_to_player, ARG32(planet_far(fleet->planet_id)), player, PLANET_SEEN);
     int16_t range = CALLS(fleet_scanner_ranges, ARG32(fleet_at), bp_near(INNER_AT), bp_near(CLOAK_LEFT_AT), bp_near(POWERS_AT));
     int16_t inner = BP_LOCAL(int16_t, INNER_AT);
     uint16_t powers = BP_LOCAL(uint16_t, POWERS_AT);

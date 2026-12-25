@@ -97,7 +97,7 @@ enum {
   BLK_MESSAGE = 12,     /* 6:0x8308 writes message buffer chunks with type 12 */
   BLK_PLANET_13 = 13,   /* FULL planet form: the same body as type 14 plus the 8 improvement bytes (Planet +0x14), the starbase dword (+0x2C) and route_target (+0x30). Decided from re/decomp/seg14/4926_FUN_1068_4926.c:139-163 (those fields are written only under "param_2 != 0xe" and the block is emitted as type 0xd) and re/decomp/seg14/1f0c_FUN_1068_1f0c.c:165 (the reader skips them when the block type is 14); 14:0x35b0 emits it for a planet whose kind byte is 7 */
   BLK_PLANET = 14,      /* REDUCED planet form (14:0x0508 header byte 0x38): ids, owner, info_level, the 3+3+3 environment/mineral bytes, +0x12 and the four surface amounts, but not the fields named under BLK_PLANET_13; 4926 lines 36 and 177 (the block type 0xe is also the only one whose info_level is clamped to 3 or 4) */
-  BLK_PLANET_OLD = 15,  /* 9:0x80da: a planet of which less than info_level 3 is known, in a history file */
+  BLK_PLANET_OLD = 15,  /* 9:0x80da asks for it for planets of info_level below 3, but 14:0x4926 writes type 14 then: never in a file */
   BLK_FLEET = 16,       /* 14:0x4c86 (layout version 7); 14:0x235e requires it when version >= 7 */
   BLK_FLEET_OLD = 17,   /* 14:0x4c86 (older layout) */
   BLK_WAYPOINT_19 = 19, /* 14:0x235e accepts 19 and 20 as waypoint blocks: Waypoint */
@@ -316,10 +316,10 @@ struct Planet {
   uint8_t flags;                     /* +0x05 (1): 14:0x1f0c, 14:0x0508: bit 1 = has a starbase, bit 3 = updated this turn */
   uint8_t mineral_fraction[3]; /* +0x06 (3): the part of a point of mineral_concentration that is used up (inferred): 14:0x1f0c reads 3 optional bytes into +6..+8; 14:0x4926 writes them */
   uint8_t mineral_concentration[3]; /* +0x09 (3): the concentration of ironium, boranium and germanium; mining lowers it */
-  uint8_t env_current[3];            /* +0x0C (3): 14:0x1f0c: 3 bytes (each <= 100) read first and copied to env_original; 14:0x4926 (the three values are the planet environment; per-axis order not proven) */
+  uint8_t env_current[3];            /* +0x0C (3): 14:0x1f0c: 3 bytes (each <= 100) read first and copied to env_original; 14:0x4926 (the three values are the planet environment; in the order gravity, temperature, radiation) */
   uint8_t env_original[3];           /* +0x0F (3): 14:0x1f0c: copy of env_current unless the block carries its own (word flag 0x400); 14:0x4926 sets flag 0x400 when it differs from env_current */
   uint16_t population_estimate; /* +0x12 (2): what another player knows: the estimated population in the low 12 bits, the estimated defenses in the top 4 */
-  uint32_t installations;            /* +0x14 (4): bits 8-19 = mines (18:0x0f1a compares them with the operable maximum 9:0x4a62), bits 20-31 = factories; 14:0x1f0c: 8 bytes copied from the block via 34:0x0c98; 14:0x4926 writes words +0x14..+0x1B */
+  uint32_t installations;            /* +0x14 (4): bits 0-7 = hundredths of the last colonist unit (7:0x46fc), bits 8-19 = mines (18:0x0f1a compares them with the operable maximum 9:0x4a62), bits 20-31 = factories; 14:0x1f0c: 8 bytes copied from the block via 34:0x0c98; 14:0x4926 writes words +0x14..+0x1B */
   uint32_t installations_2;          /* +0x18 (4): bits 0-11 = defenses (18:0x58b0 compares them with colonists / 80); the other bits: 14:0x4926 */
   uint32_t surface_cargo[4]; /* +0x1C (16): the minerals on the surface, then the colonists (CARGO_*) */
   union {
@@ -413,7 +413,7 @@ struct Fleet {
   };
   uint16_t ship_count[16];           /* +0x0C (32): 14:0x235e/14:0x4c86: one word per design slot (mask-compressed on disk) */
   uint16_t damage[16];               /* +0x2C (32): per design slot, 16:0x0962: low 7 bits (FLEET_DAMAGE_PCT_MASK) = percent of the slot's ships that are damaged, bits 7+ (FLEET_DAMAGE_SHIFT) = damage per damaged ship (scaled by the design strength /500); 14:0x235e (version 7: mask-compressed words), 14:0x4c86; version < 7 reads a dword here */
-  uint32_t cargo[4];                 /* +0x4C (16): 14:0x235e/14:0x4c86: four 0/1/2/4-byte values; 16:0x1e02 sums them as the fleet cargo, 16:0x13f8 tests all four for zero; kind labels not proven */
+  uint32_t cargo[4];                 /* +0x4C (16): 14:0x235e/14:0x4c86: four 0/1/2/4-byte values; 16:0x1e02 sums them as the fleet cargo, 16:0x13f8 tests all four for zero; ironium, boranium, germanium, colonists */
   uint32_t fuel;                     /* +0x5C (4): the fifth value of the 14:0x235e/14:0x4c86 run; 16:0x13f8 compares it with the jump cost (the fifth cargo dword); 19:0x0000 tests it */
   uint8_t battle_plan;               /* +0x60 (1): 30:0x0fe8, 14:0x4c86: index into the owner battle-plan table */
   uint8_t unknown_61[1];             /* +0x61 (1): no access found in re/decomp; kept as padding */
@@ -1282,7 +1282,7 @@ enum {
   FLEET_FLAG_EMPTY = 0x04,
   FLEET_FLAG_BYTE_COUNTS = 0x08, /* in a file */
   FLEET_FLAG_HANDLED = 0x08, /* while the fleets move: this pass is done with it: 22:0x1f18 */
-  FLEET_FLAG_FOUGHT = 0x10,  /* 14:0x5d44: its player sees the planet it is at */
+  FLEET_FLAG_SEES_PLANET = 0x10, /* hit by a mine detonation or left out of a battle; 14:0x5d44: its player sees the planet it is at */
   FLEET_FLAG_STAYED = 0x20,  /* it has not moved this turn: 22:0x1f18 */
   FLEET_FLAG_HURT = 0x40,    /* it went through a stargate or a minefield that did damage: 16:0x0962, 22:0x30b6 */
   FLEET_FLAG_ORDERED = 0x80, /* 18:0x0864: set by the computer players: the fleet has its orders for this turn */

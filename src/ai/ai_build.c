@@ -778,7 +778,7 @@ static void renew_design_group(uint16_t first)
   }
 }
 
-/* starbase_design_states: renew the starbase designs of a player of kind 4 and say which of them are due for replacement.
+/* starbase_design_states: renew the starbase designs of a player of kind 5 and say which of them are due for replacement.
  * Tag: 18:0x4912 FUN_1088_4912, FAR CDECL (states: near pointer to ten bytes, DESIGN_*); no result.
  * Designs 1 to 3 are small; of the old ones only the most urgent keeps its state. Designs 4 to 6 and 7 to 9 are two groups: the older group is old,
  * or outdated after 30 turns. While the newest group has hulls below 4 and 3, designs 3 and 2 count as old. */

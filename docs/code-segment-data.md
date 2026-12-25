@@ -76,8 +76,8 @@ in segment 2 return `cs:(index * size + base)` for these tables:
 | 2:0x4594 | 0x38 | 2:0x50b0 | |
 | 2:0x4b9c | 0x4e | 2:0x50a2 | |
 
-Record counts and exact table ends are not yet recovered; sizes 0x8d and 0x8f both appear between
-names near 2:0x0424 to 2:0x0bf0. The segment-2 data-recovery task settles them.
+Record counts and the tables' ends are in [reimplementation/data-tables.md](reimplementation/data-tables.md); sizes 0x8d and 0x8f both appear between
+names near 2:0x0424 to 2:0x0bf0.
 
 ## B. Code inside Ghidra function bodies (detached by jump tables)
 

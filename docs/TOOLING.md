@@ -101,6 +101,15 @@ python3 tools/gen_gamefn.py           # DECOMP lines of src/ -> src/gamefn.h
 
 See docs/CONVENTIONS.md for the rules on 16/32-bit globals.
 
+### Guide for a re-implementation
+
+```
+python3 tools/extract_game_data.py   # original/stars26i.exe -> re/gamedata/*.json: parts, hulls, texts, races, rules (local only)
+python3 tools/check_guide.py         # exit 1 if docs/REIMPLEMENTATION.md or a chapter names a file, function or field that does not exist
+```
+
+The tests of the first tool that need the real program are skipped without it; `STARS_EXE` names another place for it.
+
 ### Golden master (turn generation)
 
 `build/tests/tests_scenarios_test_golden_turn` (source `tests/scenarios/test_golden_turn.c`, about 3 s)
@@ -144,6 +153,8 @@ review. Captures show real screens: look at each one before sharing it, and neve
    `tests/scenarios/game/test_parts.c`.
 4. `make test` (this also runs `tools/lint_src.py`), then set the function's `status` in
    `docs/functions.csv`.
+
+After a source file is renamed or removed, run `make clean` first: `ar` keeps the old object in `build/libgame.a`, and tests would link it.
 
 ## 7. What each generated file depends on
 

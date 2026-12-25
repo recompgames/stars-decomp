@@ -1019,7 +1019,8 @@ static void set_default_queue(uint16_t owner)
   planet_at(CALL(planet_by_id, planet->id))->queue = planet->queue;
 }
 
-/* The colonists of the winner that are still alive after the fights with the defender and then with the second strongest. */
+/* The colonists of the winner that are still alive after the fights with the defender and then with the one that was the best before
+ * find_winner came to the winner: not always the second strongest. */
 static int32_t survivors_of(const struct Invasion *invasion)
 {
   int32_t left = invasion->landed[invasion->winner];
@@ -1070,7 +1071,8 @@ static void find_artifact(void)
 
 /* resolve_landings: the colonists that fleets dropped fight for the planets or settle there (g_landings).
  * Tag: 23:0x1e82 FUN_10b0_1e82, FAR CDECL (no arguments); no result.
- * All landings on a planet are taken together. Two attackers of the same strength kill each other, whoever else has come. */
+ * All landings on a planet are taken together. Two attackers of the same strength kill each other,
+ * unless a stronger one comes after them in the order of the players. */
 DECOMP(23, 0x1e82, resolve_landings, FAR_CDECL)
 void resolve_landings(void)
 {
