@@ -79,6 +79,7 @@ typedef struct {
   int turn_after;
   int diverted;         /* functions diverted to C (DECOMP) */
   unsigned c_calls;     /* calls that ran as C */
+  unsigned emulated;    /* calls from C back into original code */
 } World;
 
 static World *g_w;
@@ -170,6 +171,7 @@ static int run_world_here(int mode, int turns, World *w) {
   harness_call(MEM_SEL_SEG(34), 0x001A, HCONV_CDECL, NULL, 0, NULL);
   user_wait_hook = NULL;
   w->c_calls = difftest_divert_calls();
+  w->emulated = difftest_emulated_calls();
   user_shutdown();
   kernel_shutdown();
   harness_shutdown();
@@ -342,9 +344,11 @@ static void golden_turn_deterministic(void) {
   world_free(&b);
 }
 
+#ifndef GOLDEN_NO_MAIN /* test_no_emulation.c has its own */
 int main(void) {
   golden_turn(1, "turn_1", "golden_turn_1");
   golden_turn_deterministic();
   golden_turn(2, "turn_2", "golden_turn_2");
   return TEST_DONE();
 }
+#endif

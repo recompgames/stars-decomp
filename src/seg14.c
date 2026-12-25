@@ -93,7 +93,7 @@ void read_design(uint32_t record, uint32_t designs)
   } else {
     design->mass = head->mass_or_strength;
   }
-  uint16_t picture = head->picture, first_picture = FAR_AT(struct ShipDesign, CALL(kind4000_400_record, design->hull))->picture;
+  uint16_t picture = head->picture, first_picture = FAR_AT(struct ShipDesign, CALL(hull_by_number, design->hull))->picture;
   if ((int16_t)picture < (int16_t)first_picture || (int16_t)(first_picture + PICTURES_PER_HULL) <= (int16_t)picture)
     picture = (picture & (PICTURES_PER_HULL - 1)) | first_picture;
   design->picture = picture;
@@ -548,7 +548,7 @@ static uint16_t give_up(void)
   if (g_start_window == 0) {
     int16_t width = GetSystemMetrics(SCREEN_WIDTH), height = GetSystemMetrics(SCREEN_HEIGHT);
     g_start_window = CreateWindow(ds_far(DS_START_CLASS), ds_far(DS_START_TITLE), WS_POPUP | WS_VISIBLE, 0, 0, width, height, g_main_window, 0, g_app_instance, 0);
-    g_start_window_busy_maybe = 0;
+    g_title_window_done = 0;
     ShowWindow(g_main_window, SW_HIDE);
   }
   FRAME_LEAVE();
@@ -1354,7 +1354,7 @@ static void remember_selection(void)
   uint16_ua *options = &NEAR_AT(uint16_ua, DS_STARTUP_OPTIONS);
   *options = (uint16_t)((*options & ~KIND_BITS) | ((g_selection_kind_maybe << KIND_SHIFT) & KIND_BITS));
   g_ini_selection_id = g_selected_object_id_maybe;
-  g_ini_player_letter_maybe = g_current_player;
+  g_ini_player = g_current_player;
   NEAR_AT(uint32_ua, DS_INI_GAME_ID) = g_game_id;
 }
 
@@ -1455,7 +1455,7 @@ void close_game(void)
   g_ui_flags_c_maybe &= (uint8_t)~FLAG_C_0;
   g_ui_flags_b_maybe &= (uint8_t)~FLAG_B_0;
   destroy_window(g_hwnd_modeless_dialog);
-  destroy_window(g_hwnd_dismissible_window_maybe);
+  destroy_window(g_report_window);
   if (g_hwnd_popup_capture_maybe != 0) {
     DestroyWindow(g_hwnd_popup_capture_maybe);
     g_hwnd_popup_capture_maybe = 0;
@@ -1879,7 +1879,7 @@ void write_design(uint32_t design_at, uint16_t end)
     CALL(crt_far_memmove, ARG32(ds_far(at)), ARG32(design_at + offsetof(struct ShipDesign, slots)), slots_size);
     at = (uint16_t)(at + slots_size);
   }
-  uint32_t named = design->version == FORM_WITH_ALL ? design_at : CALL(kind4000_400_record, design->hull);
+  uint32_t named = design->version == FORM_WITH_ALL ? design_at : CALL(hull_by_number, design->hull);
   strcpy(LINN(bp_near(NAME_AT)), LIN(further(named, NAME_OFFSET)));
   at = put_name(bp_far(NAME_AT), at, SIZE_AT);
   uint16_t size = (uint16_t)(at - bp_near(RECORD_AT));
@@ -2579,7 +2579,7 @@ uint16_t write_game_file(uint16_t name, uint16_t player, uint16_t add_year)
   CALL(mark_what_player_sees, player);
   if (making_turns() && player != NO_PLAYER) update_orders(player);
   CALL(mark_comment_authors, player);
-  CALL(visit_message_planets, player);
+  CALL(show_message_planets, player);
   show_file_name(name, player);
   g_catch_buffer = bp_near(CATCH_AT);
   if (!CATCH_ERRORS(g_catch_buffer) && ((add_year != 0 && CALL16(add_year_to_file, player) != 0) ||

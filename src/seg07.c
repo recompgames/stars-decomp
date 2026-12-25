@@ -1784,7 +1784,7 @@ uint16_t split_fleet(uint16_t buf)
     if (!(new_counts < (uint16_t)(rt_bp - 0x5e))) break;
     remaining = NEAR_AT(uint16_ua, src_counts);
   }
-  (void)CALL_ORIG(32, 0x5308, FAR_CDECL, 2, 1, 2);
+  CALL(report_changed, 1, 2);
   FRAME_LEAVE();
   return handled > 1 ? 1 : 0;
 }
@@ -1875,7 +1875,7 @@ uint16_t merge_fleets(uint16_t buf)
   }
   memcpy(fleet_cargo(table_record), fleet_cargo(self), FLEET_CARGO_WORDS * sizeof(uint32_t));
   CALL(log_merge_fleets, self->id);
-  (void)CALL_ORIG(32, 0x5308, FAR_CDECL, 2, 1, 2);
+  CALL(report_changed, 1, 2);
   FRAME_LEAVE();
   return merged != 0 ? 1 : 0;
 }
@@ -2046,7 +2046,7 @@ uint32_t fleet_hull_term_total_maybe(uint32_t fleet, int16_t level, int32_t fact
   for (uint16_t left = 16; left != 0; left--) {
     if (*FAR_REC(uint16_ua, FP_SEG(fleet), ships_at) != 0) {
       uint8_t item = FAR_REC(struct ShipDesign, FP_SEG(designs), design_at)->slots[0].item;
-      uint32_t table = CALL(kind1_record, item);
+      uint32_t table = CALL(engine_by_number, item);
       uint16_t words_at = (uint16_t)(FP_OFF(table) + HULL_RECORD_WORDS_AT);
       uint32_t sum = 0;
       if (level <= 8) {
@@ -2336,7 +2336,7 @@ uint16_t fleet_hull_class_test_maybe(uint32_t fleet, uint16_t test, uint16_t oth
     if (record->ship_count[slot] == 0) continue;
     uint32_t designs = NEAR_AT(uint32_ua, (uint16_t)((uint16_t)(record->owner << 2) + DS_SHIP_DESIGNS));
     uint16_t hull = *FAR_REC(uint16_ua, FP_SEG(designs), FP_OFF(designs) + design_at);
-    uint32_t hull_record = CALL(kind4000_400_record, hull);
+    uint32_t hull_record = CALL(hull_by_number, hull);
     uint16_t class_bits = (uint16_t)(*FAR_REC(uint8_t, FP_SEG(hull_record), FP_OFF(hull_record) + HULL_RECORD_CLASS_AT) & HULL_CLASS_MASK);
     uint16_t hull_class = (uint16_t)(class_bits >> HULL_CLASS_SHIFT);
     bool hit;
@@ -2640,7 +2640,7 @@ void recompute_design_stats(uint32_t design_ptr)
   uint16_t player_row = (uint16_t)(DS_PLAYERS + (uint16_t)(g_current_player * sizeof(struct Player)));
   bool halved = design->version == DESIGN_VERSION_CURRENT &&
                 CALL16(race_has_trait, player_row, RACE_TRAIT_STRENGTH_HALVED_MAYBE) != 0;
-  uint32_t hull = CALL(kind4000_400_record, design->hull);
+  uint32_t hull = CALL(hull_by_number, design->hull);
   BP_LOCAL(uint16_ua, ITEM_REF_AT) = 0;
   BP_LOCAL(uint32_ua, ITEM_RECORD_AT) = hull;
   CALL(part_cost, g_current_player, (uint16_t)(rt_bp + ITEM_REF_AT), (uint16_t)(rt_bp + ITEM_COST_AT));
@@ -3324,14 +3324,14 @@ int16_t design_ratings_maybe(uint32_t design, int16_t owner, uint16_t second, ui
     uint8_t item = part->item;
     if (category == RATING_CATEGORY_WEAPON) {
       weapon_found = 1;
-      uint32_t weapon = CALL(kind2_record, item);
+      uint32_t weapon = CALL(scanner_by_number, item);
       int16_t w = (int16_t)tech_record_word(weapon, TECH_RECORD_WORD_34);
       Fp80 count = fp80_from_i32((int32_t)part->count);
       Fp80 w_squared = fp80_imul_i16(fp80_from_i16(w), w);
       double w_squared_stored = fp80_to_f64(w_squared);
       Fp80 term = fp80_mul(fp80_mul(count, w_squared), fp80_from_f64(w_squared_stored));
       d1 = fp80_to_f64(fp80_add(term, fp80_from_f64(d1)));
-      weapon = CALL(kind2_record, item);
+      weapon = CALL(scanner_by_number, item);
       k = (int16_t)tech_record_word(weapon, TECH_RECORD_WORD_36);
       if (item == ITEM_WEAPON_SPECIAL_45) {
         k = 0x2d;
@@ -3442,7 +3442,7 @@ uint32_t player_score_maybe(uint16_t player, uint16_t out)
           uint32_t designs = NEAR_AT(uint32_ua, (uint16_t)((uint16_t)(player << 2) + DS_STARBASE_DESIGNS));
           uint16_t design = (uint16_t)((*((const uint8_t *)planet + offsetof(struct Planet, starbase)) & STARBASE_DESIGN_MASK) * sizeof(struct ShipDesign));
           uint16_t hull = *FAR_REC(uint16_ua, FP_SEG(designs), (uint16_t)(design + FP_OFF(designs)));
-          uint32_t hull_record = CALL(kind4000_400_record, hull);
+          uint32_t hull_record = CALL(hull_by_number, hull);
           if (*FAR_REC(uint16_ua, FP_SEG(hull_record), (uint16_t)(FP_OFF(hull_record) + SCORE_PLANET_STARBASE_HULL_RECORD_AT)) != 0) score.gate_starbases++;
         }
         int16_t worth = CALLS(planet_resources_per_year, planet_at, planet_seg, player);

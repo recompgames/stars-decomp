@@ -383,8 +383,8 @@ uint16_t queue_auto_item_for_crowded_planet_maybe(uint32_t planet)
   }
   {
     int16_t index = 0;
-    uint16_t at = g_entry_list_ptr_maybe;
-    if ((int16_t)g_entry_list_count_maybe > 0) {
+    uint16_t at = g_available_items;
+    if ((int16_t)g_available_item_count > 0) {
       do {
         const struct ProdItem *item = (const struct ProdItem *)LINN(at);
         uint32_t both = (uint32_t)item->w0 | ((uint32_t)item->w1 << 16);
@@ -393,10 +393,10 @@ uint16_t queue_auto_item_for_crowded_planet_maybe(uint32_t planet)
           break;
         at = (uint16_t)(at + sizeof(struct ProdItem));
         index++;
-      } while (index < (int16_t)g_entry_list_count_maybe);
+      } while (index < (int16_t)g_available_item_count);
     }
-    if ((int16_t)g_entry_list_count_maybe <= index) goto none;
-    int16_t quantity = (int16_t)(((struct ProdItem *)LINN((uint16_t)(g_entry_list_ptr_maybe + (uint16_t)(index << 2))))->w0 & PRODITEM_QTY_MASK);
+    if ((int16_t)g_available_item_count <= index) goto none;
+    int16_t quantity = (int16_t)(((struct ProdItem *)LINN((uint16_t)(g_available_items + (uint16_t)(index << 2))))->w0 & PRODITEM_QTY_MASK);
     if (quantity > CROWDED_QUANTITY_MAX) quantity = CROWDED_QUANTITY_MAX;
     (void)CALL(queue_production, CROWDED_ITEM_NINE, (uint16_t)quantity, (uint16_t)CROWDED_QUEUE_FLAGS, (uint16_t)(CROWDED_QUEUE_FLAGS >> 16));
     FRAME_LEAVE();
@@ -434,14 +434,14 @@ uint16_t queue_stock_item_if_affordable_maybe(uint32_t planet, uint16_t availabl
       if ((item->w1 & PRODITEM_W1_KIND_MASK) == PRODITEM_W1_KIND_SPECIAL && field >= STOCK_ITEM_FIRST && field <= STOCK_ITEM_LAST) goto none;
     }
   }
-  int16_t index = (int16_t)(g_entry_list_count_maybe - 1);
+  int16_t index = (int16_t)(g_available_item_count - 1);
   for (; index >= 0; index--) {
-    const struct ProdItem *item = (const struct ProdItem *)LINN((uint16_t)(g_entry_list_ptr_maybe + (uint16_t)(index << 2)));
+    const struct ProdItem *item = (const struct ProdItem *)LINN((uint16_t)(g_available_items + (uint16_t)(index << 2)));
     uint32_t field = ((uint32_t)item->w0 | ((uint32_t)item->w1 << 16)) & PRODITEM_ITEM_DWORD_MASK;
     if ((item->w1 & PRODITEM_W1_KIND_MASK) == PRODITEM_W1_KIND_SPECIAL && field >= STOCK_ITEM_FIRST && field <= STOCK_ITEM_LAST) break;
   }
   if (index < 0) goto none;
-  (void)CALL(production_item_cost, FP_OFF(planet), FP_SEG(planet), (uint16_t)(g_entry_list_ptr_maybe + (uint16_t)(index << 2)), MEM_SEL_DGROUP,
+  (void)CALL(production_item_cost, FP_OFF(planet), FP_SEG(planet), (uint16_t)(g_available_items + (uint16_t)(index << 2)), MEM_SEL_DGROUP,
                                        (uint16_t)(rt_bp + STOCK_COST_AT), g_current_player, STOCK_QUANTITY);
   {
     uint16_t resource;
@@ -454,7 +454,7 @@ uint16_t queue_stock_item_if_affordable_maybe(uint32_t planet, uint16_t availabl
     if (resource != STOCK_RESOURCES) goto none;
   }
   {
-    uint32_t entry = *(uint32_ua *)LINN((uint16_t)(g_entry_list_ptr_maybe + (uint16_t)(index << 2)));
+    uint32_t entry = *(uint32_ua *)LINN((uint16_t)(g_available_items + (uint16_t)(index << 2)));
     (void)CALL(queue_production, (uint16_t)((entry >> STOCK_ITEM_SHIFT) & STOCK_ITEM_BITS), STOCK_QUANTITY, (uint16_t)STOCK_QUEUE_FLAGS,
                     (uint16_t)(STOCK_QUEUE_FLAGS >> 16));
     for (uint16_t resource = 0; resource < STOCK_RESOURCES; resource++)
@@ -516,8 +516,8 @@ uint16_t queue_terraform_item_maybe(uint32_t planet, uint16_t spent)
   }
   {
     int16_t index = 0;
-    uint16_t at = g_entry_list_ptr_maybe;
-    if ((int16_t)g_entry_list_count_maybe > 0) {
+    uint16_t at = g_available_items;
+    if ((int16_t)g_available_item_count > 0) {
       do {
         const struct ProdItem *item = (const struct ProdItem *)LINN(at);
         uint32_t both = (uint32_t)item->w0 | ((uint32_t)item->w1 << 16);
@@ -526,21 +526,21 @@ uint16_t queue_terraform_item_maybe(uint32_t planet, uint16_t spent)
           break;
         at = (uint16_t)(at + sizeof(struct ProdItem));
         index++;
-      } while (index < (int16_t)g_entry_list_count_maybe);
+      } while (index < (int16_t)g_available_item_count);
     }
-    if ((int16_t)g_entry_list_count_maybe <= index) goto none;
+    if ((int16_t)g_available_item_count <= index) goto none;
     uint16_t entry_at = (uint16_t)(index << 2);
-    struct ProdItem *entry = (struct ProdItem *)LINN((uint16_t)(g_entry_list_ptr_maybe + entry_at));
+    struct ProdItem *entry = (struct ProdItem *)LINN((uint16_t)(g_available_items + entry_at));
     int16_t quantity = (int16_t)(entry->w0 & PRODITEM_QTY_MASK);
     if (quantity > TERRAFORM_QUANTITY_MAX) quantity = TERRAFORM_QUANTITY_MAX;
     uint32_t both = (uint32_t)entry->w0 | ((uint32_t)entry->w1 << 16);
     (void)CALL(queue_production, (uint16_t)((both >> STOCK_ITEM_SHIFT) & STOCK_ITEM_BITS), (uint16_t)quantity,
                     (uint16_t)TERRAFORM_QUEUE_FLAGS, (uint16_t)(TERRAFORM_QUEUE_FLAGS >> 16));
-    ((struct ProdItem *)LINN((uint16_t)(g_entry_list_ptr_maybe + entry_at)))->w0 &= TERRAFORM_QUANTITY_KEEP;
-    (void)CALL(production_item_cost, FP_OFF(planet), FP_SEG(planet), (uint16_t)(entry_at + g_entry_list_ptr_maybe), MEM_SEL_DGROUP,
+    ((struct ProdItem *)LINN((uint16_t)(g_available_items + entry_at)))->w0 &= TERRAFORM_QUANTITY_KEEP;
+    (void)CALL(production_item_cost, FP_OFF(planet), FP_SEG(planet), (uint16_t)(entry_at + g_available_items), MEM_SEL_DGROUP,
                                          (uint16_t)(rt_bp + TERRAFORM_COST_AT), g_current_player, 1);
     for (uint16_t resource = 0; resource < STOCK_RESOURCES; resource++) {
-      int16_t again = (int16_t)(((struct ProdItem *)LINN((uint16_t)(g_entry_list_ptr_maybe + entry_at)))->w0 & PRODITEM_QTY_MASK);
+      int16_t again = (int16_t)(((struct ProdItem *)LINN((uint16_t)(g_available_items + entry_at)))->w0 & PRODITEM_QTY_MASK);
       if (again > TERRAFORM_QUANTITY_MAX) again = TERRAFORM_QUANTITY_MAX;
       NEAR_AT(uint32_ua, (uint16_t)(spent + 4 * resource)) = (uint32_t)(NEAR_AT(uint32_ua, (uint16_t)(spent + 4 * resource)) +
                                                                        (uint32_t)((int32_t)again * BP_LOCAL(int32_ua, TERRAFORM_COST_AT + 4 * resource)));
@@ -855,7 +855,7 @@ uint16_t create_design_in_slot(int16_t slot, uint16_t hull, uint32_t parts)
   struct ShipDesign *design = &BP_LOCAL(struct ShipDesign, DESIGN_AT);
   memset(design, 0, sizeof *design);
   uint16_t item = (uint16_t)(rt_bp + ITEM_AT);
-  if (CALL16(set_item_and_check, item, slot < 0 ? CATEGORY_STARBASE_HULL : CATEGORY_SHIP_HULL, hull) != 1) {
+  if (CALL16(query_part, item, slot < 0 ? CATEGORY_STARBASE_HULL : CATEGORY_SHIP_HULL, hull) != 1) {
     FRAME_LEAVE();
     return 0;
   }
@@ -1193,7 +1193,7 @@ uint16_t nearest_unexplored_planet(uint32_t fleet, uint16_t wormhole)
   return nearest;
 }
 
-enum { QUEUE_FRONT = 0, QUEUE_END = 1, QUEUE_ALONE = 2, QUEUE_FULL = 200, QUEUE_GROWTH = 3 };
+enum { QUEUE_FULL = 200, QUEUE_GROWTH = 3 };
 /* queue_production: put an item in the production queue of the selected planet.
  * Tag: 18:0x2732 FUN_1088_2732, FAR CDECL (item, quantity, item class, position: QUEUE_FRONT, QUEUE_END or QUEUE_ALONE); no result.
  * Nothing happens when the queue already has more than 200 entries. When no queue is being edited (DS:0xcd2 is 0) the
@@ -1212,8 +1212,8 @@ void queue_production(uint16_t item, uint16_t quantity, uint16_t item_class, uin
     CALL(production_open_queue, (uint16_t)(rt_bp + CHOICES_AT));
     const uint32_ua *choices = &BP_LOCAL(uint32_ua, CHOICES_AT);
     int16_t n = 0;
-    while (n < (int16_t)g_entry_list_count_maybe && (prod_entry_item(choices[n]) != item || prod_entry_class(choices[n]) != item_class)) n++;
-    if (n >= (int16_t)g_entry_list_count_maybe) quantity = 0;
+    while (n < (int16_t)g_available_item_count && (prod_entry_item(choices[n]) != item || prod_entry_class(choices[n]) != item_class)) n++;
+    if (n >= (int16_t)g_available_item_count) quantity = 0;
     else if (prod_entry_quantity(choices[n]) < quantity) quantity = prod_entry_quantity(choices[n]);
   }
   if (quantity != 0) {
@@ -1872,9 +1872,6 @@ uint16_t order_freighter(uint32_t fleet, uint32_t home)
 /* ---- what a fleet is, what a planet has, and searches through the fleets and planets ---- */
 
 enum {
-  /* ShipDesign.hull of ships; starbase hulls start at 32 */
-  HULL_SMALL_FREIGHTER = 0, HULL_SUPER_FREIGHTER = 3, HULL_SCOUT = 4, HULL_FRIGATE = 5, HULL_DREADNOUGHT = 10, HULL_PRIVATEER = 11, HULL_GALLEON = 13,
-  HULL_MINI_COLONY_SHIP = 14, HULL_COLONY_SHIP = 15, HULL_MINI_BOMBER = 16, HULL_B52_BOMBER = 19, HULL_NUBIAN = 29, HULL_META_MORPH = 31, HULL_STARBASE_FIRST = 32,
   DESIGN_CARGO_CAPACITY = 2, /* design_capacity: which capacity */
   BIG_HOLD = 500,
   FAR_AWAY = 10000000 /* more than any square of a distance */
@@ -2535,11 +2532,11 @@ void queue_defenses(uint32_t planet, uint16_t choices)
   CALL(production_open_queue, choices);
   int16_t n = 0;
   uint32_t choice = 0;
-  for (; n < (int16_t)g_entry_list_count_maybe; n++) {
-    choice = NEAR_AT(uint32_ua, (uint16_t)(g_entry_list_ptr_maybe + n * 4));
+  for (; n < (int16_t)g_available_item_count; n++) {
+    choice = NEAR_AT(uint32_ua, (uint16_t)(g_available_items + n * 4));
     if (prod_entry_class(choice) == PROD_CLASS_PLANET && prod_entry_item(choice) == PROD_DEFENSE && prod_entry_quantity(choice) >= 1) break;
   }
-  if (n == (int16_t)g_entry_list_count_maybe) {
+  if (n == (int16_t)g_available_item_count) {
     CALL(production_close_queue, 0);
     goto done;
   }
@@ -2754,7 +2751,6 @@ static bool planet_is_packet_target(const struct Planet *planet)
   return (planet->flags & PLANET_FLAG_HAS_STARBASE) == 0 || CALL16(race_attribute, row, RACE_ATTR_PRIMARY_TRAIT) != PRIMARY_TRAIT_PACKET_PHYSICS;
 }
 
-enum { ROUTE_WARP_MASK = 0x3c00 }; /* Planet.route_target: the warp of the packets, less 4 */
 /* queue_mineral_packet: now and then a rich planet with a mass driver of warp 10 or more throws minerals at an enemy planet.
  * Tag: 18:0x4cf4 FUN_1088_4cf4, FAR CDECL (planet: far pointer, the selected one with its queue open; minerals: near pointer to the
  * amounts it has); AX = 1 when packets were queued.
@@ -2765,7 +2761,7 @@ uint16_t queue_mineral_packet(uint32_t planet, uint16_t minerals)
 {
   enum {
     FRAME = 36, TWO_DRIVERS_AT = -18, RANGES_CS_AT = 771, LEVEL_2 = 4, MIN_MINERALS = 3000, MIN_WARP = 10, MANY_MINERALS = 12500, PACKET_WARP = 13,
-    ROUTE_WARP_BASE = 4, ROUTE_WARP_SHIFT = 10, EXTRA_GERMANIUM = 20000, EXTRA_PACKETS = 80, PACKET_COST = 200, PACKETS_MAX = 25
+    EXTRA_GERMANIUM = 20000, EXTRA_PACKETS = 80, PACKET_COST = 200, PACKETS_MAX = 25
   };
   FRAME_ENTER_REGS(FRAME, 2);
   uint16_t queued = 0;
@@ -2850,7 +2846,7 @@ void queue_first_starbases(uint16_t choices, uint16_t design)
     const struct Planet *planet = FAR_AT(struct Planet, at);
     if (planet->owner != g_current_player) continue;
     if (kind == PLAYER_AI_KIND_4) {
-      design = CALL16(starbase_design_for_planet_maybe, ARG32(at));
+      design = CALL16(starbase_design_for_planet, ARG32(at));
       if (design == 0xffff) continue;
     } else {
       if ((planet->flags & PLANET_FLAG_HAS_STARBASE) != 0 && (planet->starbase & PLANET_STARBASE_DESIGN_MASK) <= DESIGN_LAST) continue;

@@ -110,7 +110,7 @@ static inline uint32_t cs_dword(uint16_t off) {
 #define g_research_label_width_copy_maybe g_DAT_1110_53de /* the first value of g_research_label_width_maybe: the x offset of the second text column */
 #define g_research_column_x_maybe g_DAT_1110_5a5e        /* x of the right column of the panel: width of string 0x1b8 + the radio width + 0x28 */
 #define g_research_item_count_maybe g_DAT_1110_2888      /* how many tech items the panel lists (at most 8) */
-#define g_research_list_top_maybe g_DAT_1110_4b6e        /* y of the first listed tech item */
+#define g_research_list_top_maybe g_dialog_list_y        /* y of the first listed tech item */
 #define g_research_budget_maybe g_DAT_1110_26b2          /* the dword research_budget_at_percent returned for the edited percent */
 #define g_research_resources_total_maybe g_DAT_1110_27b6 /* the dword sum of the resources of the player's planets (9:0x4de8) */
 #define g_tech_arg_record_maybe g_DAT_1110_252e         /* the dword (pointer to the record) 2:0x50f8 stores in the tech item request */
@@ -1391,7 +1391,7 @@ enum {
 #define g_color_btntext_rgb (*(uint32_ua *)&g_color_btntext)           /* COLOR_BTNTEXT as a COLORREF (globals.h types its low word only) */
 #define g_brush_chart_line_maybe g_brush_gray                 /* brush selected for the chart's horizontal 100% line */
 #define g_brush_yellow_maybe g_minefield_brushes[0]                     /* brush that highlights the warp 10 column of the engine chart (the colour set with it is yellow) */
-#define g_pen_chart_maybe g_DAT_1110_5752                        /* the pen of the engine and planetary charts' curves */
+#define g_pen_chart_maybe g_pen_dark_blue                        /* the pen of the engine and planetary charts' curves */
 #define g_pen_default_maybe g_pen_dark_red                      /* the pen selected back after a curve of the planetary chart */
 #define g_font_note_small_maybe g_font_arial_7pt                 /* note text under the stats, line height 14 or less */
 #define g_font_note_large_maybe g_font_arial_6pt                 /* ... and above 14 (DS:0x293a) */
@@ -2058,7 +2058,7 @@ static void paint_starbase_hull_item(uint16_t hdc, uint16_t req)
       BP_LOCAL(uint16_ua, -0x14) = length;
     } else {
       const uint16_t index[1] = {record_word(req, 0)};
-      uint32_t hull = rt_call_far((uint32_t)FN_kind4000_400_record, FAR_CDECL, index, 1);
+      uint32_t hull = rt_call_far((uint32_t)FN_hull_by_number, FAR_CDECL, index, 1);
       length = format_number(g_fmt_int, (uint16_t)(*(uint8_t *)LIN(MK_FP(FP_SEG(hull), (uint16_t)(FP_OFF(hull) + 0x7b))) & 0x3f));
       BP_LOCAL(uint16_ua, -0x14) = length;
     }
@@ -2238,7 +2238,7 @@ static void paint_ship_hull_item(uint16_t hdc, uint16_t req)
       length = format_number(g_fmt_int, record_word(req, 0x38));
     } else {
       const uint16_t index[1] = {record_word(req, 0)};
-      uint32_t hull = rt_call_far((uint32_t)FN_kind4000_400_record, FAR_CDECL, index, 1);
+      uint32_t hull = rt_call_far((uint32_t)FN_hull_by_number, FAR_CDECL, index, 1);
       length = format_number(g_fmt_int, (uint16_t)(*(uint8_t *)LIN(MK_FP(FP_SEG(hull), (uint16_t)(FP_OFF(hull) + 0x7b))) & 0x3f));
     }
     BP_LOCAL(uint16_ua, -0x14) = length;

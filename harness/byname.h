@@ -854,6 +854,20 @@ static inline uint16_t byname_LocalFree(uint16_t h) {
   harness_log_end(i, r);
   return r;
 }
+static inline uint16_t byname_LockSegment(uint16_t segment) {
+  const uint16_t a[] = {segment};
+  size_t i = harness_log_begin("KERNEL", 23, a, 1);
+  uint16_t r = (LockSegment)(segment, MEM_SEL_DGROUP);
+  harness_log_end(i, r);
+  return r;
+}
+static inline uint16_t byname_UnlockSegment(uint16_t segment) {
+  const uint16_t a[] = {segment};
+  size_t i = harness_log_begin("KERNEL", 24, a, 1);
+  uint16_t r = (UnlockSegment)(segment, MEM_SEL_DGROUP);
+  harness_log_end(i, r);
+  return r;
+}
 static inline uint16_t byname_GetPrivateProfileInt(uint32_t app, uint32_t key, int16_t def, uint32_t file) {
   const uint16_t a[] = {BYNAME_HI(app), BYNAME_LO(app), BYNAME_HI(key), BYNAME_LO(key), (uint16_t)def, BYNAME_HI(file), BYNAME_LO(file)};
   size_t i = harness_log_begin("KERNEL", 127, a, 7);
@@ -935,6 +949,8 @@ static inline uint16_t byname_LoadAccelerators(uint16_t hinst, uint32_t name) {
 }
 #define LocalAlloc byname_LocalAlloc
 #define LocalFree byname_LocalFree
+#define LockSegment byname_LockSegment
+#define UnlockSegment byname_UnlockSegment
 #define GetPrivateProfileInt byname_GetPrivateProfileInt
 #define GetPrivateProfileString byname_GetPrivateProfileString
 #define CreateFontIndirect byname_CreateFontIndirect

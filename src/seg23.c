@@ -31,7 +31,7 @@ enum { TWELVE_BITS = 0xfff, PERCENT = 100, ENVIRONMENT_AXES = 3, ENVIRONMENT_MIN
 /* The items of class PROD_CLASS_PLANET that stars.h does not name. The first seven are the automatic ones, which stay in the queue. */
 enum {
   PROD_AUTO_MINES = 0, PROD_AUTO_FACTORIES = 1, PROD_AUTO_DEFENSES = 2, PROD_AUTO_MIN_TERRAFORM = 4, PROD_AUTO_MAX_TERRAFORM = 5, PROD_AUTO_PACKETS = 6,
-  PROD_FACTORY = 7, PROD_GENESIS = 13, PROD_SCANNER_FIRST = 18, PROD_SCANNER_LAST = 26, PROD_BEST_SCANNER = 27
+  PROD_GENESIS = 13, PROD_SCANNER_FIRST = 18, PROD_SCANNER_LAST = 26, PROD_BEST_SCANNER = 27
 };
 /* The part of the next piece that is paid already, in percent, in an entry of the queue. */
 enum { PROD_PERCENT_SHIFT = 20, PROD_PERCENT_MASK = 0x7f };
@@ -491,7 +491,7 @@ static bool deliver_starbase(uint32_t planet, uint16_t n)
   struct ShipDesign *design = FAR_AT(struct ShipDesign, design_at);
   if (!can_build(owner, design_at)) return false;
   uint16_t message = design->dock_capacity == 0 ? NEW_STARBASE : design->dock_capacity == ANY_SHIP ? NEW_STARBASE_ANY_SHIP : NEW_STARBASE_DOCK;
-  uint16_t dock = *FAR_AT(uint16_ua, CALL(kind4000_400_record, design->hull) + HULL_DOCK);
+  uint16_t dock = *FAR_AT(uint16_ua, CALL(hull_by_number, design->hull) + HULL_DOCK);
   CALL(add_message, owner, message, p->id, p->id, design_in_text(owner, (uint16_t)(n + STARBASE_DESIGN_BASE)), dock, 0, 0, 0, 0);
 
   if ((p->flags & PLANET_FLAG_HAS_STARBASE) != 0 &&
@@ -1114,7 +1114,7 @@ static bool has_dock(const struct Planet *planet)
 {
   enum { HULL_DOCK = 0x34 };
   uint16_t hull = starbase_design(planet->owner, planet->starbase_low & PLANET_STARBASE_DESIGN_MASK)->hull;
-  return *FAR_AT(uint16_ua, CALL(kind4000_400_record, hull) + HULL_DOCK) != 0;
+  return *FAR_AT(uint16_ua, CALL(hull_by_number, hull) + HULL_DOCK) != 0;
 }
 
 /* The repair of a fleet in a year without its own repair ships, in units of 0.2 percent. */

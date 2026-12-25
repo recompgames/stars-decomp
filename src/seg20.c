@@ -1292,6 +1292,6 @@ void ai5_turn(uint16_t turn_arg)
 
   /* ---- 5. restore the state ---- */
   (void)CALL(plan_planet_production, SAVED_STATE, turn_arg, 0, (uint16_t)(rt_bp - 0x28), (uint16_t)(rt_bp - 0x38));
-  (void)CALL(fn_21_1e2a);
+  (void)CALL(queue_mines_and_factories);
   FRAME_LEAVE();
 }

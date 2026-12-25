@@ -25,9 +25,6 @@ enum { MINES_OWN = 1, MINES_FRIENDS = 2, MINES_NEUTRALS = 4, MINES_ENEMIES = 8, 
 /* The byte of Player.relations of the current player about another one. */
 enum { RELATION_NEUTRAL = 0, RELATION_FRIEND = 1 };
 
-/* Fleet.state_flags: the direction of an enemy fleet (two signed bytes plus 127), its warp and whether they are known. */
-enum { FLEET_HEADING_BIAS = 127, FLEET_WARP_SHIFT = 16, FLEET_WARP_BITS = 15, FLEET_HEADING_KNOWN = 1 << 20 };
-
 /* Fleet.flags bit 3 once a load is over: the fleet's ships are counted in a label already. */
 enum { FLEET_LABELLED = 8 };
 
@@ -155,7 +152,7 @@ static int32_t ships_of_ticked_classes(uint32_t fleet_at) {
       if (fleet_ships(fleet_at_far(fleet_at), slot) <= 0) continue;
       uint32_t designs = NEAR_AT(uint32_ua, (uint16_t)(DS_SHIP_DESIGNS + (uint16_t)(fleet_at_far(fleet_at)->owner * 4)));
       uint16_t design_off = (uint16_t)(FP_OFF(designs) + (uint16_t)(slot * sizeof(struct ShipDesign)));
-      uint32_t hull = CALL(kind4000_400_record, FAR_REC(struct ShipDesign, FP_SEG(designs), design_off)->hull);
+      uint32_t hull = CALL(hull_by_number, FAR_REC(struct ShipDesign, FP_SEG(designs), design_off)->hull);
       uint8_t bits = FAR_AT(struct HullClassByte, hull)->bits;
       if ((uint16_t)((bits >> HULL_CLASS_SHIFT) & HULL_CLASS_BITS) == wanted) total = add32(total, fleet_ships(fleet_at_far(fleet_at), slot));
     }
@@ -2701,7 +2698,7 @@ static bool can_refuel_at(uint32_t planet_at) {
   if (planet_at == 0) return false;
   const struct Planet *planet = FAR_AT(struct Planet, planet_at);
   if ((planet->flags & PLANET_FLAG_HAS_STARBASE) == 0 || planet->owner != g_current_player) return false;
-  uint32_t hull = CALL(kind4000_400_record, starbase_hull(planet));
+  uint32_t hull = CALL(hull_by_number, starbase_hull(planet));
   return *FAR_AT(uint16_ua, hull + HULL_DOCK) != 0;
 }
 

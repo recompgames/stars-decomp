@@ -897,8 +897,16 @@ uint32_t harness_call(uint16_t sel, uint16_t off, int conv, const uint16_t *args
     uc_context_restore(g_uc, g_clean_ctx);
   } else if (near) {
     /* The CPU is left in the callee's code segment; every run must start with
-     * CS = the thunk segment (see the notes at the top of this file). */
+     * CS = the thunk segment (see the notes at the top of this file). A DIFF with x87 arguments
+     * (fp80_stack_count) still has to read the results: they are carried over. */
+    Fp80 x87[8];
+    unsigned results = fp80_stack_count > 0 ? harness_fpu_save(x87) : 0;
+    uint16_t control_word = harness_fpcw();
     uc_context_restore(g_uc, g_clean_ctx);
+    if (fp80_stack_count > 0) {
+      harness_fpu_load(x87, results);
+      harness_set_fpcw(control_word);
+    }
   }
   return res;
 }

@@ -28,6 +28,11 @@
 #include "runtime/vfs.h"
 #include "src/stars.h"
 #include "test.h"
+#ifdef LIVE_MUTANTS
+#include <sys/wait.h>
+#include <unistd.h>
+#include "tests/scenarios/live_mutants.h"
+#endif
 
 #define EXE "original/stars26i.exe"
 #define DS_W(off) (*(uint16_ua *)LINN((uint16_t)(off)))
@@ -204,7 +209,7 @@ static void t_seek(void) {
   for (unsigned i = 0; i < 400; i++) {
     int32_t offset = rn(2) ? offsets[rn(12)] : (int32_t)rn(3000) - 1500;
     g_crt_check_seek = rn(4) != 0;
-    g_crt_quickwin = rn(2);
+    g_crt_has_error_output = rn(2);
     g_crt_file_count = rn(3) ? 20 : 0;
     move_file(rn(1200));
     uint16_t file = rn(6) ? g_file : (uint16_t)(rn(2) ? rn(4) : 30);
@@ -213,13 +218,13 @@ static void t_seek(void) {
   }
   for (unsigned i = 0; i < 100; i++) {
     static const uint16_t files[] = {0xffff, 0x8000, 0, 1, 3, 19, 20, 21, 39, 40, 0x7fff};
-    g_crt_quickwin = rn(2);
+    g_crt_has_error_output = rn(2);
     g_crt_file_count = 20;
     g_crt_quickwin_file_count = rn(2) ? 40 : 3;
     move_file(i % 3 == 0 ? 1000 : i % 3 == 1 ? 0 : rn(1200));
     DIFF(34, 0x03b6, FAR_CDECL, i < 40 ? g_file : files[rn(11)]);
   }
-  g_crt_quickwin = g_crt_check_seek = 0;
+  g_crt_has_error_output = g_crt_check_seek = 0;
 }
 
 static void t_names(void) {
@@ -273,7 +278,7 @@ static void t_0946(void) {
   CHECK_EQ(vfs_put("C:\\F2.TST", "22", 2), 0);
   CHECK_EQ(vfs_put("C:\\F3.TST", "333", 3), 0);
   vfs_set_dta(MK_FP(MEM_SEL_DGROUP, g_room + 1000));
-  CHECK_EQ((uint16_t)CALL(find_first_file, pattern, 0, found), 0);
+  CHECK_EQ((uint16_t)CALL(crt_dos_findfirst, pattern, 0, found), 0);
   for (unsigned i = 0; i < 3; i++) {
     DIFF(34, 0x0946, FAR_CDECL, found);
     CHECK_EQ((uint16_t)CALL(crt_dos_findnext, found) == 0, i < 2);
@@ -444,6 +449,24 @@ int main(void) {
     fprintf(stderr, "cannot start\n");
     return 1;
   }
+#ifdef LIVE_MUTANTS
+  for (unsigned m = 0; g_live_mutants[m].what != NULL; m++) {
+    fflush(stdout);
+    pid_t child = fork();
+    if (child == 0) {
+      fclose(stderr);
+      fclose(stdout);
+      alarm(60);
+      g_mutant = m + 1;
+      for (unsigned i = 0; i < sizeof tests / sizeof tests[0]; i++) tests[i].run();
+      _exit(difftest_summary() != 0);
+    }
+    int status = 0;
+    waitpid(child, &status, 0);
+    printf("mutant %04x %s %s\n", g_live_mutants[m].off, status == 0 ? "SURVIVED" : "killed", g_live_mutants[m].what);
+  }
+  return 0;
+#endif
   for (unsigned i = 0; i < sizeof tests / sizeof tests[0]; i++)
     if (!only || strstr(only, tests[i].name)) tests[i].run();
   int rc = difftest_summary();

@@ -203,7 +203,7 @@ enum {
 static uint16_t kind_of_hull(uint16_t hull)
 {
   enum { KIND_MASK = 15360, KIND_SHIFT = 10, ESCORT = 2 /* scout to destroyer */, WARSHIP = 3 /* from the cruiser on */, UTILITY = 4, BOMBER = 5 };
-  uint32_t record = CALL(kind4000_400_record, hull);
+  uint32_t record = CALL(hull_by_number, hull);
   switch ((FAR_AT(struct HullRecord, record)->traits & KIND_MASK) >> KIND_SHIFT) {
     case ESCORT: return COUNT_ESCORTS;
     case WARSHIP: return COUNT_WARSHIPS;

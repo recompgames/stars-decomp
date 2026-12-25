@@ -1799,7 +1799,6 @@ enum {
   FIXED_SEED_maybe = 1234567890,        /* the random generator's seed when the UI flag below asks for a repeatable turn */
   UI_FLAG_B_REPEATABLE_maybe = 0x08,    /* g_ui_flags_b_maybe bit 3: repeatable run (fixed seed; the first player has no orders file) */
   UI_FLAG_BUSY = 0x02,                  /* bit 1 of both UI flag bytes: set while a turn is generated */
-  STARTUP_OPTION_QUIT_AFTER_maybe = 0x08, /* g_startup_options bit 3: quit with exit code 1 after a successful turn */
   FILE_VERSION_NEW_MASK = 0xf000,       /* g_file_version: files with none of these bits are from an older version */
   RANDOM_TAG_VALUES = 8,                /* GameHeader.flags_81 bits 1 to 3 get a random number below 8 when the files are written */
   RANDOM_TAG_MASK = 0x0e,
@@ -2380,7 +2379,7 @@ uint16_t generate_turn(void)
   g_ui_flags_a_maybe = (uint8_t)(g_ui_flags_a_maybe & ~UI_FLAG_BUSY);
   g_ui_flags_b_maybe = (uint8_t)(g_ui_flags_b_maybe & ~UI_FLAG_BUSY);
   g_current_player = NO_PLAYER;
-  if (generated != 0 && (g_startup_options & STARTUP_OPTION_QUIT_AFTER_maybe) != 0) g_quit_exit_code = 1;
+  if (generated != 0 && (STARTUP_OPTIONS & STARTUP_GENERATE) != 0) g_quit_exit_code = 1;
   (void)SetCursor(old_cursor);
   FRAME_LEAVE();
   return generated;

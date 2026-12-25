@@ -1230,7 +1230,7 @@ uint16_t design_capacity(uint32_t design, int16_t what)
   uint16_t total = 0;
   if (what == HOLDS_FUEL || what == HOLDS_CARGO) {
     const struct ShipDesign *ship = LIN(design);
-    uint32_t hull = CALL(kind4000_400_record, ship->hull);
+    uint32_t hull = CALL(hull_by_number, ship->hull);
     total = *FAR_AT(uint16_ua, hull + (what == HOLDS_FUEL ? HULL_FUEL : HULL_CARGO));
     for (uint16_t n = 0; n < ship->slot_count; n++) total = (uint16_t)(total + part_capacity(&ship->slots[n], what));
   }
@@ -2247,16 +2247,7 @@ void draw_planet_side(uint16_t dc, uint16_t place_at, uint16_t planet_near, int1
 
 /* ---- The mouse in the pane ----------------------------------------------------------------------------------------------------------------- */
 
-#pragma pack(push, 1)
-/* A ready-made set of transport orders, which the menu of the blue diamond offers. */
-struct ZipOrderSet {
-  uint16_t orders[5]; /* as Waypoint.cargo_orders */
-  uint8_t name[13];
-  uint8_t in_use;
-};
-#pragma pack(pop)
-_Static_assert(sizeof(struct ZipOrderSet) == 24, "24 bytes at DS:0x5448, 16:0x0000");
-enum { DS_ZIP_ORDER_SETS = 21576, ZIP_ORDER_SETS = 4, FIXED_ORDER_SETS = 4, CARGO_KINDS = 5 };
+enum { FIXED_ORDER_SETS = 4, CARGO_KINDS = 5 };
 /* The frame of fleet_pane_mouse and the places in it. */
 enum {
   MOUSE_FRAME = 746, POINT_AT = 6, OTHER_THING_AT = -342, OTHER_FLEET_AT = -338, OLD_SETS_AT = -214, LABELS_AT = -32, SEPARATOR_AT = -10,
@@ -2340,16 +2331,13 @@ static void transport_orders_menu(void) {
   CALL(draw_pane, 0, PARTS);
 }
 
-/* An entry of the menu of targets, as popup_menu_choose wants it: the id of the thing and what it is. */
-enum { TARGET_IS_SPACE = 0x10000000, TARGET_IS_MAP_OBJECT = 0x20000000 };
-#define TARGET_IS_FLEET 0x80000000u
 static inline uint32_ua *target_entry(int16_t n) { return &BP_LOCAL(uint32_ua, TARGETS_AT + 4 * n); }
 
 /* List the fleets, then the map objects at the place of the waypoint behind the planet or the empty space there. Result: the number of
  * entries; *checked becomes the entry of the fleet the waypoint aims at. */
 static int16_t list_targets(const struct Waypoint *waypoint, uint16_t *checked) {
   const struct NearestHit *here = &BP_LOCAL(struct NearestHit, HERE_AT);
-  *target_entry(0) = here->planet == NOBODY ? TARGET_IS_SPACE : (uint32_t)(int32_t)(int16_t)here->planet;
+  *target_entry(0) = here->planet == NOBODY ? THING_IS_SPACE : (uint32_t)(int32_t)(int16_t)here->planet;
   *target_entry(1) = UINT32_MAX;
   int16_t count = 2;
   for (int16_t n = 0; n < (int16_t)g_fleet_count && count < TARGETS_MOST; n++) {
@@ -2358,7 +2346,7 @@ static int16_t list_targets(const struct Waypoint *waypoint, uint16_t *checked) 
     const struct Fleet *fleet = fleet_at(at);
     if (fleet->xy != here->position || fleet->id == g_current_fleet_id) continue;
     if (waypoint_target_kind(waypoint) == WAYPOINT_TARGET_FLEET >> 8 && fleet->id == waypoint->target_id) *checked = (uint16_t)count;
-    *target_entry(count++) = (uint32_t)(int32_t)(int16_t)fleet->id | TARGET_IS_FLEET;
+    *target_entry(count++) = (uint32_t)(int32_t)(int16_t)fleet->id | THING_IS_FLEET;
   }
   if (count == 2) count = 1; /* no line below a single entry */
   bool line_drawn = false;
@@ -2369,7 +2357,7 @@ static int16_t list_targets(const struct Waypoint *waypoint, uint16_t *checked) 
     if (!line_drawn) *target_entry(count++) = UINT32_MAX;
     line_drawn = true;
     if (count >= TARGETS_MOST) break;
-    *target_entry(count++) = object->id_kind | (uint32_t)TARGET_IS_MAP_OBJECT;
+    *target_entry(count++) = object->id_kind | (uint32_t)THING_IS_MAP_OBJECT;
   }
   return count;
 }
@@ -2385,12 +2373,12 @@ static void waypoint_target_menu(void) {
   if (choice < 0) return;
   uint32_t target = *target_entry(choice);
   uint16_t id = (uint16_t)target;
-  if (choice == 0 && target == TARGET_IS_SPACE) {
+  if (choice == 0 && target == THING_IS_SPACE) {
     kind = WAYPOINT_TARGET_SPACE;
     id = NOBODY;
-  } else if ((target & TARGET_IS_MAP_OBJECT) != 0) {
+  } else if ((target & THING_IS_MAP_OBJECT) != 0) {
     kind = WAYPOINT_TARGET_MAP_OBJECT;
-  } else if ((target & TARGET_IS_FLEET) != 0) {
+  } else if ((target & THING_IS_FLEET) != 0) {
     kind = WAYPOINT_TARGET_FLEET;
   } else {
     kind = WAYPOINT_TARGET_PLANET;
@@ -2917,7 +2905,7 @@ enum {
   ENGINE_INTERSPACE_10 = 7, ENGINE_ENIGMA_PULSAR = 8, ENGINE_TRANS_STAR_10 = 9, ENGINE_HYDRO_RAM_SCOOP = 10, ENGINE_MIZER_SCOOP = 14, ENGINE_GALAXY_SCOOP = 15
 };
 
-static inline const struct EngineRecord *engine_record(uint8_t item) { return LIN(CALL(kind1_record, item)); }
+static inline const struct EngineRecord *engine_record(uint8_t item) { return LIN(CALL(engine_by_number, item)); }
 /* Design n of the ships of a player, as a far pointer. */
 static inline uint32_t design_address(uint16_t player, uint16_t n) {
   uint32_t designs = NEAR_AT(uint32_ua, (uint16_t)(DS_SHIP_DESIGNS + player * sizeof(FARPTR)));
@@ -2945,7 +2933,7 @@ static int32_t design_fuel_use(const struct ShipDesign *design, uint16_t warp, b
   enum { TRAIT_PERCENT = 15, HUNDRED = 100, RADIATING_ENGINE = 64 };
   uint16_t slot = engine_slot(design);
   if (slot == design->slot_count) return NO_ENGINE_USE;
-  const struct ShipDesign *hull = LIN(CALL(kind4000_400_record, design->hull)); /* its slots are laid out like those of a design */
+  const struct ShipDesign *hull = LIN(CALL(hull_by_number, design->hull)); /* its slots are laid out like those of a design */
   if (hull->slots[slot].count > design->slots[slot].count) return NO_ENGINE_USE;
   int32_t use = engine_record(design->slots[slot].item)->fuel_use[(int16_t)warp];
   if (efficient) use += use * TRAIT_PERCENT / -HUNDRED;
@@ -3116,7 +3104,7 @@ static bool refuels_at(const struct Waypoint *waypoint) {
   if (planet_far == 0) return false;
   const struct Planet *planet = LIN(planet_far);
   if (planet->owner != g_current_player || (planet->flags & PLANET_FLAG_HAS_STARBASE) == 0) return false;
-  uint32_t hull = CALL(kind4000_400_record, own_starbase_design((uint16_t)(planet->starbase & PLANET_STARBASE_DESIGN_MASK))->hull);
+  uint32_t hull = CALL(hull_by_number, own_starbase_design((uint16_t)(planet->starbase & PLANET_STARBASE_DESIGN_MASK))->hull);
   return *FAR_AT(uint16_ua, hull + HULL_DOCK) != 0;
 }
 

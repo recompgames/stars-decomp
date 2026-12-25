@@ -296,10 +296,10 @@ static void some_state(unsigned turn, unsigned step)
   g_hwnd_modeless_dialog = (uint16_t)(rn(2) ? 0 : g_parent);
   g_battle_tokens = rn(2) ? g_design : 0;
   g_research_percent_edited = (uint16_t)(rn(2) ? ANY : rn(100));
-  g_zip_production_name_x = (uint16_t)(rn(2) ? ANY : rn(100));
+  g_zip_production_text_y = (uint16_t)(rn(2) ? ANY : rn(100));
   g_hwnd_zip_order_dialog_maybe = (uint16_t)(rn(2) ? 0 : g_parent);
   g_merge_fleet_indices = (uint16_t)(rn(2) ? 0 : room(MERGE));
-  g_report_fields_ptr_maybe = (uint16_t)(rn(4) ? room(REPORT) : 0);
+  g_report = (uint16_t)(rn(4) ? room(REPORT) : 0);
   static const uint16_t columns[] = {4, 11, 2, 1};
   DS_W(room(REPORT + 10)) = columns[rn(4)];
   DS_W(room(REPORT + 12)) = rn(3) == 0;
@@ -755,8 +755,8 @@ static void beginning_and_end(const LiveBase *kept)
       g_game_flags = flags | 8;
       DS_W(WINDOW) = window;
       g_proc_instance_extra_maybe = i % 4 == 2 ? 0 : procedure;
-      g_start_window_busy_maybe = i % 12 != 5; /* closing it shows the main window, so only with a new game */
-      g_start_window = g_start_window_busy_maybe ? 0 : g_combo;
+      g_title_window_done = i % 12 != 5; /* closing it shows the main window, so only with a new game */
+      g_start_window = g_title_window_done ? 0 : g_combo;
       if (i % 3 == 2) g_game_id = 0;
       DS_W(room(ANSWER)) = i % 2;
       DIFF(31, 0x5f14, FAR_CDECL, i % 3 == 2 ? i / 3 % 2 : 0);

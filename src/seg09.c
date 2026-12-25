@@ -525,7 +525,7 @@ void draw_starbase_tile(uint16_t dc, uint16_t tile_at)
   text_at(dc, x, y, DOCK, DOCK_LENGTH);
   use_plain(dc);
   const struct ShipDesign *design = FAR_AT(struct ShipDesign, design_at);
-  uint16_t dock = *FAR_AT(uint16_ua, CALL(kind4000_400_record, design->hull) + HULL_DOCK), length;
+  uint16_t dock = *FAR_AT(uint16_ua, CALL(hull_by_number, design->hull) + HULL_DOCK), length;
   if (dock == 0) length = load_value(NONE_TEXT);
   else if (dock == UNLIMITED) length = load_value(NO_LIMIT);
   else length = (uint16_t)print_int(ds_far(DS_TEXT_BUFFER), g_fmt_ptr_word_maybe, dock);
@@ -1542,7 +1542,7 @@ int16_t neighbour_with_dock(int16_t id, uint16_t next)
   for (int16_t n = 0; n < (int16_t)g_planet_count; n++, planet++) {
     if (planet->owner != g_current_player || (planet->flags & PLANET_FLAG_HAS_STARBASE) == 0) continue;
     const struct ShipDesign *base = own_starbase_design(planet->starbase & PLANET_STARBASE_DESIGN_MASK);
-    if (*FAR_AT(uint16_ua, CALL(kind4000_400_record, base->hull) + HULL_DOCK) == 0) continue;
+    if (*FAR_AT(uint16_ua, CALL(hull_by_number, base->hull) + HULL_DOCK) == 0) continue;
     int16_t here = (int16_t)planet->id;
     if (here > id && after == NOTHING) after = here;
     if (here < id) before = here;
@@ -2229,7 +2229,7 @@ void draw_list_line(uint16_t dc, uint16_t place_at, uint16_t text_at_ds, uint16_
   if (numbered != 0 && percent_byte == 0 && (text[LINE_FLAGS] & LINE_AUTOMATIC) != 0) italic = true;
   uint32_t old_color = SetTextColor(dc, color);
   int16_t old_mode = SetBkMode(dc, TRANSPARENT);
-  uint16_t old_font = italic ? SelectObject(dc, g_font_arial_italic_8pt) : 0;
+  uint16_t old_font = italic ? SelectObject(dc, g_font_arial_bold_italic_8pt) : 0;
   int16_t length = (int16_t)(strlen((void *)text + name) + 1), width;
   uint16_t name_at = (uint16_t)(text_at_ds + name);
   do width = text_width(dc, name_at, (uint16_t)--length);
@@ -2320,8 +2320,6 @@ struct TaskOrder { uint16_t fleet, waypoint, task; };
 struct NameOrder { uint16_t id, kind; uint8_t packed_length, text[33]; };
 /* The block in front of the log in an orders file. */
 struct OrdersInfo { uint16_t log_length; uint32_t key; uint8_t computer[11]; };
-/* A message the player wrote to others (g_own_comment_list). A length below 0 is that of a packed text. */
-struct Comment { uint32_t next; uint16_t from, to, about; int16_t length; };
 #pragma pack(pop)
 _Static_assert(sizeof(struct CargoChange) == 24 && sizeof(struct ShipsChange) == 36 && sizeof(struct WaypointOrder) == 22, "9:0x59d2");
 _Static_assert(sizeof(struct OrdersInfo) == 17, "9:0x78a0, 9:0x651e");
@@ -3515,7 +3513,7 @@ uint16_t save_orders(uint16_t name, uint16_t player)
   }
   struct OrdersInfo *info = &BP_LOCAL(struct OrdersInfo, INFO_AT);
   info->log_length = g_order_log_length;
-  info->key = g_global_settings_value_maybe;
+  info->key = g_serial_number;
   memcpy(info->computer, g_computer_id, sizeof info->computer);
   CALL(write_block, BLK_ORDERS_INFO, sizeof *info, ARG32(bp_far(INFO_AT)));
   for (int16_t at = 0; (int16_t)g_order_log_length > at; at = (int16_t)(at + BLOCK_SIZE(order_at((uint16_t)at)) + HEADER_SIZE)) {

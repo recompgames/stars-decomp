@@ -1,4168 +1,1307 @@
-/* Decompiled code segment 17 (NE segment 17, selector 0x0088).
- * Original: stars26i.exe. Oracle: the original machine code, diffed by
- * tests/scenarios/test_seg17.c; Ghidra's pseudo-C in re/decomp/seg17 is only a reading aid.
+/* Decompiled code segment 17 (NE segment 17, selector 0x0088): the turn of a computer player, and the first two of its kinds.
+ * Original: stars26i.exe. Oracle: the original machine code, diffed by tests/scenarios/test_seg17.c.
  *
- * Segment 17 is the older half of the computer players' code (the other half is segment 19):
- *   17:0x0000  ai_player_turn: one computer player's turn: allocate the work tables, run the turn, free them
- *   17:0x0462  ai0_turn: the turn of the type-0 player
- *   17:0x1730  ai0_create_designs: the type-0 player's new ship designs
- *   17:0x1b70  ai0_fleet_orders: the order of one fleet of the type-0 player
- *   17:0x20f4  fleet_meets_ship_threshold: does a fleet hold enough ships (the twin of 19:0x03a0)
- *   17:0x2154  cb_owner_not_current_player: callback: is the record not the current player's
- *   17:0x216c, 0x2252, 0x3c30, 0x3c82  cb_score_*: scoring callbacks over pairs of planets / fleets
- *   17:0x234e  ai1_turn: the turn of the type-1 player
- *   17:0x38b0  ai1_create_designs: the type-1 player's new ship designs
- * The segment also holds byte tables (below, cs_tab) read through CS.
+ * ai_player_turn runs the turn of one computer player and picks the turn function of its kind. The kinds 0 and 1 are here: ai0_turn and
+ * ai1_turn, each with its designs (ai0_create_designs, ai1_create_designs). A turn chooses the research, renews the designs, looks over the planets, gives the planets
+ * something to build and the fleets something to do. The helpers all kinds share are in segment 18; the kinds 2, 3 and 7 are in segment 19, 4 in 21
+ * and 5 in 20.
  *
- * Names: Ghidra's are all generic (FUN_1080_<off>), no function here has an export name and none
- * wraps a single Win16 API, so the C names describe what each function does (CONVENTIONS rule f);
- * they are descriptive, not the game's. "type-0" / "type-1" (ai0_, ai1_) are placeholders: they are
- * the values 0 and 1 of the player word DS:0x5a6a + 0xc0 * player shifted right by 13, by which
- * 17:0x0000 picks the turn function; which computer player kind each value is has not been
- * established. "Design" follows 18:0x0000, which (per its Ghidra pseudo-C) checks the hull through
- * 2:0x50d8, fills a 0x8d-byte design record from it and a list of part bytes, and stores it with
- * 18:0x0630 in the design slot its first argument names. The old fn_17_<off> names are kept as
- * aliases in the comment above each function.
- *
- * The functions mirror their original frames (CONVENTIONS rule d): FRAME_ENTER_REGS(n, pushes) with
- * n the ENTER size and one push for each PUSH SI / PUSH DI. Leaves that never expose a stack address
- * use ordinary C locals. The functions are written as the original's basic blocks where the control
- * flow is not a plain loop: the registers are C locals, the stack locals whose address a callee
- * sees are BP_LOCAL slots at the original offsets, and the labels carry the original offsets.
- * Memory is read and written in 16-bit pieces: an offset is a uint16_t and wraps like the
- * original's. DS = SS = DGROUP at every call; the few instructions that load another DS restore it
- * before the next call. Near calls inside the segment are PUSH CS; CALL near, i.e. far calls with a
- * 4-byte return address; a callee that mirrors a frame (rule d) is reached through rt_call_far, a
- * leaf by its C name. The callees in other segments are not decompiled yet: CALL_ORIG. */
-#include <stdio.h>
-#include <stdlib.h>
+ * A helper without a DECOMP line has no frame: it works in the frame of the turn function that calls it (SHARED FRAME below). */
 #include <string.h>
 
-#include "src/stars.h"
+#include "src/pane.h"
 
-static inline uint8_t rd8(uint16_t seg, uint16_t off) { return *(uint8_t *)LIN(MK_FP(seg, off)); }
-static inline void wr8(uint16_t seg, uint16_t off, uint8_t v) { *(uint8_t *)LIN(MK_FP(seg, off)) = v; }
-static inline uint16_t rd16(uint16_t seg, uint16_t off) {
-  uint16_t v;
-  memcpy(&v, LIN(MK_FP(seg, off)), 2);
-  return v;
-}
-static inline void wr16(uint16_t seg, uint16_t off, uint16_t v) { memcpy(LIN(MK_FP(seg, off)), &v, 2); }
-static inline uint32_t rd32(uint16_t seg, uint16_t off) {
-  uint32_t v;
-  memcpy(&v, LIN(MK_FP(seg, off)), 4);
-  return v;
-}
-static inline void wr32(uint16_t seg, uint16_t off, uint32_t v) { memcpy(LIN(MK_FP(seg, off)), &v, 4); }
-/* DGROUP (DS) bytes, words and dwords. */
-static inline uint8_t drd8(uint16_t off) { return rd8(MEM_SEL_DGROUP, off); }
-static inline void dwr8(uint16_t off, uint8_t v) { wr8(MEM_SEL_DGROUP, off, v); }
-static inline uint16_t drd16(uint16_t off) { return rd16(MEM_SEL_DGROUP, off); }
-static inline void dwr16(uint16_t off, uint16_t v) { wr16(MEM_SEL_DGROUP, off, v); }
-static inline uint32_t drd32(uint16_t off) { return rd32(MEM_SEL_DGROUP, off); }
-
-/* Stack locals of the current frame, at the original BP offsets. */
-#define L8(o) BP_LOCAL(uint8_t, (o))
-#define L16(o) BP_LOCAL(uint16_ua, (o))
-#define L32(o) BP_LOCAL(uint32_ua, (o))
-
-
-/* The 32-bit register pair of the original: lo is the 16-bit register, hi the upper half of the 32-bit
- * register (EAX = hi:lo). */
-#define E32(lo, hi) ((((uint32_t)(hi)) << 16) | (lo))
-#define SET32(lo, hi, v) \
-  do { uint32_t v_ = (v); (lo) = (uint16_t)v_; (hi) = (uint16_t)(v_ >> 16); } while (0)
-
-/* DIV / IDIV: the original traps (#DE) on a zero divisor and on a quotient that does not fit; the C
- * version stops with a message (CONVENTIONS rule b). *a is AX / EAX (quotient), *d is DX / EDX (remainder);
- * `where` is the offset in segment 17 of the instruction. */
-static void div_trap(bool sgn, uint16_t bits, uint16_t where)
-{
-  fprintf(stderr, "17:0x%04x: divide error (%s%u)\n", where, sgn ? "IDIV" : "DIV", bits);
-  abort();
-}
-static void idiv16_(uint16_t *a, uint16_t *d, uint16_t den, uint16_t where)
-{
-  int32_t num = (int32_t)(((uint32_t)*d << 16) | *a);
-  int16_t dv = (int16_t)den;
-  if (dv == 0 || (num == INT32_MIN && dv == -1)) div_trap(true, 16, where);
-  int32_t q = num / dv;
-  if (q > 32767 || q < -32768) div_trap(true, 16, where);
-  *a = (uint16_t)q;
-  *d = (uint16_t)(num % dv);
-}
-static void div16_(uint16_t *a, uint16_t *d, uint16_t den, uint16_t where)
-{
-  uint32_t num = ((uint32_t)*d << 16) | *a;
-  if (den == 0 || num / den > 0xffff) div_trap(false, 16, where);
-  *a = (uint16_t)(num / den);
-  *d = (uint16_t)(num % den);
-}
-/* 64-bit pieces built from 32-bit operations (rule (a) has no 64-bit type). A 64-bit value is the pair
- * (hi, lo) of uint32_t, as in EDX:EAX. */
-
-/* The high 32 bits of the unsigned product a * b: a = a1:a0, b = b1:b0 in 16-bit limbs; mid cannot
- * overflow (at most 0xffff + 0xffff + 0xffff). */
-static uint32_t umulh32_(uint32_t a, uint32_t b)
-{
-  uint32_t a0 = a & 0xffffu, a1 = a >> 16, b0 = b & 0xffffu, b1 = b >> 16;
-  uint32_t p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0, p11 = a1 * b1;
-  uint32_t mid = (p00 >> 16) + (p01 & 0xffffu) + (p10 & 0xffffu);
-  return p11 + (p01 >> 16) + (p10 >> 16) + (mid >> 16);
-}
-/* IMUL r/m32 (one operand): EDX:EAX = EAX * b, signed. The low half is the wrapped product; the signed high
- * half is the unsigned one minus b when a is negative and minus a when b is negative (mod 2^32). */
-static void imul32_(uint32_t *a, uint32_t *d, uint32_t b)
-{
-  uint32_t x = *a;
-  uint32_t hi = umulh32_(x, b);
-  if (x >> 31) hi -= b;
-  if (b >> 31) hi -= x;
-  *a = x * b;
-  *d = hi;
-}
-/* The unsigned 64 by 32 division of (hi, lo) by den: the quotient has to fit 32 bits (hi < den, den != 0),
- * the shift-and-subtract division then runs 32 steps on the remainder in hi (a carry out of the shifted
- * remainder always means it is at least den). */
-static void udivmod64_(uint32_t hi, uint32_t lo, uint32_t den, uint32_t *q, uint32_t *r)
-{
-  uint32_t quo = 0;
-  for (uint16_t i = 0; i < 32; i++) {
-    uint32_t carry = hi >> 31;
-    hi = (hi << 1) | (lo >> 31);
-    lo <<= 1;
-    quo <<= 1;
-    if (carry || hi >= den) { hi -= den; quo |= 1; }
-  }
-  *q = quo;
-  *r = hi;
-}
-static void idiv32_(uint32_t *a, uint32_t *d, uint32_t den, uint16_t where)
-{
-  uint32_t lo = *a, hi = *d;
-  bool nneg = (hi >> 31) != 0, dneg = (den >> 31) != 0;
-  if (den == 0) div_trap(true, 32, where);
-  if (nneg) { lo = ~lo + 1u; hi = ~hi + (lo == 0 ? 1u : 0u); } /* |num|; INT64_MIN stays 2^63 */
-  uint32_t dv = dneg ? ~den + 1u : den; /* |den|, up to 2^31 */
-  if (hi >= dv) div_trap(true, 32, where); /* |quotient| >= 2^32 (also INT64_MIN / -1) */
-  uint32_t q, r;
-  udivmod64_(hi, lo, dv, &q, &r);
-  bool qneg = nneg != dneg;
-  /* the quotient has to be in -2^31 .. 2^31 - 1 */
-  if (qneg ? q > 0x80000000u : q > 0x7fffffffu) div_trap(true, 32, where);
-  *a = qneg ? ~q + 1u : q;
-  *d = nneg ? ~r + 1u : r; /* the remainder takes the sign of the dividend */
-}
-static void div32_(uint32_t *a, uint32_t *d, uint32_t den, uint16_t where)
-{
-  if (den == 0 || *d >= den) div_trap(false, 32, where);
-  uint32_t q, r;
-  udivmod64_(*d, *a, den, &q, &r);
-  *a = q;
-  *d = r;
-}
-
-/* The code segment's data at 17:0x0205 to 17:0x0461 (605 bytes): the part lists of the designs, their
- * index tables and the two byte tables handed to 18:0x28fc. 17:0x1730 passes 17:(table word + 0x224)
- * and 17:0x38b0 17:(table byte + 0x39d) to 18:0x0000 as a far pointer; 17:0x0462 passes 17:0x043d
- * (count 0x24) and 17:0x234e passes 17:0x0205 (count 0x1f) to 18:0x28fc. */
-#define CS_TAB_BASE 0x0205
-static const uint8_t cs_tab[605] = {
-  0x42, 0x64, 0xa4, 0x04, 0x25, 0x46, 0x66, 0x28, 0x06, 0x86, 0x49, 0xa7, 0x68, 0x88, 0xa5, 0x69,
-  0x07, 0x8a, 0x2a, 0x4c, 0x6b, 0x0a, 0x2c, 0x8d, 0x50, 0x2e, 0x6f, 0x8e, 0xaa, 0x30, 0x0e, 0x08,
-  0x04, 0x0a, 0x0a, 0x0d, 0x09, 0x09, 0x08, 0x0a, 0x05, 0x04, 0x0d, 0x0c, 0x0f, 0x08, 0x0a, 0x04,
-  0x07, 0x0d, 0x0c, 0x0e, 0x08, 0x0a, 0x03, 0x03, 0x0d, 0x0c, 0x0e, 0x08, 0x09, 0x01, 0x01, 0x0b,
-  0x0b, 0x0c, 0x08, 0x00, 0x09, 0x0a, 0x0d, 0x0b, 0x0c, 0x08, 0x09, 0x00, 0x00, 0x0a, 0x0b, 0x0c,
-  0x08, 0x01, 0x09, 0x0c, 0x0c, 0x0b, 0x0b, 0x08, 0x0a, 0x10, 0x10, 0x03, 0x0c, 0x02, 0x08, 0x10,
-  0x04, 0x03, 0x0e, 0x0c, 0x0d, 0x08, 0x03, 0x10, 0x0a, 0x10, 0x0c, 0x0e, 0x08, 0x10, 0x01, 0x0b,
-  0x0c, 0x0a, 0x0a, 0x08, 0x10, 0x0b, 0x0c, 0x10, 0x01, 0x00, 0x08, 0x0a, 0x10, 0x10, 0x0b, 0x00,
-  0x00, 0x08, 0x0a, 0x0f, 0x04, 0x04, 0x08, 0x09, 0x0b, 0x00, 0x00, 0x08, 0x04, 0x04, 0x04, 0x11,
-  0x12, 0x13, 0x08, 0x03, 0x03, 0x0e, 0x11, 0x12, 0x13, 0x08, 0x04, 0x03, 0x02, 0x11, 0x12, 0x14,
-  0x08, 0x04, 0x04, 0x05, 0x11, 0x12, 0x14, 0x08, 0x00, 0x00, 0x0a, 0x11, 0x12, 0x13, 0x08, 0x00,
-  0x00, 0x0b, 0x11, 0x12, 0x13, 0x08, 0x01, 0x01, 0x0b, 0x11, 0x12, 0x13, 0x08, 0x01, 0x01, 0x0b,
-  0x11, 0x12, 0x0b, 0x18, 0x15, 0x17, 0x17, 0x17, 0x0c, 0x0a, 0x18, 0x15, 0x16, 0x16, 0x16, 0x0c,
-  0x0a, 0x18, 0x1a, 0x19, 0x0a, 0x08, 0x0b, 0x0a, 0x01, 0x01, 0x01, 0x01, 0x02, 0x09, 0x0b, 0x13,
-  0x08, 0x0d, 0x0a, 0x01, 0x01, 0x00, 0x00, 0x00, 0x09, 0x0b, 0x13, 0x08, 0x0d, 0x0a, 0x00, 0x00,
-  0x01, 0x01, 0x00, 0x09, 0x0b, 0x13, 0x08, 0x0d, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x03, 0x09, 0x0b,
-  0x13, 0x08, 0x0d, 0x0a, 0x04, 0x04, 0x04, 0x04, 0x04, 0x09, 0x14, 0x13, 0x08, 0x0d, 0x0a, 0x04,
-  0x03, 0x03, 0x07, 0x02, 0x09, 0x14, 0x13, 0x08, 0x0d, 0x0a, 0x02, 0x03, 0x07, 0x07, 0x03, 0x09,
-  0x14, 0x13, 0x08, 0x0d, 0x0a, 0x04, 0x04, 0x03, 0x03, 0x05, 0x09, 0x14, 0x13, 0x08, 0x21, 0x0a,
-  0x11, 0x0c, 0x21, 0x21, 0x08, 0x0d, 0x0a, 0x21, 0x21, 0x21, 0x21, 0x21, 0x11, 0x14, 0x13, 0x08,
-  0x0a, 0x0a, 0x07, 0x05, 0x14, 0x14, 0x04, 0x04, 0x13, 0x04, 0x02, 0x03, 0x00, 0x00, 0x07, 0x00,
-  0x0e, 0x00, 0x15, 0x00, 0x1c, 0x00, 0x23, 0x00, 0x2a, 0x00, 0x31, 0x00, 0x38, 0x00, 0x3f, 0x00,
-  0x46, 0x00, 0x4d, 0x00, 0x54, 0x00, 0x5b, 0x00, 0x62, 0x00, 0x67, 0x00, 0x6c, 0x00, 0x73, 0x00,
-  0x7a, 0x00, 0x81, 0x00, 0x88, 0x00, 0x8f, 0x00, 0x96, 0x00, 0x9d, 0x00, 0xa4, 0x00, 0xab, 0x00,
-  0xb2, 0x00, 0xb6, 0x00, 0xc1, 0x00, 0xcc, 0x00, 0xd7, 0x00, 0xe2, 0x00, 0xed, 0x00, 0xf8, 0x00,
-  0x03, 0x01, 0x0e, 0x01, 0x15, 0x01, 0x20, 0x01, 0x08, 0x1f, 0x08, 0x1a, 0x00, 0x25, 0x08, 0x00,
-  0x00, 0x00, 0x09, 0x12, 0x0b, 0x08, 0x01, 0x01, 0x0b, 0x09, 0x12, 0x0b, 0x08, 0x25, 0x0f, 0x07,
-  0x04, 0x06, 0x09, 0x08, 0x0b, 0x0d, 0x00, 0x00, 0x00, 0x09, 0x08, 0x25, 0x0f, 0x07, 0x03, 0x06,
-  0x11, 0x08, 0x0b, 0x0d, 0x01, 0x01, 0x01, 0x11, 0x08, 0x0c, 0x25, 0x06, 0x03, 0x05, 0x03, 0x07,
-  0x09, 0x14, 0x14, 0x08, 0x0c, 0x25, 0x00, 0x00, 0x00, 0x00, 0x00, 0x09, 0x13, 0x0b, 0x08, 0x0c,
-  0x25, 0x06, 0x03, 0x04, 0x02, 0x07, 0x11, 0x14, 0x14, 0x08, 0x0c, 0x25, 0x01, 0x01, 0x01, 0x01,
-  0x01, 0x11, 0x13, 0x0b, 0x08, 0x0a, 0x10, 0x1b, 0x11, 0x00, 0x0d, 0x27, 0x0b, 0x08, 0x15, 0x16,
-  0x0c, 0x27, 0x08, 0x0a, 0x0c, 0x19, 0x19, 0x08, 0x25, 0x11, 0x00, 0x0d, 0x0b, 0x10, 0x1b, 0x08,
-  0x0d, 0x1c, 0x1c, 0x08, 0x0d, 0x1c, 0x1c, 0x1c, 0x1c, 0x08, 0x25, 0x10, 0x1a, 0x11, 0x0a, 0x0d,
-  0x13, 0x27, 0x00, 0x00, 0x00, 0x00, 0x02, 0x06, 0x0d, 0x14, 0x1b, 0x22, 0x29, 0x30, 0x3b, 0x46,
-  0x51, 0x5c, 0x65, 0x6a, 0x6f, 0x77, 0x7b, 0x81, 0x42, 0x63, 0x23, 0x64, 0x02, 0x83, 0x46, 0x25,
-  0x66, 0xa4, 0x85, 0x06, 0x27, 0x6a, 0x06, 0x87, 0x2a, 0x49, 0x4c, 0x6d, 0x2e, 0x70, 0x09, 0x8a,
-  0x50, 0xaa, 0x0f, 0x34, 0x54, 0x90, 0xac, 0x38, 0x93, 0x78, 0x16, 0x7a, 0x90,
+/* SHARED FRAME: locals that callees get the address of; ai0_turn and ai1_turn have them at the same place. */
+enum {
+  WAYPOINT_AT = -132, /* a struct Waypoint */
+  SPENT_AT = -114,    /* four dwords: what the production queue of the planet costs */
+  BUDGET_AT = -98,    /* four dwords: what the planet can spend */
+  OUTDATED_AT = -82   /* 16 bytes: not 0 = ships of this design slot are out of date */
 };
-/* The byte / word at 17:`off` (MOV AL, CS:[off]); the callers' indexes stay inside the table. */
-static inline uint8_t cs_b(uint16_t off) { return cs_tab[(uint16_t)(off - CS_TAB_BASE)]; }
-static inline uint16_t cs_w(uint16_t off)
+enum { NO_DESIGN = 0xffff, WHOLE_RECORD = 0xffff /* store a buffer in the record it came from */ };
+enum { COMPUTERS_ALLIED = 16 /* g_game_flags: the computer players spare each other */, COMPUTERS_ALLIED_SHIFT = 4 };
+/* Player.tech_levels */
+enum { ENERGY, WEAPONS, PROPULSION, CONSTRUCTION, ELECTRONICS, BIOTECHNOLOGY };
+/* What the design slots of the two kinds are for. */
+enum { COLONY_SHIP = 1 };
+enum {
+  AI0_MINE_LAYER = 0, AI0_WARSHIP = 2, AI0_WARSHIP_LAST = 5, AI0_BATTLESHIP = 6, AI0_BATTLESHIP_LAST = 7, AI0_BOMBER = 9, AI0_BOMBER_LAST = 10,
+  AI0_FREIGHTER = 11, AI0_FREIGHTER_LAST = 13, AI0_RAIDER = 14, AI0_RAIDER_LAST = 15
+};
+enum {
+  AI1_SCOUT = 0, AI1_MINER = 2, AI1_MINER_LAST = 3, AI1_BATTLESHIP = 4, AI1_BATTLESHIP_LAST = 5, AI1_OLD_WARSHIP = 6, AI1_OLD_WARSHIP_LAST = 7, AI1_FREIGHTER = 8,
+  AI1_FREIGHTER_LAST = 9, AI1_DESTROYER = 10, AI1_DESTROYER_LAST = 11, AI1_MINE_LAYER = 12, AI1_BOMBER = 13, AI1_BOMBER_LAST = 14, AI1_ROGUE = 15
+};
+
+/* The data between the first two functions of the code segment: lists of research goals and lists of parts for the designs (one slot kind for each
+ * slot of the hull), and for each list of parts where it starts. The far pointers go to functions of segment 18. */
+enum { AI1_GOALS = 517, AI1_GOAL_COUNT = 31, AI0_PARTS = 548, AI1_PARTS = 925, AI0_GOALS = 1085, AI0_GOAL_COUNT = 36 };
+static const uint16_t ai0_part_lists[] = {0,   7,   14,  21,  28,  35,  42,  49,  56,  63,  70,  77,  84,  91,  98,  103, 108, 115, 122,
+                                          129, 136, 143, 150, 157, 164, 171, 178, 182, 193, 204, 215, 226, 237, 248, 259, 270, 277, 288};
+static const uint8_t ai1_part_lists[] = {0, 2, 6, 13, 20, 27, 34, 41, 48, 59, 70, 81, 92, 101, 106, 111, 119, 123, 129};
+static uint32_t code_at(uint16_t offset) { return MK_FP(SEG_SEL(17), offset); }
+
+/* ---- the tables of the game ---- */
+
+static struct Player *me(void) { return player_row(g_current_player); }
+static uint16_t my_level(void) { return (me()->status_flags & PLAYER_AI_LEVEL_MASK) / 4; }
+static struct Fleet *selected_fleet(void) { return &NEAR_AT(struct Fleet, DS_CURRENT_FLEET); }
+static struct Waypoint *selected_waypoint(uint16_t n) { return FLEET_WAYPOINT(selected_fleet()->waypoints, n); }
+/* Entry n of the fleets, of the own planets and of all known planets; 0 = there are no more. */
+static uint32_t fleet_at(int16_t n) { return n < (int16_t)g_fleet_count ? fleet_table_entry((uint16_t)n) : 0; }
+static uint32_t own_planet_at(int16_t n) { return n < (int16_t)g_object_ptr_count ? own_planet_entry((uint16_t)n) : 0; }
+static uint32_t known_planet_at(uint16_t n)
 {
-  return (uint16_t)(cs_tab[(uint16_t)(off - CS_TAB_BASE)] | (cs_tab[(uint16_t)(off + 1 - CS_TAB_BASE)] << 8));
+  return n < g_planet_count ? MK_FP(g_planet_table_segment_maybe, (uint16_t)(g_planet_table + n * sizeof(struct Planet))) : 0;
+}
+static bool has_starbase(const struct Planet *planet) { return (planet->flags & PLANET_FLAG_HAS_STARBASE) != 0; }
+static int32_t colonists_of(const struct Planet *planet) { return (int32_t)planet->surface_cargo[CARGO_COLONISTS]; }
+static bool design_is_free(uint16_t slot) { return (own_ship_design(slot)->flags & DESIGN_FLAG_FREE) != 0; }
+static bool computers_allied(void) { return (g_game_flags & COMPUTERS_ALLIED) != 0; }
+
+/* ---- callbacks: which planet or fleet ---- */
+
+/* What a fleet can fight with: a warship counts one and a battleship two. */
+static int16_t warship_strength(const struct Fleet *fleet)
+{
+  uint16_t sum = 0;
+  for (uint16_t slot = AI0_WARSHIP; slot <= AI0_BATTLESHIP_LAST; slot++)
+    sum = (uint16_t)(sum + fleet->ship_count[slot] * (slot < AI0_BATTLESHIP ? 1 : 2));
+  return (int16_t)sum;
 }
 
-
-/* fleet_meets_ship_threshold: 17:0x20f4 (Ghidra FUN_1080_20f4, alias fn_17_20f4), 95 bytes. ENTER 2,0; PUSH DI; PUSH SI (a leaf: no callee).
- * The twin of 19:0x03a0 over other ship-count words: does the fleet `fleet` (FAR CDECL, far pointer
- * at [BP+6]) hold enough ships. di = the 16-bit sum of the four words at +0x10 to +0x16 plus twice
- * the words at +0x18 and +0x1a (which design slots these words count is not established here). With `mode` ([BP+0xA], a signed compare) below 2 the
- * answer is 1; otherwise it is 1 when the byte DS:0x5340 is not above the sum (a signed 16-bit
- * compare), else 0. AX only (DX is the fleet's segment). */
+/* fleet_meets_ship_threshold: does a fleet have enough warships to go with bombers?
+ * Tag: 17:0x20f4 FUN_1080_20f4, FAR CDECL (fleet: far pointer, mode: below 2 the answer is always yes); AX = 1 or 0.
+ * The twin of 19:0x03a0 for the design slots of kind 0; ai1_turn uses it too, though its slots mean something else. */
 DECOMP(17, 0x20f4, fleet_meets_ship_threshold, FAR_CDECL)
 uint16_t fleet_meets_ship_threshold(uint32_t fleet, int16_t mode)
 {
-  uint16_t seg = (uint16_t)(fleet >> 16), off = (uint16_t)fleet;
-  uint16_t di = 0;
-  for (uint16_t k = 0; k < 4; k++) di = (uint16_t)(di + rd16(seg, (uint16_t)(off + 0x10 + 2 * k)));
-  for (uint16_t k = 0; k < 2; k++) {
-    uint16_t w = rd16(seg, (uint16_t)(off + 0x18 + 2 * k));
-    di = (uint16_t)(di + (uint16_t)(w + w));
-  }
-  if (mode < 2) return 1;
-  return ((int16_t)drd8(0x5340) <= (int16_t)di) ? 1 : 0;
+  int16_t strength = warship_strength(FAR_AT(struct Fleet, fleet));
+  return mode < 2 || g_ai_threshold_0 <= strength;
 }
 
-/* cb_owner_not_current_player: 17:0x2154 (Ghidra FUN_1080_2154, alias fn_17_2154), 24 bytes. PUSH BP; MOV BP,SP (no ENTER; a leaf).
- * FAR CDECL callback (a, b): two far pointers, [BP+6] (ignored) and [BP+0xA]. Returns 1 when the
- * word at b + 2 (the owner) is not the current player DS:0x14c, else 0. AX only. */
+/* cb_owner_not_current_player: filter for nearest_fleet_that: a fleet of somebody else.
+ * Tag: 17:0x2154 FUN_1080_2154, FAR CDECL (from: not used, thing: far pointer to a fleet or planet); AX = 1 or 0. */
 DECOMP(17, 0x2154, cb_owner_not_current_player, FAR_CDECL)
-uint16_t cb_owner_not_current_player(uint32_t a, uint32_t b)
+uint16_t cb_owner_not_current_player(uint32_t from, uint32_t thing)
 {
-  (void)a;
-  return (rd16((uint16_t)(b >> 16), (uint16_t)((uint16_t)b + 2)) != drd16(0x014c)) ? 1 : 0;
+  (void)from;
+  return FAR_AT(struct Planet, thing)->owner != g_current_player;
 }
 
-/* The bonus 17:0x216c and 17:0x2252 add to the info byte for the squared distance r (8:0xbc50, DX:AX
- * as a signed 32-bit value): below 2500, 10000, 22500, 40000, 90000 and 250000 it is 7, 5, 4, 3, 2
- * and 1, else 0. (The original's pairs "or dx,dx / jg / jl / cmp ax / jae" are signed compares of
- * the 32-bit value.) */
-static uint8_t dist_bonus(uint32_t r)
+/* The more a planet is worth the nearer it is: this is added for the square of its distance. */
+static uint8_t distance_bonus(int32_t squared)
 {
-  int32_t d = (int32_t)r;
-  if (d < 2500) return 7;
-  if (d < 10000) return 5;
-  if (d < 22500) return 4;
-  if (d < 40000) return 3;
-  if (d < 90000) return 2;
-  if (d < 250000) return 1;
+  static const struct { int32_t below; uint8_t bonus; } steps[] = {{50 * 50, 7}, {100 * 100, 5}, {150 * 150, 4}, {200 * 200, 3}, {300 * 300, 2}, {500 * 500, 1}};
+  for (uint16_t i = 0; i < sizeof steps / sizeof steps[0]; i++)
+    if (squared < steps[i].below) return steps[i].bonus;
   return 0;
 }
+/* The score of a planet to attack: what it is worth and how near it is. One that a fleet is bound for already counts only one time in four. */
+static uint16_t score_attack(uint32_t from, uint32_t planet)
+{
+  uint16_t id = FAR_AT(struct Planet, planet)->id;
+  uint8_t score = planet_info(id)->attack_worth;
+  if (score == 0) return 0;
+  uint32_t there = planet_position(id), here = planet_position(FAR_AT(struct Planet, from)->id);
+  score = (uint8_t)(score + distance_bonus((int32_t)CALL(distance_squared, ARG32(here), ARG32(there))));
+  if ((score & WORTH_TAKEN) != 0 && CALL16(random_below, 4) != 0) return 0;
+  return score;
+}
 
-/* cb_score_planet_by_distance: 17:0x216c (Ghidra FUN_1080_216c, alias fn_17_216c), 230 bytes. ENTER 6,0; PUSH DI; PUSH SI.
- * FAR CDECL callback (a, b): two far pointers to words (planet ids), a at [BP+6], b at [BP+0xA].
- * Returns 0 when a and b are the same pointer, or when the info byte +0xa of b's planet (array
- * DS:0x1600, 16 bytes each) is 0. Otherwise the byte plus dist_bonus of the squared distance
- * 8:0xbc50(coords of a, coords of b); when the sum has bit 7 set, 8:0x8730(4) must give 0 (else the
- * result is 0). AX only. */
+/* cb_score_planet_by_distance: score function for best_planet_by: a planet to attack.
+ * Tag: 17:0x216c FUN_1080_216c, FAR CDECL (from, planet: far pointers to planets); AX = the score, 0 = not this one. */
 DECOMP(17, 0x216c, cb_score_planet_by_distance, FAR_CDECL)
-uint16_t cb_score_planet_by_distance(uint32_t a, uint32_t b)
+uint16_t cb_score_planet_by_distance(uint32_t from, uint32_t planet)
 {
   FRAME_ENTER_REGS(6, 2);
-  uint16_t asg = (uint16_t)(a >> 16), aoff = (uint16_t)a, bsg = (uint16_t)(b >> 16), boff = (uint16_t)b;
-  uint16_t bx;
-  uint8_t v;
-  if (boff == aoff && bsg == asg) goto none;
-  bx = (uint16_t)((uint16_t)(rd16(bsg, boff) << 4) + drd16(0x1600));
-  v = rd8(drd16(0x1602), (uint16_t)(bx + 0x0a));
-  if (v == 0) goto none;
-  {
-    uint32_t cb = drd32((uint16_t)((uint16_t)(rd16(bsg, boff) << 2) + 0x31ba));
-    uint32_t ca = drd32((uint16_t)((uint16_t)(rd16(asg, aoff) << 2) + 0x31ba));
-    uint32_t r = CALL(distance_squared, (uint16_t)ca, (uint16_t)(ca >> 16), (uint16_t)cb, (uint16_t)(cb >> 16));
-    v = (uint8_t)(v + dist_bonus(r));
-  }
-  if ((v & 0x80) != 0) {
-    if (CALL16(random_below, 4) != 0) goto none;
-  }
+  uint16_t score = planet == from ? 0 : score_attack(from, planet);
   FRAME_LEAVE();
-  return v;
-none:
-  FRAME_LEAVE();
-  return 0;
+  return score;
 }
 
-/* cb_score_planet_rec_by_distance: 17:0x2252 (Ghidra FUN_1080_2252, alias fn_17_2252), 252 bytes. ENTER 6,0; PUSH DI; PUSH SI.
- * FAR CDECL callback (a, b) like 17:0x216c, but b points to a record (id word, owner word): 0 when
- * a and b are the same pointer or the owner's player record (DS:0x5a64 + 0xc0 * owner) has bit 1 of
- * its byte +7 set. DS is b's segment while those two words are read and DGROUP again after. Then as
- * 17:0x216c: the info byte of b's id, + dist_bonus of 8:0xbc50(coords of a, coords of b), and bit 7
- * asks 8:0x8730(4). AX only. */
-DECOMP(17, 0x2252, cb_score_planet_rec_by_distance, FAR_CDECL)
-uint16_t cb_score_planet_rec_by_distance(uint32_t a, uint32_t b)
+/* cb_score_human_planet_by_distance: the same, but only planets of players that are no computer players.
+ * Tag: 17:0x2252 FUN_1080_2252, FAR CDECL (from, planet: far pointers to planets); AX = the score, 0 = not this one. */
+DECOMP(17, 0x2252, cb_score_human_planet_by_distance, FAR_CDECL)
+uint16_t cb_score_human_planet_by_distance(uint32_t from, uint32_t planet)
 {
   FRAME_ENTER_REGS(6, 2);
-  uint16_t asg = (uint16_t)(a >> 16), aoff = (uint16_t)a, bsg = (uint16_t)(b >> 16), boff = (uint16_t)b;
-  uint16_t id, bx;
-  uint8_t v;
-  if (boff == aoff && bsg == asg) goto none;
-  id = rd16(bsg, boff);
-  bx = (uint16_t)(rd16(bsg, (uint16_t)(boff + 2)) * 0xc0);
-  if ((drd8((uint16_t)(bx + 0x5a6b)) & 2) != 0) goto none;
-  bx = (uint16_t)(id << 4);
-  v = rd8(drd16(0x1602), (uint16_t)(bx + drd16(0x1600) + 0x0a));
-  if (v == 0) goto none;
-  {
-    uint32_t cb = drd32((uint16_t)((uint16_t)(rd16(bsg, boff) << 2) + 0x31ba));
-    uint32_t ca = drd32((uint16_t)((uint16_t)(rd16(asg, aoff) << 2) + 0x31ba));
-    uint32_t r = CALL(distance_squared, (uint16_t)ca, (uint16_t)(ca >> 16), (uint16_t)cb, (uint16_t)(cb >> 16));
-    v = (uint8_t)(v + dist_bonus(r));
-  }
-  if ((v & 0x80) != 0) {
-    if (CALL16(random_below, 4) != 0) goto none;
-  }
+  uint16_t score = 0;
+  if (planet != from && (player_row(FAR_AT(struct Planet, planet)->owner)->status_flags & PLAYER_STATUS_COMPUTER) == 0) score = score_attack(from, planet);
   FRAME_LEAVE();
-  return v;
-none:
-  FRAME_LEAVE();
-  return 0;
+  return score;
 }
 
-/* cb_score_planet_info1: 17:0x3c30 (Ghidra FUN_1080_3c30, alias fn_17_3c30), 82 bytes. ENTER 2,0; PUSH DI; PUSH SI.
- * FAR CDECL callback (a, b): 0 when a and b are the same pointer or the info byte +1 of b's id
- * (word at b, array DS:0x1600, 16 bytes each) is 0; else a random draw 8:0x8730(100): below 25 (a
- * signed compare) the byte is the result, otherwise the result is 0 when the byte has bit 7 set and
- * the byte if not. AX only. */
-DECOMP(17, 0x3c30, cb_score_planet_info1, FAR_CDECL)
-uint16_t cb_score_planet_info1(uint32_t a, uint32_t b)
+/* cb_score_mining_planet: score function for best_planet_by: an unowned planet to mine from orbit.
+ * Tag: 17:0x3c30 FUN_1080_3c30, FAR CDECL (from, planet: far pointers to planets); AX = the score, 0 = not this one.
+ * A planet that miners are at or bound for counts only one time in four. */
+DECOMP(17, 0x3c30, cb_score_mining_planet, FAR_CDECL)
+uint16_t cb_score_mining_planet(uint32_t from, uint32_t planet)
 {
   FRAME_ENTER_REGS(2, 2);
-  uint8_t v;
-  if ((uint16_t)b == (uint16_t)a && (uint16_t)(b >> 16) == (uint16_t)(a >> 16)) goto none;
-  v = rd8(drd16(0x1602), (uint16_t)((uint16_t)(rd16((uint16_t)(b >> 16), (uint16_t)b) << 4) + drd16(0x1600) + 1));
-  if (v == 0) goto none;
-  if ((int16_t)CALL16(random_below, 100) >= 0x19 && (v & 0x80) != 0) goto none;
+  uint8_t score = planet == from ? 0 : planet_info(FAR_AT(struct Planet, planet)->id)->unowned_worth;
+  if (score != 0 && CALLS(random_below, 100) >= 25 && (score & WORTH_TAKEN) != 0) score = 0;
   FRAME_LEAVE();
-  return v;
-none:
-  FRAME_LEAVE();
-  return 0;
+  return score;
 }
 
-/* cb_score_planet_info3: 17:0x3c82 (Ghidra FUN_1080_3c82, alias fn_17_3c82), 121 bytes. ENTER 2,0; PUSH SI (word locals BP-1 and BP-2 hold
- * the bytes +0xa and +3 of b's info record).
- * FAR CDECL callback (a, b): 0 when a and b are the same pointer, when the info byte +0xa of b's id
- * is not exactly 1, or when the byte +3 is 0. The test of bit 7 of the byte +0xa (with a random
- * draw 8:0x8730(100)) that follows cannot be reached, because the byte is 1 at that point; it is
- * kept as the original has it. Then 28:0x21ee(DS:0x5a64 + 0xc0 * (word at b + 2), 0xe) must not be
- * 8, and the result is the byte +3. AX only. */
-DECOMP(17, 0x3c82, cb_score_planet_info3, FAR_CDECL)
-uint16_t cb_score_planet_info3(uint32_t a, uint32_t b)
+/* cb_score_invasion_planet: filter for nearest_planet_that: a planet without a starbase where the race can live, to drop colonists on.
+ * Tag: 17:0x3c82 FUN_1080_3c82, FAR CDECL (from, planet: far pointers to planets); AX = how good it is, 0 = not this one.
+ * An alternate reality race lives in its starbases. (The original also has the random test for a planet that is taken, but it asks before for an
+ * attack_worth of exactly 1, so it never gets there.) */
+DECOMP(17, 0x3c82, cb_score_invasion_planet, FAR_CDECL)
+uint16_t cb_score_invasion_planet(uint32_t from, uint32_t planet)
 {
   FRAME_ENTER_REGS(2, 1);
-  uint16_t bsg = (uint16_t)(b >> 16), boff = (uint16_t)b;
-  uint16_t bx;
-  uint8_t b0a, b3;
-  if (boff == (uint16_t)a && bsg == (uint16_t)(a >> 16)) goto none;
-  bx = (uint16_t)((uint16_t)(rd16(bsg, boff) << 4) + drd16(0x1600));
-  b0a = rd8(drd16(0x1602), (uint16_t)(bx + 0x0a));
-  b3 = rd8(drd16(0x1602), (uint16_t)(bx + 3));
-  if ((uint8_t)(b0a - 1) != 0) goto none;
-  if (b3 == 0) goto none;
-  if ((b0a & 0x80) != 0) {
-    if ((int16_t)CALL16(random_below, 100) >= 0x19) goto none;
-  }
-  if (CALL16(race_attribute, (uint16_t)(0x5a64 + (uint16_t)(rd16(bsg, (uint16_t)(boff + 2)) * 0xc0)), 0x0e) == 8)
-    goto none;
+  uint8_t score = 0;
+  const struct PlanetInfo *info = planet_info(FAR_AT(struct Planet, planet)->id);
+  if (planet != from && info->attack_worth == 1 && info->foreign_worth != 0 && !is_alternate_reality(FAR_AT(struct Planet, planet)->owner))
+    score = info->foreign_worth;
   FRAME_LEAVE();
-  return b3;
-none:
-  FRAME_LEAVE();
-  return 0;
+  return score;
 }
 
-/* A call through rt_call_far with the word arguments in declaration order (CDECL, far). */
-static uint32_t far_call(uint16_t seg, uint16_t off, const uint16_t *args, int16_t n)
-{
-  return rt_call_far(MK_FP(SEG_SEL(seg), off), FAR_CDECL, args, n);
-}
-
-/* ai_player_turn: 17:0x0000 (Ghidra FUN_1080_0000, alias fn_17_0000), 297 bytes. ENTER 0x106,0; PUSH DI; PUSH SI.
- * FAR CDECL (player [BP+6], type [BP+8]), no result. Runs the turn of one computer player: saves the
- * current player word DS:0x14c in BP-2 and restores it at the end (the original never stores `player`
- * in DS:0x14c itself; the real 14:0x0508 writes DS:0x14c from the parsed player string, so after that
- * call it holds the parsed player, or 0xffff when the string starts with "hs"), sets the busy flag DS:0x15fe, formats the
- * player number + 1 with _wsprintf(BP-6, format DS:[0x190], player + 1), calls 14:0x2992 (no arguments) and asks 14:0x0508
- * (load the player's data: DS:0x5764, BP-6). When that succeeds and bit 0 of the current player's
- * byte DS:0x5ab8 + 0xc0 * DS:0x14c is clear it allocates the work tables with 12:0x0232 (heap 6):
- * the info array DS:0x1600 (16 bytes a planet, DS:0x7a planets), the pointer array DS:0x1608 (4 bytes a
- * planet) and, when DS:0x1604 is still empty, the 0x2000-byte table whose first word is set to 2. With
- * all three present it clears the info array (DS:0x7a * 8 words), runs 7:0x09ae, 18:0x40ba, 18:0x5e0e
- * and 18:0x60b2, stores `type` (unless -1) in the word DS:0x5a6a + 0xc0 * player and calls the turn
- * function chosen by that word shifted right by 13: 0 = 17:0x0462, 1 = 17:0x234e, 2 = 19:0x0400,
- * 3 = 19:0x1594, 4 = 21:0x0000, 5 = 20:0x0000, 7 = 19:0x0000 (6 and above 7 do nothing), each with the
- * address of the 0x100-byte scratch buffer BP-0x106. Then 9:0x7d1e(DS:0x5764, player), 9:0x80da(player)
- * and the tables are freed with 12:0x04d0 (heap 6) and cleared. */
+/* ai_player_turn: the turn of one computer player.
+ * Tag: 17:0x0000 FUN_1080_0000, FAR CDECL (player, type: the word with the record and status flags to give him first, 0xffff = as he is); no result.
+ * It loads the player's game file, gets the tables all kinds work with (a note for each planet, the list of the own planets, and the freight hubs, which come from the
+ * history file if there is one), runs the turn function for his kind and saves the orders and the history. */
 DECOMP(17, 0x0000, ai_player_turn, FAR_CDECL)
 void ai_player_turn(uint16_t player, uint16_t type)
 {
-  FRAME_ENTER_REGS(0x106, 2);
-  uint16_t si = player;
-  L16(-0x2) = drd16(0x014c);
-  dwr16(0x15fe, 1);
-  {
-    /* _wsprintf(BP-6, DS:[0x190], si + 1): the variable word is pushed first, below the two far pointers */
-    uint16_t sp0 = rt_sp;
-    wr16(rt_ss, (uint16_t)(sp0 - 2), (uint16_t)(si + 1));
-    rt_sp = (uint16_t)(sp0 - 2);
-    (void)_wsprintf(MK_FP(rt_ss, (uint16_t)(rt_bp - 6)), MK_FP(MEM_SEL_DGROUP, drd16(0x0190)),
-                    MK_FP(rt_ss, (uint16_t)(sp0 - 2)));
-    rt_sp = sp0;
-  }
+  enum { FRAME = 262, PLAYER_BEFORE_AT = -2, NUMBER_AT = -6, SCRATCH_AT = -262 };
+  enum { DS_GAME_FILE_NAME = 22372, TURN_HEAP = 6, HUB_TABLE_BYTES = 8192, HUB_HEADER_WORD = 2, AS_HE_IS = 0xffff, PLAYER_IS_OUT = 1, KIND_SHIFT = 5 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  BP_LOCAL(uint16_ua, PLAYER_BEFORE_AT) = g_current_player; /* right behind the four bytes for the number, so in the frame */
+  g_busy_flag_maybe = 1;
+  print_int(bp_far(NUMBER_AT), g_fmt_player_number, (uint16_t)(player + 1));
   CALL(close_game);
-  if (CALL16(load_game, 0x5764, (uint16_t)(rt_bp - 6)) != 0) {
-    if ((drd8((uint16_t)(0x5ab8 + (uint16_t)(drd16(0x014c) * 0xc0))) & 1) == 0) {
-      uint32_t r;
-      {
-        const uint16_t a[] = {(uint16_t)(drd16(0x007a) << 4), 6};
-        r = far_call(12, 0x0232, a, 2);
-        dwr16(0x1600, (uint16_t)r);
-        dwr16(0x1602, (uint16_t)(r >> 16));
+  if (CALL16(load_game, DS_GAME_FILE_NAME, bp_near(NUMBER_AT)) != 0) {
+    if ((me()->turn_flags & PLAYER_IS_OUT) == 0) {
+      uint16_t info_bytes = (uint16_t)(g_planet_count_in_game * sizeof(struct PlanetInfo));
+      uint32_t table = CALL(heap_alloc, info_bytes, TURN_HEAP);
+      g_planet_info_array = FP_OFF(table);
+      g_planet_info_array_segment = FP_SEG(table);
+      g_object_ptr_list = CALL(heap_alloc, (uint16_t)(g_planet_count_in_game * sizeof(uint32_t)), TURN_HEAP);
+      if ((g_planet_flag_table | g_planet_flag_table_segment_maybe) == 0) {
+        table = CALL(heap_alloc, HUB_TABLE_BYTES, TURN_HEAP);
+        g_planet_flag_table = FP_OFF(table);
+        g_planet_flag_table_segment_maybe = FP_SEG(table);
+        if (table != 0) freight_hubs()->used_bytes = HUB_HEADER_WORD;
       }
-      {
-        const uint16_t a[] = {(uint16_t)(drd16(0x007a) << 2), 6};
-        r = far_call(12, 0x0232, a, 2);
-        dwr16(0x1608, (uint16_t)r);
-        dwr16(0x160a, (uint16_t)(r >> 16));
-      }
-      if (drd16(0x1604) == 0 && drd16(0x1606) == 0) {
-        const uint16_t a[] = {0x2000, 6};
-        r = far_call(12, 0x0232, a, 2);
-        dwr16(0x1604, (uint16_t)r);
-        dwr16(0x1606, (uint16_t)(r >> 16));
-        if ((uint16_t)(r >> 16) != 0 || drd16(0x1604) != 0) wr16(drd16(0x1606), drd16(0x1604), 2);
-      }
-      if ((drd16(0x1600) | drd16(0x1602)) != 0 && (drd16(0x1604) | drd16(0x1606)) != 0 &&
-          (drd16(0x1608) | drd16(0x160a)) != 0) {
-        /* clear the info array: (DS:0x7a << 4) / 2 words */
-        uint16_t n = (uint16_t)((uint16_t)(drd16(0x007a) << 4) >> 1), seg = drd16(0x1602), off = drd16(0x1600);
-        while (n != 0) {
-          wr16(seg, off, 0);
-          off = (uint16_t)(off + 2);
-          n--;
+      if ((g_planet_info_array | g_planet_info_array_segment) != 0 && (g_planet_flag_table | g_planet_flag_table_segment_maybe) != 0 && g_object_ptr_list != 0) {
+        memset(planet_info(0), 0, info_bytes);
+        CALL(refresh_design_ratings);
+        CALL(note_bombers_above);
+        CALL(square_minefield_counts);
+        CALL(list_own_planets_shuffled);
+        if (type != AS_HE_IS) {
+          player_row(player)->record_flags = (uint8_t)type;
+          player_row(player)->status_flags = (uint8_t)(type >> 8);
         }
-        (void)CALL(refresh_design_ratings);
-        (void)CALL(note_bombers_above);
-        (void)CALL(square_minefield_counts);
-        (void)rt_call_far((uint32_t)FN_list_own_planets_shuffled, FAR_CDECL, NULL, 0);
-        if (type != 0xffff) dwr16((uint16_t)(0x5a6a + (uint16_t)(si * 0xc0)), type);
-        uint16_t sel = (uint16_t)(drd16((uint16_t)(0x5a6a + (uint16_t)(si * 0xc0))) >> 13);
-        const uint16_t buf[] = {(uint16_t)(rt_bp - 0x106)};
-        switch (sel) {
-          case 0: (void)far_call(17, 0x0462, buf, 1); break;
-          case 1: (void)far_call(17, 0x234e, buf, 1); break;
-          case 2: (void)far_call(19, 0x0400, buf, 1); break;
-          case 3: (void)far_call(19, 0x1594, buf, 1); break;
-          case 4: (void)far_call(21, 0x0000, buf, 1); break;
-          case 5: (void)far_call(20, 0x0000, buf, 1); break;
-          case 7: (void)far_call(19, 0x0000, buf, 1); break;
+        uint16_t scratch = bp_near(SCRATCH_AT); /* 256 bytes for the production queue */
+        switch (player_row(player)->status_flags >> KIND_SHIFT) {
+          case 0: CALL(ai0_turn, scratch); break;
+          case 1: CALL(ai1_turn, scratch); break;
+          case 2: CALL(ai2_turn, scratch); break;
+          case 3: CALL(ai3_turn, scratch); break;
+          case 4: CALL(ai4_turn, scratch); break;
+          case 5: CALL(ai5_turn, scratch); break;
+          case 7: CALL(ai7_turn, scratch); break;
           default: break;
         }
       }
     }
-    CALL(save_orders, 0x5764, si);
-    CALL(write_history_file, si);
-    if ((drd16(0x1608) | drd16(0x160a)) != 0) {
-      const uint16_t a[] = {drd16(0x1608), drd16(0x160a), 6};
-      (void)far_call(12, 0x04d0, a, 3);
-      dwr16(0x1608, 0);
-      dwr16(0x160a, 0);
+    CALL(save_orders, DS_GAME_FILE_NAME, player);
+    CALL(write_history_file, player);
+    if (g_object_ptr_list != 0) {
+      CALL(heap_free, ARG32(g_object_ptr_list), TURN_HEAP);
+      g_object_ptr_list = 0;
     }
-    if ((drd16(0x1604) | drd16(0x1606)) != 0) {
-      const uint16_t a[] = {drd16(0x1600), drd16(0x1602), 6};
-      const uint16_t b[] = {drd16(0x1604), drd16(0x1606), 6};
-      (void)far_call(12, 0x04d0, a, 3);
-      (void)far_call(12, 0x04d0, b, 3);
-      dwr16(0x1600, 0);
-      dwr16(0x1602, 0);
-      dwr16(0x1604, 0);
-      dwr16(0x1606, 0);
+    if ((g_planet_flag_table | g_planet_flag_table_segment_maybe) != 0) {
+      CALL(heap_free, g_planet_info_array, g_planet_info_array_segment, TURN_HEAP);
+      CALL(heap_free, g_planet_flag_table, g_planet_flag_table_segment_maybe, TURN_HEAP);
+      g_planet_info_array = g_planet_info_array_segment = 0;
+      g_planet_flag_table = g_planet_flag_table_segment_maybe = 0;
     }
   }
-  dwr16(0x014c, L16(-0x2));
-  dwr16(0x15fe, 0);
+  g_current_player = BP_LOCAL(uint16_ua, PLAYER_BEFORE_AT);
+  g_busy_flag_maybe = 0;
   FRAME_LEAVE();
 }
 
+/* ---- designs ---- */
 
-/* ai0_create_designs: 17:0x1730 (Ghidra FUN_1080_1730, alias fn_17_1730), 1088 bytes. ENTER 0x90,0; PUSH DI; PUSH SI.
- * FAR CDECL, no arguments, no result. Builds ship designs for the current player (DS:0x14c; its record
- * is DS:0x5a64 + 0xc0 * player, whose bytes +0x1a to +0x1f are read signed and compared with minimum
- * levels) in the design slots of the 0x8d-byte record array DS:0x417a (slot k at DS:0x417a + 0x8d * k).
- * A slot is considered only when bit 1 of its byte +0x7c is set (by 18:0x0000 and 18:0x0630's Ghidra
- * pseudo-C, a free slot); in a group of slots a later one is skipped while the turn DS:0x82 minus the
- * turn stamp word +0x7d of the previous record is not above a limit (and, for the groups from slot 2
- * on, while the previous slot's bit 1 is set). Every design is 18:0x0000(slot | hull word << 16,
- * 17:(word of the index table + 0x224), the part list); the loops that pick a random table entry
- * (8:0x8730) stop at the first one 18:0x0000 accepts (at most 5 tries). Last, when slot 0's first word
- * DS:0x417a is not 5, the player's bits (byte +7 & 0x1c) are above 4, the dword DS:0x41fd is 0 and the
- * levels are high enough, slot 0's record is copied to the local BP-0x8e, bit 1 of its byte +0x7c is
- * set, it is handed to 18:0x0630(record, 0) and slot 0 is built again with hull word 5. Locals are
- * BP_LOCAL slots at their original offsets (the callees see their addresses). */
+/* Does the player have these technology levels? */
+enum { ANY = INT8_MIN };
+static bool has_tech(int8_t energy, int8_t weapons, int8_t propulsion, int8_t construction, int8_t electronics, int8_t biotechnology)
+{
+  const int8_t *have = me()->tech_levels;
+  return have[ENERGY] >= energy && have[WEAPONS] >= weapons && have[PROPULSION] >= propulsion && have[CONSTRUCTION] >= construction &&
+         have[ELECTRONICS] >= electronics && have[BIOTECHNOLOGY] >= biotechnology;
+}
+static bool ai0_design(uint16_t slot, uint16_t hull, uint16_t list) { return CALL16(create_design_in_slot, slot, hull, AI0_PARTS + ai0_part_lists[list], SEG_SEL(17)) != 0; }
+static bool ai1_design(uint16_t slot, uint16_t hull, uint16_t list) { return CALL16(create_design_in_slot, slot, hull, AI1_PARTS + ai1_part_lists[list], SEG_SEL(17)) != 0; }
+/* A design with one of `count` lists of parts, picked at random; the race may not have the parts of all of them. */
+enum { TRIES = 5 };
+static bool random_design(bool (*make)(uint16_t, uint16_t, uint16_t), uint16_t slot, uint16_t hull, uint16_t first_list, uint16_t count, int16_t tries)
+{
+  for (; tries > 0; tries--) {
+    uint16_t list = (uint16_t)(first_list + CALL16(random_below, count));
+    if (make(slot, hull, list)) return true;
+  }
+  return false;
+}
+/* Is the design in the slot before this one more than `turns` old? */
+static bool design_before_older_than(uint16_t slot, uint16_t turns) { return (uint16_t)(g_current_turn - own_ship_design((uint16_t)(slot - 1))->turn_designed) > turns; }
+/* Can a new design go into the slot of a group? Only when the one before it is there for some time. */
+static bool slot_is_next(uint16_t slot, uint16_t first, uint16_t turns)
+{
+  return design_is_free(slot) && (slot == first || (!design_is_free((uint16_t)(slot - 1)) && design_before_older_than(slot, turns)));
+}
+/* Delete a design; the copy that is stored is in the frame of the caller. */
+enum { OLD_DESIGN_AT = -142 };
+static void delete_design(uint16_t slot)
+{
+  struct ShipDesign *copy = &BP_LOCAL(struct ShipDesign, OLD_DESIGN_AT);
+  memcpy(copy, own_ship_design(slot), sizeof *copy);
+  copy->flags |= DESIGN_FLAG_FREE;
+  CALL(commit_design_to_slot_maybe, bp_near(OLD_DESIGN_AT), slot);
+}
+
+/* ai0_create_designs: the new ship designs of a computer player of kind 0.
+ * Tag: 17:0x1730 FUN_1080_1730, FAR CDECL (); no result.
+ * Kept as it is: when the nubian for slot 14 can be made it is made five times over. */
 DECOMP(17, 0x1730, ai0_create_designs, FAR_CDECL)
 void ai0_create_designs(void)
 {
-  __attribute__((unused)) uint16_t ax = 0, bx = 0, cx = 0, di = 0, dx = 0, si = 0, cx_h = 0;
-  __attribute__((unused)) uint16_t es = 0;
-  uint16_t t1 = 0, t2 = 0, t3 = 0;
-  FRAME_ENTER_REGS(0x90, 2);
-  di = (uint16_t)(0xb);
-  L16(-0x8) = (uint16_t)(0x4804);
-  L16(-0x6) = (uint16_t)(0x4);
-L1743:
-  bx = (uint16_t)(L16(-0x8));
-  if ((uint8_t)((uint8_t)(drd8((uint16_t)(bx + 0x1))) & (uint8_t)(0x2)) == 0) goto L17e9;
-  bx = (uint16_t)((uint16_t)((uint16_t)drd16(0x14c) * (uint16_t)0xc0));
-  L16(-0x90) = (uint16_t)(bx);
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a80))) < (int8_t)(0x2)) goto L17e9;
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)(drd8((uint16_t)(bx + 0x5a81))));
-  ax = (uint16_t)(int16_t)(int8_t)ax;
-  if ((int16_t)(ax) < (int16_t)(L16(-0x6))) goto L17e9;
-  if ((uint16_t)(L16(-0x6)) == (uint16_t)(0x4)) goto L1780;
-  bx = (uint16_t)(L16(-0x8));
-  ax = (uint16_t)(drd16(0x82));
-  ax = (uint16_t)((uint16_t)(ax - drd16((uint16_t)(bx - 0x8b))));
-  if ((uint16_t)(ax) <= (uint16_t)(0xe)) goto L17e9;
-L1780:
-  bx = (uint16_t)(L16(-0x90));
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a81))) >= (int8_t)(0xa)) goto L17b2;
-  if ((uint16_t)(di) != (uint16_t)(0xb)) goto L1796;
-  bx = (uint16_t)(0xe);
-  goto L1799;
-L1796:
-  bx = (uint16_t)(0xf);
-L1799:
-  bx = (uint16_t)((uint16_t)(bx + bx));
-  ax = (uint16_t)(cs_w((uint16_t)(bx + 0x351)));
-  ax = (uint16_t)((uint16_t)(ax + 0x224));
-  { uint32_t r_ = CALL(create_design_in_slot, di, 0xb, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  goto L17e9;
-L17b2:
-  dx = (uint16_t)(0);
-  L16(-0x2) = (uint16_t)(dx);
-  L16(-0x4) = (uint16_t)(di);
-  si = (uint16_t)(dx);
-L17bc:
-  { uint32_t r_ = CALL(random_below, 0x6); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  bx = (uint16_t)(ax);
-  bx = (uint16_t)((uint16_t)(bx + ax));
-  ax = (uint16_t)(cs_w((uint16_t)(bx + 0x361)));
-  ax = (uint16_t)((uint16_t)(ax + 0x224));
-  { uint32_t r_ = CALL(create_design_in_slot, di, 0x1f, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((uint16_t)(ax) != 0) goto L17e9;
-  si = (uint16_t)((uint16_t)(si + 1));
-  if ((int16_t)(si) < (int16_t)(0x5)) goto L17bc;
-L17e9:
-  L16(-0x8) = (uint16_t)((uint16_t)(L16(-0x8) + 0x8d));
-  di = (uint16_t)((uint16_t)(di + 1));
-  L16(-0x6) = (uint16_t)((uint16_t)(L16(-0x6) + 0x3));
-  if ((int16_t)(L16(-0x6)) <= (int16_t)(0xa)) goto L1743;
-  if ((uint8_t)((uint8_t)(drd8(0x49ac)) & (uint8_t)(0x2)) == 0) goto L187c;
-  bx = (uint16_t)((uint16_t)((uint16_t)drd16(0x14c) * (uint16_t)0xc0));
-  L16(-0x90) = (uint16_t)(bx);
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a7f))) < (int8_t)(0x5)) goto L187c;
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a82))) < (int8_t)(0x6)) goto L187c;
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a81))) < (int8_t)(0x6)) goto L187c;
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a80))) < (int8_t)(0x6)) goto L187c;
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a7e))) < (int8_t)(0x2)) goto L187c;
-  si = (uint16_t)(0);
-L1831:
-  ax = (uint16_t)(cs_w(0x39b));
-  ax = (uint16_t)((uint16_t)(ax + 0x224));
-  { uint32_t r_ = CALL(create_design_in_slot, 0xe, 0x1d, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((uint16_t)(ax) != 0) goto L1876;
-  { uint32_t r_ = CALL(random_below, 0x4); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  bx = (uint16_t)(ax);
-  bx = (uint16_t)((uint16_t)(bx + ax));
-  ax = (uint16_t)(cs_w((uint16_t)(bx + 0x371)));
-  ax = (uint16_t)((uint16_t)(ax + 0x224));
-  { uint32_t r_ = CALL(create_design_in_slot, 0xe, 0x6, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((uint16_t)(ax) != 0) goto L187c;
-L1876:
-  si = (uint16_t)((uint16_t)(si + 1));
-  if ((int16_t)(si) < (int16_t)(0x5)) goto L1831;
-L187c:
-  if ((uint8_t)((uint8_t)(drd8(0x4a39)) & (uint8_t)(0x2)) == 0) goto L18f6;
-  bx = (uint16_t)((uint16_t)((uint16_t)drd16(0x14c) * (uint16_t)0xc0));
-  L16(-0x90) = (uint16_t)(bx);
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a82))) < (int8_t)(0xa)) goto L18f6;
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a81))) < (int8_t)(0x8)) goto L18f6;
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a80))) < (int8_t)(0x9)) goto L18f6;
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a7f))) < (int8_t)(0xe)) goto L18f6;
-  ax = (uint16_t)(cs_w(0x39b));
-  ax = (uint16_t)((uint16_t)(ax + 0x224));
-  { uint32_t r_ = CALL(create_design_in_slot, 0xf, 0x1d, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((uint16_t)(ax) != 0) goto L18f6;
-  si = (uint16_t)(0);
-L18c6:
-  { uint32_t r_ = CALL(random_below, 0x4); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  bx = (uint16_t)(ax);
-  bx = (uint16_t)((uint16_t)(bx + ax));
-  ax = (uint16_t)(cs_w((uint16_t)(bx + 0x379)));
-  ax = (uint16_t)((uint16_t)(ax + 0x224));
-  { uint32_t r_ = CALL(create_design_in_slot, 0xf, 0x6, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((uint16_t)(ax) != 0) goto L18f6;
-  si = (uint16_t)((uint16_t)(si + 1));
-  if ((int16_t)(si) < (int16_t)(0x5)) goto L18c6;
-L18f6:
-  di = (uint16_t)(0x2);
-  bx = (uint16_t)(0x430f);
-L18fc:
-  if ((uint8_t)((uint8_t)(drd8((uint16_t)(bx + 0x1))) & (uint8_t)(0x2)) == 0) goto L198e;
-  si = (uint16_t)((uint16_t)((uint16_t)drd16(0x14c) * (uint16_t)0xc0));
-  L16(-0x90) = (uint16_t)(si);
-  if ((int8_t)(drd8((uint16_t)(si + 0x5a7f))) < (int8_t)(0xa)) goto L198e;
-  if ((int8_t)(drd8((uint16_t)(si + 0x5a81))) < (int8_t)(0xa)) goto L198e;
-  if ((int8_t)(drd8((uint16_t)(si + 0x5a80))) < (int8_t)(0x9)) goto L198e;
-  if ((int8_t)(drd8((uint16_t)(si + 0x5a7e))) < (int8_t)(0x6)) goto L198e;
-  if ((uint16_t)(bx) == (uint16_t)(0x430f)) goto L1943;
-  if ((uint8_t)((uint8_t)(drd8((uint16_t)(bx - 0x8c))) & (uint8_t)(0x2)) != 0) goto L198e;
-  ax = (uint16_t)(drd16(0x82));
-  ax = (uint16_t)((uint16_t)(ax - drd16((uint16_t)(bx - 0x8b))));
-  if ((uint16_t)(ax) <= (uint16_t)(0xc)) goto L198e;
-L1943:
-  L16(-0x8) = (uint16_t)(bx);
-  ax = (uint16_t)(di);
-  ax = (uint16_t)((uint16_t)(ax & 0x1));
-  t1 = (!((uint16_t)(ax) < (uint16_t)(0x1))) ? 1 : 0;
-  t2 = ax; t3 = ax;
-  ax = (uint16_t)((uint16_t)(t2 - t3 - t1));
-  ax = (uint16_t)((uint16_t)(ax & 0x4));
-  L16(-0x6) = (uint16_t)(ax);
-  dx = (uint16_t)(0);
-  L16(-0x2) = (uint16_t)(dx);
-  L16(-0x4) = (uint16_t)(di);
-  si = (uint16_t)(dx);
-L1961:
-  { uint32_t r_ = CALL(random_below, 0x4); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  bx = (uint16_t)(ax);
-  bx = (uint16_t)((uint16_t)(bx + L16(-0x6)));
-  bx = (uint16_t)((uint16_t)(bx + bx));
-  ax = (uint16_t)(cs_w((uint16_t)(bx + 0x351)));
-  ax = (uint16_t)((uint16_t)(ax + 0x224));
-  { uint32_t r_ = CALL(create_design_in_slot, di, 0x1f, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((uint16_t)(ax) == 0) goto L1a0a;
-L198b:
-  bx = (uint16_t)(L16(-0x8));
-L198e:
-  di = (uint16_t)((uint16_t)(di + 1));
-  bx = (uint16_t)((uint16_t)(bx + 0x8d));
-  if ((uint16_t)(bx) <= (uint16_t)(0x44b6)) goto L18fc;
-  di = (uint16_t)(0x6);
-  bx = (uint16_t)(0x4543);
-L19a1:
-  if ((uint8_t)((uint8_t)(drd8((uint16_t)(bx + 0x1))) & (uint8_t)(0x2)) == 0) goto L1a53;
-  si = (uint16_t)((uint16_t)((uint16_t)drd16(0x14c) * (uint16_t)0xc0));
-  L16(-0x90) = (uint16_t)(si);
-  if ((int8_t)(drd8((uint16_t)(si + 0x5a83))) < (int8_t)(0x4)) goto L1a53;
-  if ((int8_t)(drd8((uint16_t)(si + 0x5a82))) < (int8_t)(0xa)) goto L1a53;
-  if ((int8_t)(drd8((uint16_t)(si + 0x5a81))) < (int8_t)(0xc)) goto L1a53;
-  if ((int8_t)(drd8((uint16_t)(si + 0x5a80))) < (int8_t)(0xc)) goto L1a53;
-  if ((int8_t)(drd8((uint16_t)(si + 0x5a7e))) < (int8_t)(0x6)) goto L1a53;
-  if ((int8_t)(drd8((uint16_t)(si + 0x5a7f))) < (int8_t)(0xf)) goto L1a53;
-  if ((uint16_t)(bx) == (uint16_t)(0x4543)) goto L19fc;
-  if ((uint8_t)((uint8_t)(drd8((uint16_t)(bx - 0x8c))) & (uint8_t)(0x2)) != 0) goto L1a53;
-  ax = (uint16_t)(drd16(0x82));
-  ax = (uint16_t)((uint16_t)(ax - drd16((uint16_t)(bx - 0x8b))));
-  if ((uint16_t)(ax) <= (uint16_t)(0x14)) goto L1a53;
-L19fc:
-  L16(-0x8) = (uint16_t)(bx);
-  if ((uint16_t)(di) != (uint16_t)(0x6)) goto L1a16;
-  ax = (uint16_t)(0x1b);
-  goto L1a19;
-L1a0a:
-  si = (uint16_t)((uint16_t)(si + 1));
-  if ((int16_t)(si) < (int16_t)(0x5)) goto L1961;
-  goto L198b;
-L1a16:
-  ax = (uint16_t)(0x1f);
-L1a19:
-  L16(-0x6) = (uint16_t)(ax);
-  dx = (uint16_t)(0);
-  L16(-0x2) = (uint16_t)(dx);
-  L16(-0x4) = (uint16_t)(di);
-  si = (uint16_t)(dx);
-L1a26:
-  { uint32_t r_ = CALL(random_below, 0x4); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  bx = (uint16_t)(ax);
-  bx = (uint16_t)((uint16_t)(bx + L16(-0x6)));
-  bx = (uint16_t)((uint16_t)(bx + bx));
-  ax = (uint16_t)(cs_w((uint16_t)(bx + 0x351)));
-  ax = (uint16_t)((uint16_t)(ax + 0x224));
-  { uint32_t r_ = CALL(create_design_in_slot, di, 0x9, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((uint16_t)(ax) == 0) goto L1ab4;
-L1a50:
-  bx = (uint16_t)(L16(-0x8));
-L1a53:
-  di = (uint16_t)((uint16_t)(di + 1));
-  bx = (uint16_t)((uint16_t)(bx + 0x8d));
-  if ((uint16_t)(bx) <= (uint16_t)(0x45d0)) goto L19a1;
-  di = (uint16_t)(0x9);
-  si = (uint16_t)(0x46ea);
-L1a66:
-  if ((uint8_t)((uint8_t)(drd8((uint16_t)(si + 0x1))) & (uint8_t)(0x2)) == 0) goto L1ad8;
-  bx = (uint16_t)((uint16_t)((uint16_t)drd16(0x14c) * (uint16_t)0xc0));
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a7f))) < (int8_t)(0xe)) goto L1ad8;
-  if ((uint16_t)(si) == (uint16_t)(0x46ea)) goto L1a92;
-  if ((uint8_t)((uint8_t)(drd8((uint16_t)(si - 0x8c))) & (uint8_t)(0x2)) != 0) goto L1ad8;
-  ax = (uint16_t)(drd16(0x82));
-  ax = (uint16_t)((uint16_t)(ax - drd16((uint16_t)(si - 0x8b))));
-  if ((uint16_t)(ax) <= (uint16_t)(0xf)) goto L1ad8;
-L1a92:
-  ax = (uint16_t)(cs_w(0x399));
-  ax = (uint16_t)((uint16_t)(ax + 0x224));
-  { uint32_t r_ = CALL(create_design_in_slot, di, 0x9, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((uint16_t)(ax) != 0) goto L1ad8;
-  if ((uint16_t)(di) != (uint16_t)(0x9)) goto L1abe;
-  bx = (uint16_t)(0x18);
-  goto L1ac1;
-L1ab4:
-  si = (uint16_t)((uint16_t)(si + 1));
-  if ((int16_t)(si) < (int16_t)(0x5)) goto L1a26;
-  goto L1a50;
-L1abe:
-  bx = (uint16_t)(0x19);
-L1ac1:
-  bx = (uint16_t)((uint16_t)(bx + bx));
-  ax = (uint16_t)(cs_w((uint16_t)(bx + 0x351)));
-  ax = (uint16_t)((uint16_t)(ax + 0x224));
-  { uint32_t r_ = CALL(create_design_in_slot, di, 0x13, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-L1ad8:
-  di = (uint16_t)((uint16_t)(di + 1));
-  si = (uint16_t)((uint16_t)(si + 0x8d));
-  if ((uint16_t)(si) <= (uint16_t)(0x4777)) goto L1a66;
-  if ((uint16_t)(drd16(0x417a)) == (uint16_t)(0x5)) goto L1b6c;
-  bx = (uint16_t)((uint16_t)((uint16_t)drd16(0x14c) * (uint16_t)0xc0));
-  L16(-0x90) = (uint16_t)(bx);
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(drd8((uint16_t)(bx + 0x5a6b))) << 8));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) & 0x1c)) << 8));
-  if ((uint8_t)((uint8_t)(ax >> 8)) <= (uint8_t)(0x4)) goto L1b6c;
-  if ((uint32_t)(drd32(0x41fd)) != (uint32_t)(0x0)) goto L1b6c;
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a83))) < (int8_t)(0x4)) goto L1b6c;
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a82))) < (int8_t)(0x5)) goto L1b6c;
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a81))) < (int8_t)(0x6)) goto L1b6c;
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a80))) < (int8_t)(0x6)) goto L1b6c;
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a7e))) < (int8_t)(0x6)) goto L1b6c;
-  di = (uint16_t)((uint16_t)(rt_bp - 0x8e));
-  si = (uint16_t)(0x417a);
-  ax = (uint16_t)(rt_ss);
-  es = ax;
-  SET32(cx, cx_h, 0x23);
-  while (cx != 0) { wr32(es, di, rd32(MEM_SEL_DGROUP, si)); di = (uint16_t)(di + 4); si = (uint16_t)(si + 4); cx--; }
-  wr8(es, di, rd8(MEM_SEL_DGROUP, si)); di = (uint16_t)(di + 1); si = (uint16_t)(si + 1);
-  L8(-0x12) = (uint8_t)((uint8_t)(L8(-0x12) | 0x2));
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x8e));
-  { uint32_t r_ = CALL(commit_design_to_slot_maybe, ax, 0x0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)(cs_w(0x385));
-  ax = (uint16_t)((uint16_t)(ax + 0x224));
-  { uint32_t r_ = CALL(create_design_in_slot, 0x0, 0x5, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-L1b6c:
+  enum { FRAME = 144, PRIVATEER_LIST = 14, MORPH_FREIGHTER_LIST = 8, MORPH_FREIGHTER_LISTS = 6, LISTS = 4, MORPH_LIST = 0, DESTROYER_LIST = 16, NEW_DESTROYER_LIST = 20,
+         B52_LIST = 24, FRIGATE_LIST = 26, BATTLESHIP_LIST = 27, NEW_BATTLESHIP_LIST = 31, BOMBER_LIST = 36, NUBIAN_LIST = 37 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  int8_t construction = 4;
+  for (uint16_t slot = AI0_FREIGHTER; slot <= AI0_FREIGHTER_LAST; slot++, construction += 3) {
+    if (!design_is_free(slot) || !has_tech(ANY, ANY, 2, construction, ANY, ANY) || (slot != AI0_FREIGHTER && !design_before_older_than(slot, 14))) continue;
+    if (me()->tech_levels[CONSTRUCTION] < 10) (void)ai0_design(slot, HULL_PRIVATEER, slot == AI0_FREIGHTER ? PRIVATEER_LIST : PRIVATEER_LIST + 1);
+    else (void)random_design(ai0_design, slot, HULL_META_MORPH, MORPH_FREIGHTER_LIST, MORPH_FREIGHTER_LISTS, TRIES);
+  }
+  if (design_is_free(AI0_RAIDER) && has_tech(2, 5, 6, 6, 6, ANY)) {
+    for (int16_t i = 0; i < TRIES; i++)
+      if (!ai0_design(AI0_RAIDER, HULL_NUBIAN, NUBIAN_LIST) && random_design(ai0_design, AI0_RAIDER, HULL_DESTROYER, DESTROYER_LIST, LISTS, 1)) break;
+  }
+  if (design_is_free(AI0_RAIDER_LAST) && has_tech(ANY, 14, 9, 8, 10, ANY) && !ai0_design(AI0_RAIDER_LAST, HULL_NUBIAN, NUBIAN_LIST))
+    (void)random_design(ai0_design, AI0_RAIDER_LAST, HULL_DESTROYER, NEW_DESTROYER_LIST, LISTS, TRIES);
+  for (uint16_t slot = AI0_WARSHIP; slot <= AI0_WARSHIP_LAST; slot++)
+    if (has_tech(6, 10, 9, 10, ANY, ANY) && slot_is_next(slot, AI0_WARSHIP, 12))
+      (void)random_design(ai0_design, slot, HULL_META_MORPH, (slot & 1) != 0 ? MORPH_LIST + LISTS : MORPH_LIST, LISTS, TRIES);
+  for (uint16_t slot = AI0_BATTLESHIP; slot <= AI0_BATTLESHIP_LAST; slot++)
+    if (has_tech(6, 15, 12, 12, 10, 4) && slot_is_next(slot, AI0_BATTLESHIP, 20))
+      (void)random_design(ai0_design, slot, HULL_BATTLESHIP, slot == AI0_BATTLESHIP ? BATTLESHIP_LIST : NEW_BATTLESHIP_LIST, LISTS, TRIES);
+  for (uint16_t slot = AI0_BOMBER; slot <= AI0_BOMBER_LAST; slot++)
+    if (has_tech(ANY, 14, ANY, ANY, ANY, ANY) && slot_is_next(slot, AI0_BOMBER, 15) && !ai0_design(slot, HULL_BATTLESHIP, BOMBER_LIST))
+      (void)ai0_design(slot, HULL_B52_BOMBER, slot == AI0_BOMBER ? B52_LIST : B52_LIST + 1);
+  if (own_ship_design(AI0_MINE_LAYER)->hull != HULL_FRIGATE && my_level() > 1 && own_ship_design(AI0_MINE_LAYER)->total_remaining == 0 && has_tech(6, ANY, 6, 6, 5, 4)) {
+    delete_design(AI0_MINE_LAYER);
+    (void)ai0_design(AI0_MINE_LAYER, HULL_FRIGATE, FRIGATE_LIST);
+  }
   FRAME_LEAVE();
-  return;
 }
 
-/* ai1_create_designs: 17:0x38b0 (Ghidra FUN_1080_38b0, alias fn_17_38b0), 895 bytes. ENTER 0x90,0; PUSH DI; PUSH SI.
- * FAR CDECL, no arguments, no result. The twin of 17:0x1730 for the type-1 player: builds designs in
- * the slots 8, 9, 10, 1, 0, 2, 12, 13, 14, 4 and 15 (in that order) of the record array DS:0x417a whose
- * bit 1 of byte +0x7c (DS:0x465e, 0x46eb, 0x4778, 0x4283, 0x41f6, 0x4310, 0x4892, 0x491f, 0x49ac,
- * 0x442a, 0x4a39) is set and (for all but slots 1 and 0) whose minimum levels (the player's bytes
- * DS:0x5a7e + 0xc0 * player and on, signed) are met, through 18:0x0000(slot | hull word << 16, 17:(table byte + 0x39d), the part list).
- * The slots 1, 0, 2 and 12 are also taken when the bit is clear but the dword +0x83 of the record
- * (DS:0x428a, 0x41fd, 0x4317, 0x4899) is 0; then the records of slots 1 (unless its first word DS:0x4207
- * is 0xb), 0 and 2 are copied to BP-0x8e, given bit 1 of byte +0x7c and handed to 18:0x0630(record,
- * slot) before the new design. */
+/* Can the design in a slot be replaced: is it free, or are there no ships of it? */
+static bool slot_is_unused(uint16_t slot) { return design_is_free(slot) || own_ship_design(slot)->total_remaining == 0; }
+
+/* ai1_create_designs: the new ship designs of a computer player of kind 1.
+ * Tag: 17:0x38b0 FUN_1080_38b0, FAR CDECL (the caller pushes a word that is not used); no result. */
 DECOMP(17, 0x38b0, ai1_create_designs, FAR_CDECL)
 void ai1_create_designs(void)
 {
-  __attribute__((unused)) uint16_t ax = 0, bx = 0, cx = 0, di = 0, dx = 0, si = 0, cx_h = 0;
-  __attribute__((unused)) uint16_t es = 0;
-  FRAME_ENTER_REGS(0x90, 2);
-  if ((uint8_t)((uint8_t)(drd8(0x465e)) & (uint8_t)(0x2)) == 0) goto L38ee;
-  bx = (uint16_t)((uint16_t)((uint16_t)drd16(0x14c) * (uint16_t)0xc0));
-  L16(-0x90) = (uint16_t)(bx);
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a80))) < (int8_t)(0x5)) goto L38ee;
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a81))) < (int8_t)(0x8)) goto L38ee;
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)(cs_b(0x436)));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(0) << 8));
-  ax = (uint16_t)((uint16_t)(ax + 0x39d));
-  { uint32_t r_ = CALL(create_design_in_slot, 0x8, 0xc, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-L38ee:
-  if ((uint8_t)((uint8_t)(drd8(0x46eb)) & (uint8_t)(0x2)) == 0) goto L3926;
-  bx = (uint16_t)((uint16_t)((uint16_t)drd16(0x14c) * (uint16_t)0xc0));
-  L16(-0x90) = (uint16_t)(bx);
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a80))) < (int8_t)(0x7)) goto L3926;
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a81))) < (int8_t)(0xb)) goto L3926;
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)(cs_b(0x439)));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(0) << 8));
-  ax = (uint16_t)((uint16_t)(ax + 0x39d));
-  { uint32_t r_ = CALL(create_design_in_slot, 0x9, 0xd, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-L3926:
-  if ((uint8_t)((uint8_t)(drd8(0x4778)) & (uint8_t)(0x2)) == 0) goto L3985;
-  bx = (uint16_t)((uint16_t)((uint16_t)drd16(0x14c) * (uint16_t)0xc0));
-  L16(-0x90) = (uint16_t)(bx);
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a7f))) < (int8_t)(0x5)) goto L3985;
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a82))) < (int8_t)(0x5)) goto L3985;
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a81))) < (int8_t)(0x4)) goto L3985;
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a80))) < (int8_t)(0x5)) goto L3985;
-  si = (uint16_t)(0);
-L3955:
-  { uint32_t r_ = CALL(random_below, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  bx = (uint16_t)(ax);
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)(cs_b((uint16_t)(bx + 0x42c))));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(0) << 8));
-  ax = (uint16_t)((uint16_t)(ax + 0x39d));
-  { uint32_t r_ = CALL(create_design_in_slot, 0xa, 0x6, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((uint16_t)(ax) != 0) goto L3985;
-  si = (uint16_t)((uint16_t)(si + 1));
-  if ((int16_t)(si) < (int16_t)(0x4)) goto L3955;
-L3985:
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(drd8(0x4283)) << 8));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) & 0x2)) << 8));
-  if ((uint8_t)((uint8_t)(ax >> 8)) != 0) goto L3996;
-  if ((uint32_t)(drd32(0x428a)) != (uint32_t)(0x0)) goto L39e7;
-L3996:
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(drd8(0x4283)) << 8));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) & 0x2)) << 8));
-  if ((uint8_t)((uint8_t)(ax >> 8)) != 0) goto L39ce;
-  if ((uint16_t)(drd16(0x4207)) == (uint16_t)(0xb)) goto L39ce;
-  di = (uint16_t)((uint16_t)(rt_bp - 0x8e));
-  si = (uint16_t)(0x4207);
-  ax = (uint16_t)(rt_ss);
-  es = ax;
-  SET32(cx, cx_h, 0x23);
-  while (cx != 0) { wr32(es, di, rd32(MEM_SEL_DGROUP, si)); di = (uint16_t)(di + 4); si = (uint16_t)(si + 4); cx--; }
-  wr8(es, di, rd8(MEM_SEL_DGROUP, si)); di = (uint16_t)(di + 1); si = (uint16_t)(si + 1);
-  L8(-0x12) = (uint8_t)((uint8_t)(L8(-0x12) | 0x2));
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x8e));
-  { uint32_t r_ = CALL(commit_design_to_slot_maybe, ax, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-L39ce:
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)(cs_b(0x42a)));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(0) << 8));
-  ax = (uint16_t)((uint16_t)(ax + 0x39d));
-  { uint32_t r_ = CALL(create_design_in_slot, 0x1, 0xf, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-L39e7:
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(drd8(0x41f6)) << 8));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) & 0x2)) << 8));
-  if ((uint8_t)((uint8_t)(ax >> 8)) != 0) goto L39f8;
-  if ((uint32_t)(drd32(0x41fd)) != (uint32_t)(0x0)) goto L3a42;
-L39f8:
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(drd8(0x41f6)) << 8));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) & 0x2)) << 8));
-  if ((uint8_t)((uint8_t)(ax >> 8)) != 0) goto L3a29;
-  di = (uint16_t)((uint16_t)(rt_bp - 0x8e));
-  si = (uint16_t)(0x417a);
-  ax = (uint16_t)(rt_ss);
-  es = ax;
-  SET32(cx, cx_h, 0x23);
-  while (cx != 0) { wr32(es, di, rd32(MEM_SEL_DGROUP, si)); di = (uint16_t)(di + 4); si = (uint16_t)(si + 4); cx--; }
-  wr8(es, di, rd8(MEM_SEL_DGROUP, si)); di = (uint16_t)(di + 1); si = (uint16_t)(si + 1);
-  L8(-0x12) = (uint8_t)((uint8_t)(L8(-0x12) | 0x2));
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x8e));
-  { uint32_t r_ = CALL(commit_design_to_slot_maybe, ax, 0x0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-L3a29:
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)(cs_b(0x42b)));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(0) << 8));
-  ax = (uint16_t)((uint16_t)(ax + 0x39d));
-  { uint32_t r_ = CALL(create_design_in_slot, 0x0, 0x5, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-L3a42:
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(drd8(0x4310)) << 8));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) & 0x2)) << 8));
-  if ((uint8_t)((uint8_t)(ax >> 8)) != 0) goto L3a53;
-  if ((uint32_t)(drd32(0x4317)) != (uint32_t)(0x0)) goto L3ab5;
-L3a53:
-  bx = (uint16_t)((uint16_t)((uint16_t)drd16(0x14c) * (uint16_t)0xc0));
-  L16(-0x90) = (uint16_t)(bx);
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a81))) < (int8_t)(0x7)) goto L3ab5;
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a82))) < (int8_t)(0x4)) goto L3ab5;
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(drd8(0x4310)) << 8));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) & 0x2)) << 8));
-  if ((uint8_t)((uint8_t)(ax >> 8)) != 0) goto L3a9c;
-  di = (uint16_t)((uint16_t)(rt_bp - 0x8e));
-  si = (uint16_t)(0x4294);
-  ax = (uint16_t)(rt_ss);
-  es = ax;
-  SET32(cx, cx_h, 0x23);
-  while (cx != 0) { wr32(es, di, rd32(MEM_SEL_DGROUP, si)); di = (uint16_t)(di + 4); si = (uint16_t)(si + 4); cx--; }
-  wr8(es, di, rd8(MEM_SEL_DGROUP, si)); di = (uint16_t)(di + 1); si = (uint16_t)(si + 1);
-  L8(-0x12) = (uint8_t)((uint8_t)(L8(-0x12) | 0x2));
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x8e));
-  { uint32_t r_ = CALL(commit_design_to_slot_maybe, ax, 0x2); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-L3a9c:
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)(cs_b(0x43b)));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(0) << 8));
-  ax = (uint16_t)((uint16_t)(ax + 0x39d));
-  { uint32_t r_ = CALL(create_design_in_slot, 0x2, 0x16, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-L3ab5:
-  if ((uint8_t)((uint8_t)(drd8(0x4892)) & (uint8_t)(0x2)) != 0) goto L3ac4;
-  if ((uint32_t)(drd32(0x4899)) != (uint32_t)(0x0)) goto L3af5;
-L3ac4:
-  bx = (uint16_t)((uint16_t)((uint16_t)drd16(0x14c) * (uint16_t)0xc0));
-  L16(-0x90) = (uint16_t)(bx);
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a81))) < (int8_t)(0x4)) goto L3af5;
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a83))) < (int8_t)(0x4)) goto L3af5;
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)(cs_b(0x438)));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(0) << 8));
-  ax = (uint16_t)((uint16_t)(ax + 0x39d));
-  { uint32_t r_ = CALL(create_design_in_slot, 0xc, 0xb, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-L3af5:
-  if ((uint8_t)((uint8_t)(drd8(0x491f)) & (uint8_t)(0x2)) == 0) goto L3b34;
-  bx = (uint16_t)((uint16_t)((uint16_t)drd16(0x14c) * (uint16_t)0xc0));
-  L16(-0x90) = (uint16_t)(bx);
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a7f))) < (int8_t)(0x8)) goto L3b34;
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a82))) < (int8_t)(0x7)) goto L3b34;
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a81))) < (int8_t)(0x6)) goto L3b34;
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)(cs_b(0x437)));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(0) << 8));
-  ax = (uint16_t)((uint16_t)(ax + 0x39d));
-  { uint32_t r_ = CALL(create_design_in_slot, 0xd, 0x12, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-L3b34:
-  if ((uint8_t)((uint8_t)(drd8(0x49ac)) & (uint8_t)(0x2)) == 0) goto L3b7a;
-  bx = (uint16_t)((uint16_t)((uint16_t)drd16(0x14c) * (uint16_t)0xc0));
-  L16(-0x90) = (uint16_t)(bx);
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a7f))) < (int8_t)(0xb)) goto L3b7a;
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a82))) < (int8_t)(0xc)) goto L3b7a;
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a81))) < (int8_t)(0xf)) goto L3b7a;
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a80))) < (int8_t)(0x9)) goto L3b7a;
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)(cs_b(0x437)));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(0) << 8));
-  ax = (uint16_t)((uint16_t)(ax + 0x39d));
-  { uint32_t r_ = CALL(create_design_in_slot, 0xe, 0x12, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-L3b7a:
-  if ((uint8_t)((uint8_t)(drd8(0x442a)) & (uint8_t)(0x2)) == 0) goto L3bd9;
-  bx = (uint16_t)((uint16_t)((uint16_t)drd16(0x14c) * (uint16_t)0xc0));
-  L16(-0x90) = (uint16_t)(bx);
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a7f))) < (int8_t)(0x5)) goto L3bd9;
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a82))) < (int8_t)(0x6)) goto L3bd9;
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a81))) < (int8_t)(0xd)) goto L3bd9;
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a80))) < (int8_t)(0x7)) goto L3bd9;
-  si = (uint16_t)(0);
-L3ba9:
-  { uint32_t r_ = CALL(random_below, 0x4); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  bx = (uint16_t)(ax);
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)(cs_b((uint16_t)(bx + 0x432))));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(0) << 8));
-  ax = (uint16_t)((uint16_t)(ax + 0x39d));
-  { uint32_t r_ = CALL(create_design_in_slot, 0x4, 0x9, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((uint16_t)(ax) != 0) goto L3bd9;
-  si = (uint16_t)((uint16_t)(si + 1));
-  if ((int16_t)(si) < (int16_t)(0x5)) goto L3ba9;
-L3bd9:
-  if ((uint8_t)((uint8_t)(drd8(0x4a39)) & (uint8_t)(0x2)) == 0) goto L3c2b;
-  bx = (uint16_t)((uint16_t)((uint16_t)drd16(0x14c) * (uint16_t)0xc0));
-  L16(-0x90) = (uint16_t)(bx);
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a7f))) < (int8_t)(0x5)) goto L3c2b;
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a82))) < (int8_t)(0x6)) goto L3c2b;
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a81))) < (int8_t)(0xd)) goto L3c2b;
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a80))) < (int8_t)(0x7)) goto L3c2b;
-  si = (uint16_t)(0);
-L3c08:
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)(cs_b(0x436)));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(0) << 8));
-  ax = (uint16_t)((uint16_t)(ax + 0x39d));
-  { uint32_t r_ = CALL(create_design_in_slot, 0xf, 0xc, ax, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((uint16_t)(ax) != 0) goto L3c2b;
-  si = (uint16_t)((uint16_t)(si + 1));
-  if ((int16_t)(si) < (int16_t)(0x5)) goto L3c08;
-L3c2b:
+  enum { FRAME = 144, COLONY_LIST = 0, FRIGATE_LIST = 1, DESTROYER_LIST = 2, BATTLESHIP_LIST = 8, BATTLESHIP_LISTS = 4, ROGUE_LIST = 12, BOMBER_LIST = 13,
+         MINE_LAYER_LIST = 14, GALLEON_LIST = 15, MINER_LIST = 17 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  if (design_is_free(AI1_FREIGHTER) && has_tech(ANY, ANY, 5, 8, ANY, ANY)) (void)ai1_design(AI1_FREIGHTER, HULL_ROGUE, ROGUE_LIST);
+  if (design_is_free(AI1_FREIGHTER_LAST) && has_tech(ANY, ANY, 7, 11, ANY, ANY)) (void)ai1_design(AI1_FREIGHTER_LAST, HULL_GALLEON, GALLEON_LIST);
+  if (design_is_free(AI1_DESTROYER) && has_tech(ANY, 5, 5, 4, 5, ANY)) (void)random_design(ai1_design, AI1_DESTROYER, HULL_DESTROYER, DESTROYER_LIST, 1, 4);
+  if (slot_is_unused(COLONY_SHIP)) {
+    if (!design_is_free(COLONY_SHIP) && own_ship_design(COLONY_SHIP)->hull != HULL_PRIVATEER) delete_design(COLONY_SHIP);
+    (void)ai1_design(COLONY_SHIP, HULL_COLONY_SHIP, COLONY_LIST);
+  }
+  if (slot_is_unused(AI1_SCOUT)) {
+    if (!design_is_free(AI1_SCOUT)) delete_design(AI1_SCOUT);
+    (void)ai1_design(AI1_SCOUT, HULL_FRIGATE, FRIGATE_LIST);
+  }
+  if (slot_is_unused(AI1_MINER) && has_tech(ANY, ANY, ANY, 7, 4, ANY)) {
+    if (!design_is_free(AI1_MINER)) delete_design(AI1_MINER);
+    (void)ai1_design(AI1_MINER, HULL_MINER, MINER_LIST);
+  }
+  if (slot_is_unused(AI1_MINE_LAYER) && has_tech(ANY, ANY, ANY, 4, ANY, 4)) (void)ai1_design(AI1_MINE_LAYER, HULL_PRIVATEER, MINE_LAYER_LIST);
+  if (design_is_free(AI1_BOMBER) && has_tech(ANY, 8, ANY, 6, 7, ANY)) (void)ai1_design(AI1_BOMBER, HULL_STEALTH_BOMBER, BOMBER_LIST);
+  if (design_is_free(AI1_BOMBER_LAST) && has_tech(ANY, 11, 9, 15, 12, ANY)) (void)ai1_design(AI1_BOMBER_LAST, HULL_STEALTH_BOMBER, BOMBER_LIST);
+  if (design_is_free(AI1_BATTLESHIP) && has_tech(ANY, 5, 7, 13, 6, ANY))
+    (void)random_design(ai1_design, AI1_BATTLESHIP, HULL_BATTLESHIP, BATTLESHIP_LIST, BATTLESHIP_LISTS, TRIES);
+  if (design_is_free(AI1_ROGUE) && has_tech(ANY, 5, 7, 13, 6, ANY))
+    for (int16_t i = 0; i < TRIES && !ai1_design(AI1_ROGUE, HULL_ROGUE, ROGUE_LIST); i++) {}
   FRAME_LEAVE();
-  return;
 }
 
-/* ai0_fleet_orders: 17:0x1b70 (Ghidra FUN_1080_1b70, alias fn_17_1b70), 1412 bytes. ENTER 0x22,0; PUSH DI; PUSH SI.
- * FAR CDECL (fleet [BP+6], a far pointer), AX = 0xffff or 0. Decides what one fleet of the type-0 player does:
- * checks the distance (8:0xbc50) from the fleet to its last waypoint (an 18-byte record copied from the
- * waypoint list +0x64 to BP-0x1e), sums the ship counts of the fleet with 17:0x20f4-style loops, compares
- * them with the thresholds DS:0x5340 to 0x5343 and the cursor value DS:0x4c30, then either queues an order
- * (18:0x0750, 18:0x2664, 18:0x3bb4, 18:0x07ee, 18:0x457a), picks a target planet with the callbacks
- * 17:0x2154 / 0x216c / 0x2252 / 18:0x3be2 / 17:0x3c82 through 18:0x3854 / 18:0x39f6 / 18:0x3922 (called with
- * far function pointers 17:cb), or does nothing (AX 0). Returns 0xffff when 18:0x2664 refused the order. */
+/* ---- orders for a fleet ---- */
+
+static void select_fleet(const struct Fleet *fleet) { CALL(select_object, OBJECT_FLEET, fleet->id); }
+static void store_selected_fleet(void) { CALL(fleet_record_io, WHOLE_RECORD, DS_CURRENT_FLEET); }
+static uint16_t waypoint_task(const struct Fleet *fleet, uint16_t n) { return FLEET_WAYPOINT(fleet->waypoints, n)->flags & WAYPOINT_TASK_MASK; }
+static bool is_under_way(const struct Fleet *fleet) { return (int16_t)fleet->waypoint_count > 1; }
+/* Is the fleet under way to a target of this kind (WAYPOINT_TARGET_*)? */
+static bool heads_for(const struct Fleet *fleet, uint16_t target_kind)
+{
+  return is_under_way(fleet) && (FLEET_WAYPOINT(fleet->waypoints, 1)->flags & WAYPOINT_TARGET_MASK) == target_kind;
+}
+/* The planet where the fleet is or, when it is under way, goes to. */
+static uint16_t planet_ahead(const struct Fleet *fleet)
+{
+  if (!is_under_way(fleet)) return fleet->planet_id;
+  return heads_for(fleet, WAYPOINT_TARGET_PLANET) ? FLEET_WAYPOINT(fleet->waypoints, 1)->target_id : PLANET_NONE;
+}
+/* Take the waypoints away. */
+static void stop_fleet(const struct Fleet *fleet)
+{
+  select_fleet(fleet);
+  selected_fleet()->waypoint_count = 1;
+  FAR_AT(struct WaypointListHdr, selected_fleet()->waypoints)->count = 1;
+  store_selected_fleet();
+}
+static void give_task_here(const struct Fleet *fleet, uint16_t task)
+{
+  enum { FOR_EVER = 5 /* years to lay mines */ };
+  select_fleet(fleet);
+  struct Waypoint *here = selected_waypoint(0);
+  here->flags = (uint16_t)((here->flags & ~WAYPOINT_TASK_MASK) | task);
+  if (task == WAYPOINT_TASK_LAY_MINES) here->cargo_orders[0] = here->cargo_orders[1] = FOR_EVER;
+  store_selected_fleet();
+}
+/* Fill in where a new waypoint is and what to do there (order: warp and task). The top bits of the flags and all other fields stay as they are, and that is what
+ * the stack held when the caller did not clear the waypoint. */
+enum { ATTACK_WARP = 4 << WAYPOINT_WARP_SHIFT, WARP_6 = 6 << WAYPOINT_WARP_SHIFT, WAYPOINT_KEPT_BITS = 57344 };
+static void aim_waypoint(struct Waypoint *waypoint, uint16_t target_kind, uint16_t target_id, uint32_t place, uint16_t order)
+{
+  waypoint->x = (uint16_t)place;
+  waypoint->y = (uint16_t)(place >> 16);
+  waypoint->target_id = target_id;
+  waypoint->flags = (uint16_t)((waypoint->flags & WAYPOINT_KEPT_BITS) | WAYPOINT_FLAG_1000 | target_kind | order);
+}
+static void aim_at_planet(struct Waypoint *waypoint, uint16_t planet_id, uint16_t order)
+{
+  aim_waypoint(waypoint, WAYPOINT_TARGET_PLANET, planet_id, planet_position(planet_id), order);
+}
+static struct Waypoint *cleared_waypoint(void) { return memset(&BP_LOCAL(struct Waypoint, WAYPOINT_AT), 0, sizeof(struct Waypoint)); }
+static uint16_t send_to_waypoint(uint32_t fleet, uint16_t after_last) { return CALL16(set_fleet_destination, ARG32(fleet), bp_near(WAYPOINT_AT), after_last); }
+/* A cleared waypoint at a planet where all colonists are dropped. */
+static struct Waypoint *invasion_waypoint(uint16_t planet_id, uint16_t warp)
+{
+  struct Waypoint *waypoint = cleared_waypoint();
+  aim_at_planet(waypoint, planet_id, warp | WAYPOINT_TASK_TRANSPORT);
+  waypoint->cargo_orders[CARGO_COLONISTS] = ORDER_UNLOAD_ALL << ORDER_TYPE_SHIFT;
+  return waypoint;
+}
+static void load_colonists(const struct Fleet *fleet, uint16_t amount)
+{
+  CALL(move_cargo, OBJECT_PLANET, fleet->planet_id, OBJECT_FLEET, fleet->id, CARGO_COLONISTS, amount);
+  CALL(fleet_record_io, fleet->id, DS_CURRENT_FLEET);
+}
+/* The best planet to attack, seen from a planet; when the computer players are allied, first one of the others. 0 = none. */
+static uint32_t planet_to_attack(uint32_t from)
+{
+  uint32_t target = computers_allied() ? CALL(best_planet_by, ARG32(from), ARG32(FN_cb_score_human_planet_by_distance)) : 0;
+  if (target == 0) target = CALL(best_planet_by, ARG32(from), ARG32(FN_cb_score_planet_by_distance));
+  return target;
+}
+/* Has the roll of the dice for a fleet that is `times` as strong as it needs to be come out right? */
+static bool strong_and_lucky(int16_t strength, int16_t times, int16_t chance) { return g_ai_threshold_0 * times < strength && CALLS(random_below, 10) < chance; }
+
+/* How many of `carried` colonists to land on a planet of somebody else; 0 = it is no use. */
+static int32_t colonists_to_land(const struct Planet *planet, int32_t carried)
+{
+  enum { DEFENSE_SHIFT = 12, COLONISTS_PER_UNIT = 400, MOST = 30000 };
+  uint16_t estimate = planet->population_estimate_maybe;
+  int32_t leak = idiv32(mul32(-1 - (estimate >> DEFENSE_SHIFT), 18), 4) + 100; /* percent */
+  int32_t needed = idiv32((estimate & POPULATION_ESTIMATE_MASK) * COLONISTS_PER_UNIT, leak);
+  bool worth_it = needed < idiv32(carried, 5) || (needed < 200 && carried > 350) || (needed < 10 && carried > 150);
+  if (!worth_it) return 0;
+  int32_t land = idiv32(carried, 2), safe = idiv32(mul32(needed, 5), 4);
+  if (land < safe) land = safe;
+  if (land > carried) land = carried;
+  return land > MOST ? MOST : land;
+}
+
+/* ai0_fleet_orders: what a fleet with warships or bombers of a computer player of kind 0 does next.
+ * Tag: 17:0x1b70 FUN_1080_1b70, FAR CDECL (fleet: far pointer); AX = 0xffff when it got a new target that could not be stored, else 0.
+ * A fleet on its way to a planet goes on, unless that planet is its own by now. At an own starbase it waits until it is strong enough, then it loads
+ * colonists and attacks. At a foreign planet a strong fleet lands them; a weak one goes home. */
 DECOMP(17, 0x1b70, ai0_fleet_orders, FAR_CDECL)
-uint16_t ai0_fleet_orders(uint32_t fleet)
+uint16_t ai0_fleet_orders(uint32_t fleet_far)
 {
-  __attribute__((unused)) uint16_t ax = 0, bx = 0, cx = 0, di = 0, dx = 0, si = 0, ax_h = 0, cx_h = 0, dx_h = 0;
-  __attribute__((unused)) uint16_t es = 0;
-  __attribute__((unused)) uint16_t ds = MEM_SEL_DGROUP;
-  uint16_t t3 = 0, t4 = 0, t12 = 0, t13 = 0, t14 = 0, t15 = 0, t16 = 0, t19 = 0, t20 = 0, t21 = 0, t22 = 0, t23 = 0, t24 = 0, t25 = 0, t26 = 0, t27 = 0, t28 = 0, t29 = 0, t30 = 0, t31 = 0, t32 = 0, t33 = 0, t36 = 0;
-  uint32_t st0 = 0, t17 = 0;
-  FRAME_ENTER_REGS(0x22, 2);
-  bx = (uint16_t)fleet;
-  es = (uint16_t)(fleet >> 16);
-  if ((int16_t)(rd16(es, (uint16_t)(bx + 0x62))) <= (int16_t)(0x1)) goto L1c23;
-  ax = (uint16_t)(rd16(es, (uint16_t)(bx + 0x64)));
-  dx = (uint16_t)(rd16(es, (uint16_t)(bx + 0x66)));
-  ax = (uint16_t)((uint16_t)(ax + 0x16));
-  di = (uint16_t)((uint16_t)(rt_bp - 0x1e));
-  si = (uint16_t)(ax);
-  es = rt_ss;
-  ds = dx;
-  SET32(cx, cx_h, 0x4);
-  while (cx != 0) { wr32(es, di, rd32(ds, si)); di = (uint16_t)(di + 4); si = (uint16_t)(si + 4); cx--; }
-  wr16(es, di, rd16(ds, si)); di = (uint16_t)(di + 2); si = (uint16_t)(si + 2);
-  bx = (uint16_t)fleet;
-  es = (uint16_t)(fleet >> 16);
-  { uint32_t r_ = CALL(distance_squared, (uint16_t)(rd32(es, (uint16_t)(bx + 0x8))), (uint16_t)((rd32(es, (uint16_t)(bx + 0x8))) >> 16), (uint16_t)(L32(-0x1e)), (uint16_t)((L32(-0x1e)) >> 16)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  dx = (uint16_t)((uint16_t)(dx | dx));
-  if ((int16_t)(dx) < 0) goto L1bcc;
-  if ((int16_t)(dx) > 0) goto L1bc1;
-  if ((uint16_t)(ax) <= (uint16_t)(0xf424)) goto L1bcc;
-L1bc1:
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(L8(-0x17)) << 8));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) & 0xf)) << 8));
-  if ((uint8_t)((uint8_t)(ax >> 8)) == (uint8_t)(0x2)) goto L1c23;
-L1bcc:
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(L8(-0x17)) << 8));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) & 0xf)) << 8));
-  if ((uint8_t)((uint8_t)(ax >> 8)) == (uint8_t)(0x2)) goto L20ee;
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(L8(-0x17)) << 8));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) & 0xf)) << 8));
-  if ((uint8_t)((uint8_t)(ax >> 8)) != (uint8_t)(0x1)) goto L1c23;
-  { uint32_t r_ = CALL(planet_by_id, L16(-0x1a)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  si = (uint16_t)(ax);
-  L16(-0x2) = (uint16_t)(dx);
-  dx = (uint16_t)((uint16_t)(dx | ax));
-  if ((uint16_t)(dx) == 0) goto L20ee;
-  es = L16(-0x2);
-  if ((uint16_t)(rd16(es, (uint16_t)(si + 0x2))) == (uint16_t)(0xffff)) goto L1c18;
-  ax = (uint16_t)(drd16(0x14c));
-  if ((uint16_t)(rd16(es, (uint16_t)(si + 0x2))) != (uint16_t)(ax)) goto L20ee;
-  if ((uint8_t)((uint8_t)(rd8(es, (uint16_t)(si + 0x5))) & (uint8_t)(0x2)) != 0) goto L20ee;
-L1c18:
-  ax = (uint16_t)(drd16(0x82));
-  if ((uint16_t)(rd16(es, (uint16_t)(si + 0x32))) != (uint16_t)(ax)) goto L20ee;
-L1c23:
-  di = (uint16_t)(0);
-  ax = (uint16_t)((uint16_t)fleet);
-  dx = (uint16_t)((uint16_t)(fleet >> 16));
-  ax = (uint16_t)((uint16_t)(ax + 0x10));
-  bx = (uint16_t)(ax);
-  L16(-0x4) = (uint16_t)(dx);
-  L16(-0x2) = (uint16_t)(0x4);
-  cx = (uint16_t)(L16(-0x2));
-  es = L16(-0x4);
-L1c3e:
-  si = (uint16_t)(bx);
-  bx = (uint16_t)((uint16_t)(bx + 0x2));
-  di = (uint16_t)((uint16_t)(di + rd16(es, si)));
-  t3 = cx;
-  cx = (uint16_t)((uint16_t)(t3 - 1));
-  if ((uint16_t)(t3) != (uint16_t)(1)) goto L1c3e;
-  L16(-0x8) = (uint16_t)(di);
-  ax = (uint16_t)((uint16_t)fleet);
-  dx = (uint16_t)((uint16_t)(fleet >> 16));
-  ax = (uint16_t)((uint16_t)(ax + 0x18));
-  bx = (uint16_t)(ax);
-  ds = dx;
-  cx = (uint16_t)(0x2);
-L1c5c:
-  si = (uint16_t)(bx);
-  bx = (uint16_t)((uint16_t)(bx + 0x2));
-  ax = (uint16_t)(rd16(ds, si));
-  ax = (uint16_t)((uint16_t)(ax + ax));
-  di = (uint16_t)((uint16_t)(di + ax));
-  t4 = cx;
-  cx = (uint16_t)((uint16_t)(t4 - 1));
-  if ((uint16_t)(t4) != (uint16_t)(1)) goto L1c5c;
-  /* ds = ss */
-  bx = (uint16_t)fleet;
-  es = (uint16_t)(fleet >> 16);
-  si = (uint16_t)(rd16(es, (uint16_t)(bx + 0x1e)));
-  si = (uint16_t)((uint16_t)(si + rd16(es, (uint16_t)(bx + 0x20))));
-  wr8(es, (uint16_t)(bx + 0x5), (uint8_t)(rd8(es, (uint16_t)(bx + 0x5)) | 0x80));
-  { uint32_t r_ = CALL(select_object, 0x2, rd16(es, bx)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  bx = (uint16_t)fleet;
-  es = (uint16_t)(fleet >> 16);
-  if ((uint16_t)(rd16(es, (uint16_t)(bx + 0x6))) != (uint16_t)(0xffff)) goto L1ca4;
-  { uint32_t r_ = CALL(send_fleet_to_enemy_planet, bx, es, 0x96); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  goto L20ee;
-L1ca4:
-  { uint32_t r_ = CALL(planet_by_id, rd16(es, (uint16_t)(bx + 0x6))); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  L16(-0x4) = (uint16_t)(ax);
-  L16(-0x2) = (uint16_t)(dx);
-  ax = (uint16_t)(drd16(0x14c));
-  bx = L16(-0x4);
-  es = L16(-0x2);
-  if ((uint16_t)(rd16(es, (uint16_t)(bx + 0x2))) != (uint16_t)(ax)) goto L1dd6;
-  if ((uint8_t)((uint8_t)(rd8(es, (uint16_t)(bx + 0x5))) & (uint8_t)(0x2)) == 0) goto L1dd6;
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)(drd8(0x5340)));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(0) << 8));
-  if ((int16_t)(ax) > (int16_t)(di)) goto L1d64;
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)(drd8(0x5342)));
-  if ((int16_t)(ax) > (int16_t)(si)) goto L1d64;
-  if ((int32_t)(drd32(0x4c30)) <= (int32_t)(0xbb8)) goto L1d00;
-  st0 = 0xa;
-L1cef:
-  SET32(ax, ax_h, drd32(0x4c30));
-  SET32(cx, cx_h, st0);
-  SET32(dx, dx_h, ((int32_t)E32(ax, ax_h) < 0) ? 0xffffffffu : 0);
-  { uint32_t a_ = E32(ax, ax_h), d_ = E32(dx, dx_h); idiv32_(&a_, &d_, E32(cx, cx_h), 0x1cf7); SET32(ax, ax_h, a_); SET32(dx, dx_h, d_); }
-  L32(-0x8) = (uint32_t)(E32(ax, ax_h));
-  goto L1d27;
-L1d00:
-  if ((int32_t)(drd32(0x4c30)) <= (int32_t)(0x7d0)) goto L1d10;
-  st0 = 0xf;
-  goto L1cef;
-L1d10:
-  if ((int32_t)(drd32(0x4c30)) <= (int32_t)(0x3e8)) goto L1d20;
-  st0 = 0x14;
-  goto L1cef;
-L1d20:
-  SET32(ax, ax_h, 0);
-  L32(-0x8) = (uint32_t)(E32(ax, ax_h));
-L1d27:
-  if ((int16_t)(L16(-0x6)) < (int16_t)(0x0)) goto L1ff1;
-  if ((int16_t)(L16(-0x6)) > (int16_t)(0x0)) goto L1d37;
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((uint16_t)(ax) == 0) goto L1ff1;
-L1d37:
-  bx = (uint16_t)fleet;
-  es = (uint16_t)(fleet >> 16);
-  { uint32_t r_ = CALL(move_cargo, 0x1, rd16(es, (uint16_t)(bx + 0x6)), 0x2, rd16(es, bx), 0x3, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  bx = (uint16_t)fleet;
-  es = (uint16_t)(fleet >> 16);
-  { uint32_t r_ = CALL(fleet_record_io, rd16(es, bx), 0x4b8c); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  goto L1ff1;
-L1d64:
-  bx = (uint16_t)((uint16_t)((uint16_t)drd16(0x14c) * (uint16_t)0xc0));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(drd8((uint16_t)(bx + 0x5a6b))) << 8));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) & 0x1c)) << 8));
-  if ((uint8_t)((uint8_t)(ax >> 8)) <= (uint8_t)(0x4)) goto L20ee;
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)(drd8(0x5340)));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(0) << 8));
-  ax = (uint16_t)((uint16_t)(ax + ax));
-  if ((int16_t)(ax) < (int16_t)(di)) goto L1d8a;
-  if ((int16_t)(di) < (int16_t)(0x3c)) goto L20ee;
-L1d8a:
-  { uint32_t r_ = CALL(random_below, 0xa); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  if ((int16_t)(ax) < (int16_t)(0x5)) goto L1ff1;
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)(drd8(0x5340)));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(0) << 8));
-  cx = (uint16_t)(ax);
-  ax = (uint16_t)((uint16_t)(ax + ax));
-  ax = (uint16_t)((uint16_t)(ax + cx));
-  if ((int16_t)(ax) >= (int16_t)(di)) goto L1dbb;
-  { uint32_t r_ = CALL(random_below, 0xa); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  if ((int16_t)(ax) < (int16_t)(0x7)) goto L1ff1;
-L1dbb:
-  if ((int16_t)(di) <= (int16_t)(0x78)) goto L20ee;
-  { uint32_t r_ = CALL(random_below, 0xa); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  if ((int16_t)(ax) >= (int16_t)(0x7)) goto L20ee;
-  goto L1ff1;
-L1dd6:
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)(drd8(0x5341)));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(0) << 8));
-  if ((int16_t)(ax) > (int16_t)(di)) goto L1f86;
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)(drd8(0x5343)));
-  if ((int16_t)(ax) > (int16_t)(si)) goto L1f86;
-  if ((uint16_t)(rd16(es, (uint16_t)(bx + 0x2))) == (uint16_t)(0xffff)) goto L1ff1;
-  ax = (uint16_t)(drd16(0x14c));
-  if ((uint16_t)(rd16(es, (uint16_t)(bx + 0x2))) != (uint16_t)(ax)) goto L1e16;
-  if ((int32_t)(rd32(es, (uint16_t)(bx + 0x28))) <= (int32_t)(0x3e8)) goto L1ff1;
-  cx = (uint16_t)(0x5);
-  ax = (uint16_t)(rd16(es, (uint16_t)(bx + 0x28)));
-  dx = ((int16_t)ax < 0) ? 0xffff : 0;
-  { uint16_t a_ = ax, d_ = dx; idiv16_(&a_, &d_, cx, 0x1e11); ax = a_; dx = d_; }
-  goto L1d37;
-L1e16:
-  if ((uint16_t)(rd16(es, (uint16_t)(bx + 0x2))) == (uint16_t)(ax)) goto L20ee;
-  bx = (uint16_t)fleet;
-  es = (uint16_t)(fleet >> 16);
-  SET32(ax, ax_h, rd32(es, (uint16_t)(bx + 0x58)));
-  dx = (uint16_t)(rd16(es, (uint16_t)(bx + 0x5a)));
-  L32(-0xc) = (uint32_t)(E32(ax, ax_h));
-  bx = (uint16_t)(0xffff);
-  cx = (uint16_t)(bx);
-  si = L16(-0x4);
-  es = L16(-0x2);
-  di = (uint16_t)(rd16(es, (uint16_t)(si + 0x12)));
-  si = (uint16_t)(di);
-  di = (uint16_t)((uint16_t)((uint16_t)di >> 12));
-  t12 = cx; t13 = di;
-  cx = (uint16_t)((uint16_t)(t12 - t13));
-  t14 = ((uint16_t)(t12) < (uint16_t)(t13)) ? 1 : 0;
-  t15 = bx; t16 = 0x0;
-  bx = (uint16_t)((uint16_t)(t15 - t16 - t14));
-  L16(-0x22) = (uint16_t)(ax);
-  L16(-0x20) = (uint16_t)(dx);
-  SET32(ax, ax_h, (((uint32_t)(bx) << 16) | (uint16_t)(cx)));
-  SET32(cx, cx_h, 0x12);
-  { uint32_t a_ = E32(ax, ax_h), d_; imul32_(&a_, &d_, E32(cx, cx_h)); SET32(ax, ax_h, a_); SET32(dx, dx_h, d_); }
-  SET32(cx, cx_h, 0x4);
-  SET32(dx, dx_h, ((int32_t)E32(ax, ax_h) < 0) ? 0xffffffffu : 0);
-  { uint32_t a_ = E32(ax, ax_h), d_ = E32(dx, dx_h); idiv32_(&a_, &d_, E32(cx, cx_h), 0x1e5d); SET32(ax, ax_h, a_); SET32(dx, dx_h, d_); }
-  SET32(ax, ax_h, (uint32_t)(E32(ax, ax_h) + 0x64));
-  t17 = E32(ax, ax_h);
-  ax = (uint16_t)(si);
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) & 0xf)) << 8));
-  cx = (uint16_t)(0x190);
-  { uint32_t p_ = (uint32_t)ax * (uint32_t)cx; ax = (uint16_t)p_; dx = (uint16_t)(p_ >> 16); }
-  SET32(ax, ax_h, (((uint32_t)(dx) << 16) | (uint16_t)(ax)));
-  SET32(cx, cx_h, t17);
-  SET32(dx, dx_h, ((int32_t)E32(ax, ax_h) < 0) ? 0xffffffffu : 0);
-  { uint32_t a_ = E32(ax, ax_h), d_ = E32(dx, dx_h); idiv32_(&a_, &d_, E32(cx, cx_h), 0x1e7a); SET32(ax, ax_h, a_); SET32(dx, dx_h, d_); }
-  L32(-0x8) = (uint32_t)(E32(ax, ax_h));
-  dx = (uint16_t)(L16(-0x6));
-  si = (uint16_t)(ax);
-  di = (uint16_t)(dx);
-  SET32(ax, ax_h, L32(-0x22));
-  SET32(cx, cx_h, 0x5);
-  SET32(dx, dx_h, ((int32_t)E32(ax, ax_h) < 0) ? 0xffffffffu : 0);
-  { uint32_t a_ = E32(ax, ax_h), d_ = E32(dx, dx_h); idiv32_(&a_, &d_, E32(cx, cx_h), 0x1e94); SET32(ax, ax_h, a_); SET32(dx, dx_h, d_); }
-  SET32(dx, dx_h, E32(ax, ax_h));
-  SET32(dx, dx_h, (uint32_t)((uint32_t)E32(dx, dx_h) >> 16));
-  if ((int16_t)(di) < (int16_t)(dx)) goto L1ed1;
-  if ((int16_t)(di) > (int16_t)(dx)) goto L1ea8;
-  if ((uint16_t)(si) < (uint16_t)(ax)) goto L1ed1;
-L1ea8:
-  if ((int32_t)(L32(-0x8)) >= (int32_t)(0xc8)) goto L1ebc;
-  if ((int32_t)(L32(-0xc)) > (int32_t)(0x15e)) goto L1ed1;
-L1ebc:
-  if ((int32_t)(L32(-0x8)) >= (int32_t)(0xa)) goto L20ee;
-  if ((int32_t)(L32(-0xc)) <= (int32_t)(0x96)) goto L20ee;
-L1ed1:
-  bx = (uint16_t)fleet;
-  es = (uint16_t)(fleet >> 16);
-  SET32(ax, ax_h, rd32(es, (uint16_t)(bx + 0x58)));
-  SET32(cx, cx_h, 0x2);
-  SET32(dx, dx_h, ((int32_t)E32(ax, ax_h) < 0) ? 0xffffffffu : 0);
-  { uint32_t a_ = E32(ax, ax_h), d_ = E32(dx, dx_h); idiv32_(&a_, &d_, E32(cx, cx_h), 0x1ee1); SET32(ax, ax_h, a_); SET32(dx, dx_h, d_); }
-  SET32(dx, dx_h, E32(ax, ax_h));
-  SET32(dx, dx_h, (uint32_t)((uint32_t)E32(dx, dx_h) >> 16));
-  cx = (uint16_t)(L16(-0x8));
-  bx = (uint16_t)(L16(-0x6));
-  si = (uint16_t)(cx);
-  di = (uint16_t)(bx);
-  t19 = cx; t20 = cx;
-  cx = (uint16_t)((uint16_t)(t19 + t20));
-  t21 = ((uint16_t)(cx) < (uint16_t)(t19)) ? 1 : 0;
-  t22 = bx; t23 = bx;
-  bx = (uint16_t)((uint16_t)(t22 + t23 + t21));
-  t24 = cx; t25 = cx;
-  cx = (uint16_t)((uint16_t)(t24 + t25));
-  t26 = ((uint16_t)(cx) < (uint16_t)(t24)) ? 1 : 0;
-  t27 = bx; t28 = bx;
-  bx = (uint16_t)((uint16_t)(t27 + t28 + t26));
-  t29 = cx; t30 = si;
-  cx = (uint16_t)((uint16_t)(t29 + t30));
-  t31 = ((uint16_t)(cx) < (uint16_t)(t29)) ? 1 : 0;
-  t32 = bx; t33 = di;
-  bx = (uint16_t)((uint16_t)(t32 + t33 + t31));
-  si = (uint16_t)(ax);
-  di = (uint16_t)(dx);
-  SET32(ax, ax_h, (((uint32_t)(bx) << 16) | (uint16_t)(cx)));
-  SET32(cx, cx_h, 0x4);
-  SET32(dx, dx_h, ((int32_t)E32(ax, ax_h) < 0) ? 0xffffffffu : 0);
-  { uint32_t a_ = E32(ax, ax_h), d_ = E32(dx, dx_h); idiv32_(&a_, &d_, E32(cx, cx_h), 0x1f10); SET32(ax, ax_h, a_); SET32(dx, dx_h, d_); }
-  SET32(dx, dx_h, E32(ax, ax_h));
-  SET32(dx, dx_h, (uint32_t)((uint32_t)E32(dx, dx_h) >> 16));
-  if ((int16_t)(di) > (int16_t)(dx)) goto L1f28;
-  if ((int16_t)(di) < (int16_t)(dx)) goto L1f24;
-  if ((uint16_t)(si) >= (uint16_t)(ax)) goto L1f28;
-L1f24:
-  di = (uint16_t)(dx);
-  si = (uint16_t)(ax);
-L1f28:
-  bx = (uint16_t)fleet;
-  es = (uint16_t)(fleet >> 16);
-  if ((int16_t)(di) < (int16_t)(rd16(es, (uint16_t)(bx + 0x5a)))) goto L1f41;
-  if ((int16_t)(di) > (int16_t)(rd16(es, (uint16_t)(bx + 0x5a)))) goto L1f39;
-  if ((uint16_t)(si) <= (uint16_t)(rd16(es, (uint16_t)(bx + 0x58)))) goto L1f41;
-L1f39:
-  di = (uint16_t)(rd16(es, (uint16_t)(bx + 0x5a)));
-  si = (uint16_t)(rd16(es, (uint16_t)(bx + 0x58)));
-L1f41:
-  L16(-0xc) = (uint16_t)(si);
-  L16(-0xa) = (uint16_t)(di);
-  di = (uint16_t)((uint16_t)(di | di));
-  if ((int16_t)(di) < 0) goto L1f5b;
-  if ((int16_t)(di) > 0) goto L1f53;
-  if ((uint16_t)(si) <= (uint16_t)(0x7530)) goto L1f5b;
-L1f53:
-  L32(-0xc) = (uint32_t)(0x7530);
-L1f5b:
-  bx = L16(-0x4);
-  es = L16(-0x2);
-  t36 = rd16(es, bx);
-  bx = (uint16_t)fleet;
-  es = (uint16_t)(fleet >> 16);
-  { uint32_t r_ = CALL(land_colonists, rd16(es, bx), t36, L16(-0xc)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  bx = (uint16_t)fleet;
-  es = (uint16_t)(fleet >> 16);
-  { uint32_t r_ = CALL(fleet_record_io, rd16(es, bx), 0x4b8c); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  goto L20ee;
-L1f86:
-  { uint32_t r_ = CALL(clear_fleet_task, (uint16_t)(fleet), (uint16_t)((fleet) >> 16), 0x0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  bx = (uint16_t)((uint16_t)((uint16_t)drd16(0x14c) * (uint16_t)0xc0));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(drd8((uint16_t)(bx + 0x5a6b))) << 8));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) & 0x1c)) << 8));
-  if ((uint8_t)((uint8_t)(ax >> 8)) <= (uint8_t)(0x4)) goto L202c;
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)(drd8(0x5340)));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(0) << 8));
-  ax = (uint16_t)((uint16_t)(ax + ax));
-  if ((int16_t)(ax) >= (int16_t)(di)) goto L1fc2;
-  { uint32_t r_ = CALL(random_below, 0xa); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  if ((int16_t)(ax) < (int16_t)(0x5)) goto L1ff1;
-L1fc2:
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)(drd8(0x5340)));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(0) << 8));
-  ax = (uint16_t)((uint16_t)((uint16_t)ax << 2));
-  if ((int16_t)(ax) >= (int16_t)(di)) goto L1fdd;
-  { uint32_t r_ = CALL(random_below, 0xa); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  if ((int16_t)(ax) < (int16_t)(0x7)) goto L1ff1;
-L1fdd:
-  if ((int16_t)(di) <= (int16_t)(0x78)) goto L202c;
-  { uint32_t r_ = CALL(random_below, 0xa); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  if ((int16_t)(ax) >= (int16_t)(0x7)) goto L202c;
-L1ff1:
-  if ((uint8_t)((uint8_t)(drd8(0x80)) & (uint8_t)(0x10)) == 0) goto L200c;
-  { uint32_t r_ = CALL(best_planet_by, (uint16_t)(L32(-0x4)), (uint16_t)((L32(-0x4)) >> 16), 0x2252, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  goto L200f;
-L200c:
-  ax = (uint16_t)(0);
-  dx = ((int16_t)ax < 0) ? 0xffff : 0;
-L200f:
-  si = (uint16_t)(ax);
-  L16(-0x6) = (uint16_t)(dx);
-  ax = (uint16_t)(dx);
-  ax = (uint16_t)((uint16_t)(ax | si));
-  if ((uint16_t)(ax) != 0) goto L2043;
-  { uint32_t r_ = CALL(best_planet_by, (uint16_t)(L32(-0x4)), (uint16_t)((L32(-0x4)) >> 16), 0x216c, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  goto L203b;
-L202c:
-  { uint32_t r_ = CALL(nearest_planet_that, (uint16_t)(L32(-0x4)), (uint16_t)((L32(-0x4)) >> 16), 0x3be2, SEG_SEL(18)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-L203b:
-  si = (uint16_t)(ax);
-  L16(-0x6) = (uint16_t)(dx);
-L2043:
-  ax = (uint16_t)(dx);
-  ax = (uint16_t)((uint16_t)(ax | si));
-  if ((uint16_t)(ax) == 0) goto L2080;
-  es = dx;
-  di = (uint16_t)(rd16(es, si));
-  di = (uint16_t)((uint16_t)((uint16_t)di << 4));
-  bx = drd16(0x1600);
-  es = drd16(0x1602);
-  wr8(es, (uint16_t)(bx + di + 0xa), (uint8_t)(rd8(es, (uint16_t)(bx + di + 0xa)) | 0x80));
-  es = L16(-0x6);
-  ax = (uint16_t)(rd16(es, si));
-  L16(-0x1a) = (uint16_t)(ax);
-  ax = (uint16_t)(L16(-0x18));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) & 0xf1)) << 8));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) | 0x1)) << 8));
-  L16(-0x18) = (uint16_t)(ax);
-  bx = (uint16_t)(rd16(es, si));
-  bx = (uint16_t)((uint16_t)((uint16_t)bx << 2));
-  ax = (uint16_t)(drd16((uint16_t)(bx + 0x31ba)));
-  dx = (uint16_t)(drd16((uint16_t)(bx + 0x31bc)));
-  goto L20b8;
-L2080:
-  { uint32_t r_ = CALL(nearest_fleet_that, (uint16_t)(fleet), (uint16_t)((fleet) >> 16), 0x2154, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  si = (uint16_t)(ax);
-  L16(-0x2) = (uint16_t)(dx);
-  dx = (uint16_t)((uint16_t)(dx | ax));
-  if ((uint16_t)(dx) == 0) goto L20ee;
-  es = L16(-0x2);
-  ax = (uint16_t)(rd16(es, si));
-  L16(-0x1a) = (uint16_t)(ax);
-  ax = (uint16_t)(L16(-0x18));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) & 0xf2)) << 8));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) | 0x2)) << 8));
-  L16(-0x18) = (uint16_t)(ax);
-  ax = (uint16_t)(rd16(es, (uint16_t)(si + 0x8)));
-  dx = (uint16_t)(rd16(es, (uint16_t)(si + 0xa)));
-L20b8:
-  L16(-0x1e) = (uint16_t)(ax);
-  L16(-0x1c) = (uint16_t)(dx);
-  L8(-0x18) = (uint8_t)((uint8_t)(L8(-0x18) & 0xf0));
-  L8(-0x17) = (uint8_t)((uint8_t)(L8(-0x17) | 0x10));
-  ax = (uint16_t)(L16(-0x18));
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)ax & 0x4f)));
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)ax | 0x40)));
-  L16(-0x18) = (uint16_t)(ax);
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x1e));
-  { uint32_t r_ = CALL(set_fleet_destination, (uint16_t)(fleet), (uint16_t)((fleet) >> 16), ax, 0x0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((uint16_t)(ax) != 0) goto L20ee;
-  ax = (uint16_t)(0xffff);
+  enum { FRAME = 34, NEXT_AT = -30, CHASE_LIMIT = 250 * 250, ENEMY_RANGE = 150, STRONG = 120, FAIR = 60 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  struct Fleet *fleet = FAR_AT(struct Fleet, fleet_far);
+  struct Waypoint *next = &BP_LOCAL(struct Waypoint, NEXT_AT);
+  bool attack = false;
+  uint16_t result = 0;
+  if (is_under_way(fleet)) {
+    memcpy(next, FLEET_WAYPOINT(fleet->waypoints, 1), sizeof *next);
+    int32_t distance = (int32_t)CALL(distance_squared, ARG32(fleet->xy), next->x, next->y);
+    uint16_t kind = next->flags & WAYPOINT_TARGET_MASK;
+    if (kind == WAYPOINT_TARGET_FLEET && distance <= CHASE_LIMIT) goto done;
+    if (kind == WAYPOINT_TARGET_PLANET) {
+      uint32_t there = CALL(planet_by_id, next->target_id);
+      if (there == 0) goto done;
+      const struct Planet *target = FAR_AT(struct Planet, there);
+      if (target->owner != OWNER_NONE && (target->owner != g_current_player || has_starbase(target))) goto done;
+      if (target->turn != g_current_turn) goto done;
+    }
+  }
+  int16_t strength = warship_strength(fleet), bombers = (int16_t)(fleet->ship_count[AI0_BOMBER] + fleet->ship_count[AI0_BOMBER_LAST]);
+  fleet->flags |= FLEET_FLAG_ORDERED;
+  select_fleet(fleet);
+  if (fleet->planet_id == PLANET_NONE) {
+    CALL(send_fleet_to_enemy_planet, ARG32(fleet_far), ENEMY_RANGE);
+    goto done;
+  }
+  uint32_t planet_far = CALL(planet_by_id, fleet->planet_id);
+  const struct Planet *planet = FAR_AT(struct Planet, planet_far);
+  if (planet->owner == g_current_player && has_starbase(planet)) {
+    if (g_ai_threshold_0 <= strength && g_ai_threshold_2 <= bombers) {
+      int32_t there = colonists_of(cursor_planet());
+      int32_t amount = there > 3000 ? idiv32(there, 10) : there > 2000 ? idiv32(there, 15) : there > 1000 ? idiv32(there, 20) : 0;
+      if (amount > 0) load_colonists(fleet, (uint16_t)amount);
+    } else {
+      if (my_level() <= 1 || (g_ai_threshold_0 * 2 >= strength && strength < FAIR)) goto done;
+      if (CALLS(random_below, 10) >= 5 && !strong_and_lucky(strength, 3, 7) && (strength <= STRONG || CALLS(random_below, 10) >= 7)) goto done;
+    }
+    attack = true;
+  } else if (g_ai_threshold_1 <= strength && g_ai_threshold_3 <= bombers) {
+    if (planet->owner == g_current_player) {
+      if (colonists_of(planet) > 1000) load_colonists(fleet, (uint16_t)idiv16((int16_t)(uint16_t)planet->surface_cargo[CARGO_COLONISTS], 5));
+    } else if (planet->owner != OWNER_NONE) {
+      int32_t land = colonists_to_land(planet, (int32_t)fleet->cargo[CARGO_COLONISTS]);
+      if (land != 0) {
+        CALL(land_colonists, fleet->id, planet->id, (uint16_t)land);
+        CALL(fleet_record_io, fleet->id, DS_CURRENT_FLEET);
+      }
+      goto done;
+    }
+    attack = true;
+  } else {
+    CALL(clear_fleet_task, ARG32(fleet_far), 0);
+    attack = my_level() > 1 && (strong_and_lucky(strength, 2, 5) || strong_and_lucky(strength, 4, 7) || (strength > STRONG && CALLS(random_below, 10) < 7));
+  }
+  uint32_t target = attack ? planet_to_attack(planet_far) : CALL(nearest_planet_that, ARG32(planet_far), ARG32(FN_cb_own_planet_with_starbase));
+  if (target != 0) {
+    uint16_t id = FAR_AT(struct Planet, target)->id;
+    planet_info(id)->attack_worth |= WORTH_TAKEN;
+    aim_at_planet(next, id, ATTACK_WARP);
+  } else {
+    target = CALL(nearest_fleet_that, ARG32(fleet_far), ARG32(FN_cb_owner_not_current_player));
+    if (target == 0) goto done;
+    const struct Fleet *enemy = FAR_AT(struct Fleet, target);
+    aim_waypoint(next, WAYPOINT_TARGET_FLEET, enemy->id, enemy->xy, ATTACK_WARP);
+  }
+  if (CALL16(set_fleet_destination, ARG32(fleet_far), bp_near(NEXT_AT), 0) == 0) result = 0xffff;
+done:
   FRAME_LEAVE();
-  return ax;
-L20ee:
-  ax = (uint16_t)(0);
-  FRAME_LEAVE();
-  return ax;
+  return result;
 }
 
-/* ai0_turn: 17:0x0462 (Ghidra FUN_1080_0462, alias fn_17_0462), 4813 bytes. ENTER 0x92,0; PUSH DI; PUSH SI.
- * FAR CDECL (buf [BP+6], a near pointer to the 0x100-byte scratch buffer of 17:0x0000), no result. The turn of
- * the type-0 computer player: sets the thresholds DS:0x5340 to 0x5343 from the turn DS:0x82, asks 18:0x5d3c
- * for the best ship designs of each kind, builds new designs (17:0x1730), scores the planets (info array
- * DS:0x1600, +0x9 / +0xa / +0x1 / +0x3), walks the planet pointer array DS:0x1608 to queue colony and
- * production orders (18:0x2732, 9:0x2a74, 26:0x0100 / 0x0810) and then walks the fleets: for each fleet of
- * the player it picks the order for it (17:0x1b70, 17:0x20f4, 18:0x2db2, 18:0x2e90, 18:0x098a, 18:0x4510,
- * 18:0x3bb4, 18:0x2664, ...). Finishes with 18:0x59ba and 21:0x1e2a. All locals are BP_LOCAL slots: the
- * callees see their addresses and the diff compares the doubles' hash of them. */
+/* ---- what both turns do ---- */
+
+/* How many warships and bombers a fleet needs to attack (g_ai_threshold_0 and _2) and to go on when it has lost some (_1 and _3): more as the game goes on. */
+static void set_attack_strength(int16_t warships)
+{
+  enum { MOST_WARSHIPS = 50, MOST_BOMBERS = 12, MOST_BOMBERS_LEFT = 3 };
+  if (g_current_turn > 130) warships = (int16_t)((g_current_turn - 120) / 20 + warships);
+  if (warships > MOST_WARSHIPS) warships = MOST_WARSHIPS;
+  g_ai_threshold_0 = (uint8_t)warships;
+  g_ai_threshold_1 = (uint8_t)(warships / 2);
+  int16_t bombers = g_current_turn > 115 ? (int16_t)((g_current_turn - 100) / 22 + 6) : 6;
+  if (bombers > MOST_BOMBERS) bombers = MOST_BOMBERS;
+  g_ai_threshold_2 = (uint8_t)bombers;
+  g_ai_threshold_3 = (uint8_t)(bombers / 2 - 1 > MOST_BOMBERS_LEFT ? MOST_BOMBERS_LEFT : bombers / 2 - 1);
+}
+/* After how many turns a design is out of date. */
+static uint16_t design_life(void) { return g_current_turn < 120 ? 50 : g_current_turn < 200 ? 70 : 100; }
+/* The mask of the design slots first to last. */
+static uint16_t slots(uint16_t first, uint16_t last) { return (uint16_t)((2u << last) - (1u << first)); }
+/* The number of ships of some designs; the word at newest_at becomes the newest of them (or NO_DESIGN), and OUTDATED_AT notes the old ones. */
+static int16_t count_ships(uint16_t first, uint16_t last, uint16_t life, int16_t newest_at)
+{
+  return CALLS(design_range_summary_maybe, first, last, life, bp_near(newest_at), bp_near(OUTDATED_AT));
+}
+
+/* The production queue is in g_production_list while it is open: does it have a ship already? */
+static bool ship_is_queued(void)
+{
+  uint32_t queue = g_production_list;
+  for (uint16_t n = 0; n < FAR_AT(struct ProdQueueHdr, queue)->count; n++) {
+    uint32_t entry = PROD_QUEUE_ENTRY(queue, n);
+    if (prod_entry_class(entry) == PROD_CLASS_SHIP && prod_entry_item(entry) < STARBASE_DESIGN_BASE) return true;
+  }
+  return false;
+}
+static void queue_ships(uint16_t design, uint16_t quantity)
+{
+  enum { QUEUE_END = 1 };
+  CALL(queue_production, design, quantity, PROD_CLASS_SHIP, QUEUE_END);
+}
+/* Work out what the planet can spend beyond its queue; false = the queue takes all of something. */
+static bool budget_beyond_queue(uint32_t planet)
+{
+  CALL(planet_budget, ARG32(planet), bp_near(BUDGET_AT));
+  CALL(queue_cost, ARG32(planet), bp_near(SPENT_AT));
+  uint32_ua *budget = &BP_LOCAL(uint32_ua, BUDGET_AT), *spent = &BP_LOCAL(uint32_ua, SPENT_AT);
+  for (uint16_t i = 0; i < 4; i++) {
+    budget[i] -= spent[i];
+    if ((int32_t)budget[i] < 0) return false;
+  }
+  return true;
+}
+/* Take the cost of a ship (or three fifths of it) from the budget; false = there is not enough. The cost comes into the frame at cost_at. */
+static bool pay_for_ship(uint16_t design, int16_t cost_at, bool three_fifths)
+{
+  CALL(design_cost_words_maybe, g_current_player, (uint16_t)(DS_DEFAULT_SHIP_DESIGNS + design * sizeof(struct ShipDesign)), MEM_SEL_DGROUP, bp_near(cost_at));
+  uint32_ua *budget = &BP_LOCAL(uint32_ua, BUDGET_AT);
+  const uint16_ua *cost = &BP_LOCAL(uint16_ua, cost_at);
+  for (uint16_t i = 0; i < 4; i++) {
+    budget[i] -= three_fifths ? (uint16_t)(cost[i] * 3) / 5 : cost[i];
+    if ((int32_t)budget[i] < 0) return false;
+  }
+  return true;
+}
+/* Up to five more ships of a design while there are fewer than `wanted`; false = the planet can pay no more. */
+static bool keep_in_stock(uint32_t planet, uint16_t design, int16_t wanted, int16_t cost_at, uint16_t *queued)
+{
+  enum { MOST_AT_ONCE = 5 };
+  if (design == NO_DESIGN || own_ship_design(design)->total_remaining >= (uint16_t)wanted) return true;
+  if (!budget_beyond_queue(planet)) return false;
+  for (int16_t i = 0; i < MOST_AT_ONCE; i++) {
+    if (!pay_for_ship(design, cost_at, false)) return false;
+    *queued = 1;
+    queue_ships(design, 1);
+  }
+  return true;
+}
+/* Perhaps some mine layers: the more the first own fleet at the planet has already, the less likely. */
+static bool queue_mine_layers(uint16_t planet_id, uint16_t design, uint16_t quantity, uint16_t odds_when_many)
+{
+  int16_t have = 0;
+  uint32_t at;
+  for (int16_t n = 0; have == 0 && (at = fleet_at(n)) != 0; n++) {
+    const struct Fleet *fleet = FAR_AT(struct Fleet, at);
+    if (fleet->planet_id == planet_id && fleet_ships(fleet, design) > 0 && fleet->owner == g_current_player) have = fleet_ships(fleet, design);
+  }
+  if (have >= 10 && (have >= 17 || CALL16(random_below, odds_when_many) != 0)) return false;
+  if (CALL16(random_below, (uint16_t)(have * 2 + 1)) != 0) return false;
+  queue_ships(design, quantity);
+  return true;
+}
+/* The first own fleet at a planet with enough warships to attack, or NULL. */
+static const struct Fleet *attack_fleet_at(uint16_t planet_id)
+{
+  uint32_t at;
+  for (int16_t n = 0; (at = fleet_at(n)) != 0; n++) {
+    const struct Fleet *fleet = FAR_AT(struct Fleet, at);
+    if (fleet->planet_id == planet_id && fleet->owner == g_current_player && fleet_meets_ship_threshold(at, 2) != 0) return fleet;
+  }
+  return NULL;
+}
+/* Select a planet and open its production queue; false = the queue has a ship already and is closed again. */
+static bool open_ship_queue(const struct Planet *planet, uint16_t scratch)
+{
+  CALL(select_object, OBJECT_PLANET, planet->id);
+  CALL(production_open_queue, scratch);
+  if (!ship_is_queued()) return true;
+  CALL(production_close_queue, 0);
+  return false;
+}
+/* The first own planet with a starbase, where freighters start from. Without one it is 0 or, with `or_last`, the last own planet. */
+static uint32_t home_planet(bool or_last)
+{
+  uint32_t at, last = 0;
+  for (int16_t n = 0; n < (int16_t)g_object_ptr_count; n++) {
+    at = own_planet_entry((uint16_t)n);
+    if (at == 0 || has_starbase(FAR_AT(struct Planet, at))) return at;
+    last = at;
+  }
+  return or_last ? last : 0;
+}
+/* Send a freighter off from the hub it belongs to, or from the home planet. */
+static void send_freighter(uint32_t fleet, uint32_t home)
+{
+  const struct FreightHubList *list = freight_hubs();
+  for (int16_t n = 0; n < list->count; n++) {
+    const struct FreightHub *hub = &list->hubs[n];
+    int16_t k = 0;
+    while (k < hub->fleet_count && hub->fleet_ids[k] != FAR_AT(struct Fleet, fleet)->id) k++;
+    if (k >= hub->fleet_count) continue;
+    uint32_t planet = CALL(planet_by_id, hub->planet_id);
+    if (planet != 0) home = planet;
+    break;
+  }
+  CALL(order_freighter, ARG32(fleet), ARG32(home));
+}
+static void add_to_chain(uint32_t *chain, uint32_t fleet)
+{
+  FAR_AT(struct Fleet, fleet)->next = *chain;
+  *chain = fleet;
+}
+
+/* ---- the turn of kind 0 ---- */
+
+/* The newest design of each group (or NO_DESIGN), what there is of them and what is wanted. */
+struct Ai0Plan {
+  uint16_t scratch, raider, freighter, bomber, warship, battleship;
+  int16_t freighters, colonizers;
+  bool wants_colony_ship;
+};
+enum { AI0_RAIDER_AT = -24, AI0_FREIGHTER_AT = -26, AI0_BOMBER_AT = -28, AI0_WARSHIP_AT = -30, AI0_BATTLESHIP_AT = -32, AI0_COLONIZERS_AT = -34, AI0_COST_AT = -64 };
+
+static void ai0_count_ships(struct Ai0Plan *plan)
+{
+  uint16_t life = design_life();
+  memset(&BP_LOCAL(uint8_t, OUTDATED_AT), 0, FLEET_DESIGN_SLOTS);
+  (void)count_ships(AI0_RAIDER, AI0_RAIDER_LAST, life, AI0_RAIDER_AT);
+  for (uint16_t slot = AI0_RAIDER; slot <= AI0_RAIDER_LAST; slot++) /* a nubian is never out of date */
+    if (!design_is_free(slot) && own_ship_design(slot)->hull == HULL_NUBIAN) BP_LOCAL(uint8_t, OUTDATED_AT + slot) = 0;
+  plan->freighters = count_ships(AI0_FREIGHTER, AI0_FREIGHTER_LAST, life, AI0_FREIGHTER_AT);
+  (void)count_ships(AI0_BOMBER, AI0_BOMBER_LAST, life, AI0_BOMBER_AT);
+  (void)count_ships(AI0_WARSHIP, AI0_WARSHIP_LAST, life, AI0_WARSHIP_AT);
+  (void)count_ships(AI0_BATTLESHIP, AI0_BATTLESHIP_LAST, (uint16_t)(life * 3) / 2, AI0_BATTLESHIP_AT);
+  plan->raider = BP_LOCAL(uint16_ua, AI0_RAIDER_AT);
+  plan->freighter = BP_LOCAL(uint16_ua, AI0_FREIGHTER_AT);
+  plan->bomber = BP_LOCAL(uint16_ua, AI0_BOMBER_AT);
+  plan->warship = BP_LOCAL(uint16_ua, AI0_WARSHIP_AT);
+  plan->battleship = BP_LOCAL(uint16_ua, AI0_BATTLESHIP_AT);
+}
+
+/* Split the outdated ships off the fleets, and then the mine layers, the colony ships and the freighters. */
+static void ai0_split_fleets(void)
+{
+  enum { CHOSEN_AT = -16, CHOSEN = 2 };
+  static const uint8_t groups[][2] = {{AI0_MINE_LAYER, AI0_MINE_LAYER}, {COLONY_SHIP, COLONY_SHIP}, {AI0_FREIGHTER, AI0_FREIGHTER_LAST}};
+  CALL(split_fleets_by_design_maybe, bp_near(OUTDATED_AT));
+  for (uint16_t i = 0; i < sizeof groups / sizeof groups[0]; i++) {
+    uint8_t *chosen = &BP_LOCAL(uint8_t, CHOSEN_AT);
+    memset(chosen, 0, FLEET_DESIGN_SLOTS);
+    memset(chosen + groups[i][0], CHOSEN, (size_t)(groups[i][1] - groups[i][0] + 1));
+    CALL(split_fleets_by_design_maybe, bp_near(CHOSEN_AT));
+  }
+}
+
+/* Note what the known planets of the others are worth: more people and a starbase make them a better target. */
+static void ai0_rate_planets(void)
+{
+  enum { PEOPLE_PER_POINT = 250, MOST_POINTS = 6 };
+  uint32_t at;
+  for (uint16_t n = 0; (at = known_planet_at(n)) != 0; n++) {
+    const struct Planet *planet = FAR_AT(struct Planet, at);
+    if (planet->owner == g_current_player || planet->owner == OWNER_NONE) continue;
+    uint16_t worth = (planet->population_estimate_maybe & POPULATION_ESTIMATE_MASK) / PEOPLE_PER_POINT + 1;
+    if (worth > MOST_POINTS) worth = MOST_POINTS;
+    planet_info(planet->id)->attack_worth = (uint8_t)(worth + has_starbase(planet));
+    planet_info(planet->id)->fleet_bound = 1;
+  }
+}
+
+/* Colony ships for a planet; a big one builds more at a time when the player's level is higher. */
+static bool ai0_queue_colony_ships(uint32_t planet, const struct Ai0Plan *plan)
+{
+  if (!plan->wants_colony_ship && (plan->colonizers > 25 || CALL16(random_below, (uint16_t)(freight_hubs()->count * 8)) != 0)) return false;
+  if (g_current_turn < 5) return false;
+  if (g_current_turn <= 20) queue_ships(COLONY_SHIP, 1);
+  queue_ships(COLONY_SHIP, 1);
+  int32_t colonists = colonists_of(FAR_AT(struct Planet, planet));
+  int32_t growth = mul32(CALLS(race_growth_rate, g_current_player), colonists);
+  int16_t resources = CALLS(planet_resources_per_year, ARG32(planet), g_current_player);
+  if (growth > 2300 && resources > 35 && my_level() > 0) {
+    queue_ships(COLONY_SHIP, 1);
+    if (growth > 3600 && resources > 50 && my_level() > 1) queue_ships(COLONY_SHIP, 1);
+  }
+  return true;
+}
+
+/* What a planet with a starbase builds. The first thing it cannot pay for, or bombers for a fleet that waits for them, end the list. */
+static void ai0_build_ships(uint32_t planet_far, const struct Ai0Plan *plan)
+{
+  enum { MUCH = 5000 };
+  const struct Planet *planet = FAR_AT(struct Planet, planet_far);
+  if (!open_ship_queue(planet, plan->scratch)) return;
+  uint16_t queued = 0;
+  int16_t wanted = (int16_t)me()->planet_count / 8, hubs = (int16_t)(freight_hubs()->count * 4);
+  if (wanted < hubs) wanted = hubs;
+  if (plan->freighter != NO_DESIGN &&
+      ((int16_t)(uint16_t)(wanted * 8) / 10 > plan->freighters || (plan->freighters < wanted && CALL16(random_below, 3) == 0))) {
+    queue_ships(plan->freighter, 1);
+    queued = 1;
+  }
+  if (ai0_queue_colony_ships(planet_far, plan)) queued = 1;
+  if (own_ship_design(AI0_MINE_LAYER)->hull == HULL_FRIGATE && CALL16(random_below, 4) == 0 && queue_mine_layers(planet->id, AI0_MINE_LAYER, 4, 10)) queued = 1;
+
+  /* Kept as it is: a planet is rich when it has much of the first two minerals but not of the third. */
+  const uint32_t *minerals = planet->surface_cargo;
+  bool rich = (int32_t)minerals[CARGO_IRONIUM] >= MUCH && (int32_t)minerals[CARGO_BORANIUM] >= MUCH && (int32_t)minerals[CARGO_GERMANIUM] < MUCH;
+  if (plan->bomber != NO_DESIGN) {
+    const struct Fleet *fleet = attack_fleet_at(planet->id);
+    if (fleet != NULL && (int16_t)(fleet->ship_count[AI0_BOMBER] + fleet->ship_count[AI0_BOMBER_LAST]) < g_ai_threshold_2) {
+      queue_ships(plan->bomber, rich ? 6 : 4);
+      queued = 1;
+      goto close;
+    }
+  }
+  if (plan->warship != NO_DESIGN && (own_ship_design(plan->warship)->total_remaining < (uint16_t)((int16_t)g_planet_count_in_game / 7 + 6) || CALL16(random_below, 2) != 0)) {
+    uint16_t design = plan->battleship != NO_DESIGN && CALL16(random_below, 2) == 0 ? plan->battleship : plan->warship;
+    if (!budget_beyond_queue(planet_far)) goto close;
+    if (pay_for_ship(design, AI0_COST_AT, true)) {
+      queue_ships(design, rich ? 5 : 1);
+      queued = 1;
+    }
+  }
+  (void)keep_in_stock(planet_far, plan->raider, (int16_t)((int16_t)g_planet_count_in_game / 12 + 8), AI0_COST_AT, &queued);
+close:
+  CALL(production_close_queue, queued);
+}
+
+/* Is there something for the mine layers of a fleet to do, or do they go to another planet first? True = the fleet has its order. */
+static bool ai0_order_mine_layer(uint32_t at)
+{
+  const struct Fleet *fleet = FAR_AT(struct Fleet, at);
+  if (fleet_ships(fleet, AI0_MINE_LAYER) >= 7 && CALL16(random_below, 5) == 0) {
+    uint16_t planet = CALL16(random_planet_within, ARG32(fleet->xy), 105, 1);
+    if (planet != PLANET_NONE && fleet->planet_id != planet) {
+      CALL(clear_fleet_task, ARG32(at), 1);
+      aim_at_planet(&BP_LOCAL(struct Waypoint, WAYPOINT_AT), planet, ATTACK_WARP);
+      (void)send_to_waypoint(at, 0);
+      return false;
+    }
+  }
+  if (waypoint_task(fleet, 0) != WAYPOINT_TASK_NONE) return false;
+  give_task_here(fleet, WAYPOINT_TASK_LAY_MINES);
+  return true;
+}
+/* A warfleet stops laying mines; note the planet it is at or goes to as taken. */
+static void ai0_look_at_warfleet(uint32_t at)
+{
+  const struct Fleet *fleet = FAR_AT(struct Fleet, at);
+  if (waypoint_task(fleet, 0) == WAYPOINT_TASK_LAY_MINES) CALL(clear_fleet_task, ARG32(at), 1);
+  uint16_t slot = AI0_WARSHIP;
+  while (slot <= AI0_BATTLESHIP_LAST && fleet_ships(fleet, slot) <= 0) slot++;
+  if (slot > AI0_BATTLESHIP_LAST) return;
+  uint16_t planet = heads_for(fleet, WAYPOINT_TARGET_PLANET) ? planet_ahead(fleet) : fleet->planet_id;
+  if (planet != PLANET_NONE && planet_info(planet)->attack_worth != 0) planet_info(planet)->attack_worth |= WORTH_TAKEN;
+}
+/* Stop an empty freighter that is at or bound for a planet that is not the player's own. */
+static void ai0_look_at_freighter(uint32_t at)
+{
+  const struct Fleet *fleet = FAR_AT(struct Fleet, at);
+  uint16_t id = is_under_way(fleet) && waypoint_task(fleet, 0) != WAYPOINT_TASK_NONE ? fleet->planet_id : planet_ahead(fleet);
+  if (id == PLANET_NONE) return;
+  uint32_t planet = CALL(planet_by_id, id);
+  if ((planet != 0 && FAR_AT(struct Planet, planet)->owner == g_current_player) || fleet->cargo[CARGO_COLONISTS] != 0) return;
+  stop_fleet(fleet);
+  CALL(clear_fleet_task, ARG32(at), 0);
+}
+/* Drop the colonists of a fleet on the planet of somebody else where it is, and go home then. False = it is not at such a planet. */
+static bool ai0_drop_colonists(uint32_t at)
+{
+  const struct Fleet *fleet = FAR_AT(struct Fleet, at);
+  if (my_level() <= 1 || fleet->planet_id == PLANET_NONE) return false;
+  uint32_t planet_far = CALL(planet_by_id, fleet->planet_id);
+  if (planet_far == 0) return false;
+  const struct Planet *planet = FAR_AT(struct Planet, planet_far);
+  if (planet->owner == OWNER_NONE || planet->owner == g_current_player || (int32_t)fleet->cargo[CARGO_COLONISTS] <= 0 || is_alternate_reality(planet->owner)) return false;
+  const struct Waypoint *waypoint = invasion_waypoint(planet->id, 0);
+  select_fleet(fleet);
+  *selected_waypoint(0) = *waypoint;
+  store_selected_fleet();
+  uint32_t base = CALL(nearest_planet_that, ARG32(planet_far), ARG32(FN_cb_own_planet_with_starbase));
+  if (base != 0) {
+    aim_at_planet(cleared_waypoint(), FAR_AT(struct Planet, base)->id, ATTACK_WARP);
+    (void)send_to_waypoint(at, 0);
+  }
+  return true;
+}
+/* A fleet with colony ships that waits: colonists and a planet for them, or a wormhole to look behind; else it is scrapped at the planet where it is. */
+static void ai0_order_colonizer(uint32_t at)
+{
+  enum { WORMHOLE_AT = -46, COLONISTS = 10 };
+  const struct Fleet *fleet = FAR_AT(struct Fleet, at);
+  if (ai0_drop_colonists(at)) return;
+  uint16_t planet = CALL16(nearest_planet_to_colonize, ARG32(at), bp_near(WORMHOLE_AT));
+  uint32_t wormhole = BP_LOCAL(uint32_ua, WORMHOLE_AT);
+  if (planet == PLANET_NONE && wormhole == 0) {
+    if (fleet->planet_id != PLANET_NONE) give_task_here(fleet, WAYPOINT_TASK_SCRAP);
+    return;
+  }
+  select_fleet(fleet);
+  if (fleet->planet_id != PLANET_NONE) load_colonists(fleet, COLONISTS);
+  if (planet != PLANET_NONE) CALL(send_colonizer, ARG32(at), planet);
+  else CALL(send_fleet_to_map_object, ARG32(at), ARG32(wormhole));
+}
+/* The first look at an own fleet. */
+static void ai0_look_at_fleet(uint32_t at, uint32_t *own_fleets)
+{
+  const struct Fleet *fleet = FAR_AT(struct Fleet, at);
+  if (fleet_ships(fleet, AI0_MINE_LAYER) > 0 && g_current_turn > 40 && fleet->waypoint_count == 1) {
+    if (ai0_order_mine_layer(at)) return;
+  } else if (CALL16(fleet_has_warship, ARG32(at)) != 0) {
+    add_to_chain(own_fleets, at);
+    ai0_look_at_warfleet(at);
+  } else if (CALL16(fleet_has_freighter, ARG32(at)) != 0) {
+    ai0_look_at_freighter(at);
+  }
+  if (g_current_turn <= 20 && fleet_ships(fleet, AI0_MINE_LAYER) > 0) give_task_here(fleet, WAYPOINT_TASK_SCRAP);
+  else if (!is_under_way(fleet) && fleet->ship_count[COLONY_SHIP] != 0 && (g_current_turn >= 5 || g_starting_distance == 0)) ai0_order_colonizer(at);
+}
+/* Has the fleet only ships of outdated designs? */
+static bool all_outdated(const struct Fleet *fleet)
+{
+  for (uint16_t slot = 0; slot < FLEET_DESIGN_SLOTS; slot++)
+    if (fleet_ships(fleet, slot) > 0 && BP_LOCAL(uint8_t, OUTDATED_AT + slot) == 0) return false;
+  return true;
+}
+/* Get rid of an outdated fleet: scrap it at an own planet, best at a starbase, or bring it there. True = the fleet has its order. */
+static bool retire_fleet(uint32_t at)
+{
+  const struct Fleet *fleet = FAR_AT(struct Fleet, at);
+  if (fleet->planet_id != PLANET_NONE) {
+    uint32_t planet = CALL(planet_by_id, fleet->planet_id);
+    if (planet != 0 && FAR_AT(struct Planet, planet)->owner == g_current_player && (has_starbase(FAR_AT(struct Planet, planet)) || CALL16(random_below, 5) == 0)) {
+      give_task_here(fleet, WAYPOINT_TASK_SCRAP);
+      return true;
+    }
+  } else if (heads_for(fleet, WAYPOINT_TARGET_PLANET)) {
+    return true;
+  }
+  return CALL16(send_fleet_to_refuel, ARG32(at), 0) != 0;
+}
+/* Raiders gather while there are many of them, else they attack. */
+static void ai0_order_raiders(uint32_t at, const struct Ai0Plan *plan, int16_t raider_fleets, uint32_t own_fleets, uint32_t enemies)
+{
+  enum { NEAR = 36, FAR = 72, BIG_FLEET = 20 };
+  const struct Fleet *fleet = FAR_AT(struct Fleet, at);
+  bool late = g_current_turn > 120;
+  if ((raider_fleets > (late ? 50 : 70) || (raider_fleets > (late ? 40 : 60) && CALL16(random_below, 3) == 0)) &&
+      (fleet_ships(fleet, plan->raider) < BIG_FLEET || CALL16(random_below, 20) == 0) &&
+      CALL16(follow_nearest_fleet_maybe, ARG32(at), AI0_RAIDER, AI0_RAIDER_LAST, ARG32(NEAR), ARG32(FAR)) != 0) return;
+  CALL(order_attack, ARG32(at), ARG32(own_fleets), ARG32(enemies), (g_game_flags & COMPUTERS_ALLIED) >> COMPUTERS_ALLIED_SHIFT);
+}
+
+/* ai0_turn: the turn of a computer player of kind 0.
+ * Tag: 17:0x0462 FUN_1080_0462, FAR CDECL (scratch: near pointer to 256 bytes for the production queue); no result.
+ * Kept as it is: any fleet, of any player, that goes to a map object more than 200 light years away is stopped. */
 DECOMP(17, 0x0462, ai0_turn, FAR_CDECL)
-void ai0_turn(uint16_t buf)
+void ai0_turn(uint16_t scratch)
 {
-  __attribute__((unused)) uint16_t ax = 0, bx = 0, cx = 0, di = 0, dx = 0, si = 0, ax_h = 0, cx_h = 0, dx_h = 0;
-  __attribute__((unused)) uint16_t es = 0;
-  __attribute__((unused)) uint16_t ds = MEM_SEL_DGROUP;
-  uint16_t t1 = 0, t2 = 0, t3 = 0, t4 = 0, st0 = 0, t16 = 0, t17 = 0, t18 = 0, t19 = 0, t20 = 0, t21 = 0, t22 = 0, t23 = 0, t24 = 0, t25 = 0, t26 = 0, t27 = 0, t28 = 0, t29 = 0, t30 = 0, t31 = 0, t35 = 0, t37 = 0, t48 = 0, t50 = 0, t52 = 0, t66 = 0, t67 = 0, t73 = 0, t82 = 0, t84 = 0;
-  uint32_t t13 = 0;
-  FRAME_ENTER_REGS(0x92, 2);
-  bx = (uint16_t)((uint16_t)((uint16_t)drd16(0x14c) * (uint16_t)0xc0));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(drd8((uint16_t)(bx + 0x5a6b))) << 8));
-  ax = (uint16_t)((uint16_t)(ax & 0x1c00));
-  ax = (uint16_t)((uint16_t)((uint16_t)ax >> 10));
-  L16(-0x2a) = (uint16_t)(ax);
-  if ((uint16_t)(drd16(0x82)) < (uint16_t)(0xa)) goto L0488;
-  ax = (uint16_t)(0xf);
-  goto L048a;
-L0488:
-  ax = (uint16_t)(0);
-L048a:
-  t1 = ax;
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x16));
-  { uint32_t r_ = CALL(choose_research, 0x43d, SEG_SEL(17), 0x24, ax, t1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  L16(-0x86) = (uint16_t)(ax);
-  if ((uint16_t)(drd16(0x82)) <= (uint16_t)(0x32)) goto L04c8;
-  { uint32_t r_ = CALL(merge_fleets_of_designs, 0x6fc); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  { uint32_t r_ = CALL(merge_fleets_of_designs, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  { uint32_t r_ = CALL(merge_fleets_of_designs, 0xc000); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-L04c8:
-  si = (uint16_t)(0x4);
-  if ((uint16_t)(drd16(0x82)) <= (uint16_t)(0x82)) goto L04e5;
-  ax = (uint16_t)(drd16(0x82));
-  ax = (uint16_t)((uint16_t)(ax - 0x78));
-  cx = (uint16_t)(0x14);
-  dx = (uint16_t)(0);
-  { uint16_t a_ = ax, d_ = dx; div16_(&a_, &d_, cx, 0x04de); ax = a_; dx = d_; }
-  si = (uint16_t)(ax);
-  si = (uint16_t)((uint16_t)(si + 0x4));
-L04e5:
-  if ((int16_t)(si) <= (int16_t)(0x32)) goto L04ed;
-  si = (uint16_t)(0x32);
-L04ed:
-  ax = (uint16_t)(si);
-  dwr8(0x5340, (uint8_t)ax);
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)(uint8_t)ax >> 1)));
-  dwr8(0x5341, (uint8_t)ax);
-  si = (uint16_t)(0x6);
-  if ((uint16_t)(drd16(0x82)) <= (uint16_t)(0x73)) goto L0513;
-  ax = (uint16_t)(drd16(0x82));
-  ax = (uint16_t)((uint16_t)(ax - 0x64));
-  cx = (uint16_t)(0x16);
-  dx = (uint16_t)(0);
-  { uint16_t a_ = ax, d_ = dx; div16_(&a_, &d_, cx, 0x050c); ax = a_; dx = d_; }
-  si = (uint16_t)(ax);
-  si = (uint16_t)((uint16_t)(si + 0x6));
-L0513:
-  L16(-0xa) = (uint16_t)(si);
-  if ((int16_t)(si) <= (int16_t)(0xc)) goto L0520;
-  L16(-0xa) = (uint16_t)(0xc);
-L0520:
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)(L8(-0xa)));
-  dwr8(0x5342, (uint8_t)ax);
-  ax = (uint16_t)(L16(-0xa));
-  dx = ((int16_t)ax < 0) ? 0xffff : 0;
-  ax = (uint16_t)((uint16_t)(ax - dx));
-  ax = (uint16_t)((uint16_t)((int16_t)ax >> 1));
-  ax = (uint16_t)((uint16_t)(ax - 1));
-  if ((int16_t)(ax) <= (int16_t)(0x3)) goto L0537;
-  ax = (uint16_t)(0x3);
-L0537:
-  dwr8(0x5343, (uint8_t)ax);
-  SET32(ax, ax_h, 0);
-  SET32(cx, cx_h, 0x4);
-  di = (uint16_t)((uint16_t)(rt_bp - 0x52));
-  es = rt_ss;
-  while (cx != 0) { wr32(es, di, E32(ax, ax_h)); di = (uint16_t)(di + 4); cx--; }
-  if ((uint16_t)(drd16(0x82)) >= (uint16_t)(0x78)) goto L0558;
-  si = (uint16_t)(0x32);
-  goto L0569;
-L0558:
-  if ((uint16_t)(drd16(0x82)) < (uint16_t)(0xc8)) goto L0566;
-  si = (uint16_t)(0x64);
-  goto L0569;
-L0566:
-  si = (uint16_t)(0x46);
-L0569:
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x52));
-  t2 = ax;
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x18));
-  { uint32_t r_ = CALL(design_range_summary_maybe, 0xe, 0xf, si, ax, t2); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  di = (uint16_t)(0xe);
-  L16(-0x2) = (uint16_t)(0x49ab);
-  L16(-0x4) = (uint16_t)(si);
-  bx = (uint16_t)(L16(-0x2));
-L058e:
-  if ((uint8_t)(rd8(rt_ss, (uint16_t)(rt_bp + di - 0x52))) == (uint8_t)(0x0)) goto L05a4;
-  if ((uint8_t)((uint8_t)(drd8((uint16_t)(bx + 0x1))) & (uint8_t)(0x2)) != 0) goto L05a4;
-  if ((uint16_t)(drd16((uint16_t)(bx - 0x7b))) != (uint16_t)(0x1d)) goto L05a4;
-  wr8(rt_ss, (uint16_t)(rt_bp + di - 0x52), 0x0);
-L05a4:
-  di = (uint16_t)((uint16_t)(di + 1));
-  bx = (uint16_t)((uint16_t)(bx + 0x8d));
-  if ((uint16_t)(bx) <= (uint16_t)(0x4a38)) goto L058e;
-  si = (uint16_t)(L16(-0x4));
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x52));
-  cx = (uint16_t)((uint16_t)(rt_bp - 0x1a));
-  { uint32_t r_ = CALL(design_range_summary_maybe, 0xb, 0xd, si, cx, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  L16(-0x34) = (uint16_t)(ax);
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x52));
-  cx = (uint16_t)((uint16_t)(rt_bp - 0x1c));
-  { uint32_t r_ = CALL(design_range_summary_maybe, 0x9, 0xa, si, cx, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x52));
-  cx = (uint16_t)((uint16_t)(rt_bp - 0x1e));
-  { uint32_t r_ = CALL(design_range_summary_maybe, 0x2, 0x5, si, cx, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x52));
-  t3 = ax;
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x20));
-  t4 = ax;
-  ax = (uint16_t)(si);
-  ax = (uint16_t)((uint16_t)(ax + si));
-  ax = (uint16_t)((uint16_t)(ax + si));
-  ax = (uint16_t)((uint16_t)((uint16_t)ax >> 1));
-  { uint32_t r_ = CALL(design_range_summary_maybe, 0x6, 0x7, ax, t4, t3); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  if ((uint16_t)(drd16(0x82)) <= (uint16_t)(0x50)) goto L0696;
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x52));
-  { uint32_t r_ = CALL(split_fleets_by_design_maybe, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  SET32(ax, ax_h, 0);
-  SET32(cx, cx_h, 0x4);
-  di = (uint16_t)((uint16_t)(rt_bp - 0x10));
-  es = rt_ss;
-  while (cx != 0) { wr32(es, di, E32(ax, ax_h)); di = (uint16_t)(di + 4); cx--; }
-  L8(-0x10) = (uint8_t)(0x2);
-  cx = (uint16_t)((uint16_t)(rt_bp - 0x10));
-  { uint32_t r_ = CALL(split_fleets_by_design_maybe, cx); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  SET32(ax, ax_h, 0);
-  SET32(cx, cx_h, 0x4);
-  di = (uint16_t)((uint16_t)(rt_bp - 0x10));
-  es = rt_ss;
-  while (cx != 0) { wr32(es, di, E32(ax, ax_h)); di = (uint16_t)(di + 4); cx--; }
-  L8(-0xf) = (uint8_t)(0x2);
-  cx = (uint16_t)((uint16_t)(rt_bp - 0x10));
-  { uint32_t r_ = CALL(split_fleets_by_design_maybe, cx); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  SET32(ax, ax_h, 0);
-  SET32(cx, cx_h, 0x4);
-  di = (uint16_t)((uint16_t)(rt_bp - 0x10));
-  es = rt_ss;
-  while (cx != 0) { wr32(es, di, E32(ax, ax_h)); di = (uint16_t)(di + 4); cx--; }
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)(0x2));
-  L8(-0x3) = (uint8_t)((uint8_t)ax);
-  L8(-0x4) = (uint8_t)((uint8_t)ax);
-  L8(-0x5) = (uint8_t)((uint8_t)ax);
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x10));
-  { uint32_t r_ = CALL(split_fleets_by_design_maybe, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-L0696:
-  { const uint16_t a_[] = {0}; uint32_t r_ = rt_call_far((uint32_t)FN_ai0_create_designs, FAR_CDECL, a_, 0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  di = (uint16_t)(0);
-  L16(-0x42) = (uint16_t)(di);
-  if ((int16_t)(drd16(0x553a)) <= (int16_t)(di)) goto L06f3;
-  ax = (uint16_t)(drd16(0xba));
-  dx = (uint16_t)(drd16(0xbc));
-  cx = (uint16_t)(ax);
-  L16(-0x2) = (uint16_t)(dx);
-L06b1:
-  si = (uint16_t)(cx);
-  es = L16(-0x2);
-  ax = (uint16_t)(rd16(es, si));
-  dx = (uint16_t)(rd16(es, (uint16_t)(si + 0x2)));
-  bx = (uint16_t)(ax);
-  L16(-0x10) = (uint16_t)(dx);
-  dx = (uint16_t)((uint16_t)(dx | ax));
-  if ((uint16_t)(dx) == 0) goto L06f3;
-  ax = (uint16_t)(drd16(0x14c));
-  es = L16(-0x10);
-  if ((uint16_t)(rd16(es, (uint16_t)(bx + 0x2))) != (uint16_t)(ax)) goto L06e9;
-  if ((uint16_t)(L16(-0x18)) == (uint16_t)(0xffff)) goto L06e9;
-  if ((uint16_t)(rd16(es, (uint16_t)(bx + 0x28))) != (uint16_t)(0x0)) goto L06e6;
-  if ((uint16_t)(rd16(es, (uint16_t)(bx + 0x2a))) == (uint16_t)(0x0)) goto L06e9;
-L06e6:
-  L16(-0x42) = (uint16_t)((uint16_t)(L16(-0x42) + 1));
-L06e9:
-  cx = (uint16_t)((uint16_t)(cx + 0x4));
-  di = (uint16_t)((uint16_t)(di + 1));
-  if ((int16_t)(di) < (int16_t)(drd16(0x553a))) goto L06b1;
-L06f3:
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x22));
-  { uint32_t r_ = CALL(wants_colony_ship, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  L16(-0x32) = (uint16_t)(ax);
-  { uint32_t r_ = CALL(set_progress, 0xfc62); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)((uint16_t)drd16(0x4d96) * (uint16_t)0x38));
-  ax = (uint16_t)((uint16_t)(ax + drd16(0xb6)));
-  dx = (uint16_t)(drd16(0xb8));
-  L16(-0x2) = (uint16_t)(dx);
-  cx = (uint16_t)(drd16(0xb6));
-  L16(-0x26) = (uint16_t)(cx);
-  L16(-0x24) = (uint16_t)(dx);
-  if ((uint16_t)(ax) <= (uint16_t)(cx)) goto L078e;
-  L16(-0x4) = (uint16_t)(ax);
-  si = (uint16_t)(cx);
-  ds = dx;
-L0732:
-  ax = (uint16_t)(rd16(rt_ss, 0x14c));
-  if ((uint16_t)(rd16(ds, (uint16_t)(si + 0x2))) == (uint16_t)(ax)) goto L077f;
-  if ((uint16_t)(rd16(ds, (uint16_t)(si + 0x2))) == (uint16_t)(0xffff)) goto L077f;
-  ax = (uint16_t)(rd16(ds, (uint16_t)(si + 0x12)));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) & 0xf)) << 8));
-  cx = (uint16_t)(0xfa);
-  dx = (uint16_t)(0);
-  { uint16_t a_ = ax, d_ = dx; div16_(&a_, &d_, cx, 0x074c); ax = a_; dx = d_; }
-  di = (uint16_t)(ax);
-  di = (uint16_t)((uint16_t)(di + 1));
-  if ((int16_t)(di) <= (int16_t)(0x6)) goto L0759;
-  di = (uint16_t)(0x6);
-L0759:
-  if ((uint8_t)((uint8_t)(rd8(ds, (uint16_t)(si + 0x5))) & (uint8_t)(0x2)) == 0) goto L0760;
-  di = (uint16_t)((uint16_t)(di + 1));
-L0760:
-  ax = (uint16_t)(di);
-  di = (uint16_t)(rd16(ds, si));
-  di = (uint16_t)((uint16_t)((uint16_t)di << 4));
-  bx = rd16(rt_ss, 0x1600);
-  es = rd16(rt_ss, 0x1602);
-  wr8(es, (uint16_t)(bx + di + 0xa), (uint8_t)ax);
-  di = (uint16_t)(rd16(ds, si));
-  di = (uint16_t)((uint16_t)((uint16_t)di << 4));
-  bx = rd16(rt_ss, 0x1600);
-  es = rd16(rt_ss, 0x1602);
-  wr8(es, (uint16_t)(bx + di + 0x9), 0x1);
-L077f:
-  si = (uint16_t)((uint16_t)(si + 0x38));
-  ax = (uint16_t)(si);
-  if ((uint16_t)(ax) < (uint16_t)(L16(-0x4))) goto L0732;
-  L16(-0x26) = (uint16_t)(si);
-  /* ds = ss */
-L078e:
-  L16(-0x30) = (uint16_t)(0x0);
-  if ((int16_t)(drd16(0x4b62)) <= (int16_t)(0x0)) goto L0d29;
-  L16(-0x28) = (uint16_t)(0x0);
-L07a1:
-  bx = drd16(0x1608);
-  es = drd16(0x160a);
-  si = (uint16_t)(L16(-0x28));
-  SET32(ax, ax_h, rd32(es, (uint16_t)(bx + si)));
-  L32(-0x26) = (uint32_t)(E32(ax, ax_h));
-  SET32(ax, ax_h, (uint32_t)(E32(ax, ax_h) | E32(ax, ax_h)));
-  if ((uint32_t)(E32(ax, ax_h)) == 0) goto L0d29;
-  bx = L16(-0x26);
-  es = L16(-0x24);
-  if ((uint8_t)((uint8_t)(rd8(es, (uint16_t)(bx + 0x5))) & (uint8_t)(0x2)) == 0) goto L0d18;
-  if ((int32_t)(rd32(es, (uint16_t)(bx + 0x28))) < (int32_t)(0xc8)) goto L0d18;
-  { uint32_t r_ = CALL(select_object, 0x1, rd16(es, bx)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  { uint32_t r_ = CALL(production_open_queue, buf); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)(0);
-  L16(-0x14) = (uint16_t)(ax);
-  L16(-0xc) = (uint16_t)(ax);
-  SET32(ax, ax_h, drd32(0xcd2));
-  ax = (uint16_t)((uint16_t)(ax + 0x4));
-  L32(-0x4) = (uint32_t)(E32(ax, ax_h));
-  bx = drd16(0xcd2);
-  es = drd16(0xcd4);
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)(rd8(es, (uint16_t)(bx + 0x3))));
-  L8(-0x88) = (uint8_t)((uint8_t)ax);
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)ax | (uint8_t)ax)));
-  if ((uint8_t)((uint8_t)ax) != 0) goto L081e;
-  cx = (uint16_t)(L16(-0xc));
-L080e:
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)(L8(-0x88)));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(0) << 8));
-  if ((int16_t)(ax) <= (int16_t)(cx)) goto L0856;
-  st0 = 0x0;
-  goto L0d10;
-L081e:
-  si = (uint16_t)(L16(-0x4));
-  cx = (uint16_t)(L16(-0xc));
-  ds = L16(-0x2);
-L0827:
-  ax = (uint16_t)(rd16(ds, (uint16_t)(si + 0x2)));
-  ax = (uint16_t)((uint16_t)(ax & 0xe));
-  if ((uint16_t)(ax) != (uint16_t)(0x4)) goto L0843;
-  SET32(ax, ax_h, rd32(ds, si));
-  SET32(ax, ax_h, (uint32_t)(E32(ax, ax_h) & 0x1fc00));
-  if ((uint32_t)(E32(ax, ax_h)) < (uint32_t)(0x4000)) goto L0851;
-L0843:
-  si = (uint16_t)((uint16_t)(si + 0x4));
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)(L8(-0x88)));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(0) << 8));
-  cx = (uint16_t)((uint16_t)(cx + 1));
-  if ((int16_t)(ax) > (int16_t)(cx)) goto L0827;
-L0851:
-  /* ds = ss */
-  goto L080e;
-L0856:
-  bx = (uint16_t)((uint16_t)((uint16_t)drd16(0x14c) * (uint16_t)0xc0));
-  ax = (uint16_t)(drd16((uint16_t)(bx + 0x5a66)));
-  dx = ((int16_t)ax < 0) ? 0xffff : 0;
-  dx = (uint16_t)((uint16_t)(dx & 0x7));
-  ax = (uint16_t)((uint16_t)(ax + dx));
-  ax = (uint16_t)((uint16_t)((int16_t)ax >> 3));
-  bx = (uint16_t)(ax);
-  si = drd16(0x1604);
-  es = drd16(0x1606);
-  ax = (uint16_t)(rd16(es, (uint16_t)(si + 0x2)));
-  ax = (uint16_t)((uint16_t)((uint16_t)ax << 2));
-  if ((int16_t)(bx) >= (int16_t)(ax)) goto L087c;
-  bx = (uint16_t)(ax);
-L087c:
-  if ((uint16_t)(L16(-0x1a)) == (uint16_t)(0xffff)) goto L08bd;
-  ax = (uint16_t)(bx);
-  ax = (uint16_t)((uint16_t)((uint16_t)ax << 3));
-  cx = (uint16_t)(0xa);
-  dx = ((int16_t)ax < 0) ? 0xffff : 0;
-  { uint16_t a_ = ax, d_ = dx; idiv16_(&a_, &d_, cx, 0x088b); ax = a_; dx = d_; }
-  if ((int16_t)(ax) > (int16_t)(L16(-0x34))) goto L08a5;
-  if ((int16_t)(L16(-0x34)) >= (int16_t)(bx)) goto L08bd;
-  { uint32_t r_ = CALL(random_below, 0x3); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((uint16_t)(ax) != 0) goto L08bd;
-L08a5:
-  { uint32_t r_ = CALL(queue_production, L16(-0x1a), 0x1, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  L16(-0x14) = (uint16_t)(0x1);
-L08bd:
-  if ((uint16_t)(L16(-0x32)) != (uint16_t)(0x0)) goto L08e5;
-  if ((int16_t)(L16(-0x22)) > (int16_t)(0x19)) goto L09a8;
-  bx = drd16(0x1604);
-  es = drd16(0x1606);
-  ax = (uint16_t)(rd16(es, (uint16_t)(bx + 0x2)));
-  ax = (uint16_t)((uint16_t)((uint16_t)ax << 3));
-  { uint32_t r_ = CALL(random_below, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((uint16_t)(ax) != 0) goto L09a8;
-L08e5:
-  if ((uint16_t)(drd16(0x82)) < (uint16_t)(0x5)) goto L09a8;
-  if ((uint16_t)(drd16(0x82)) > (uint16_t)(0x14)) goto L0909;
-  { uint32_t r_ = CALL(queue_production, 0x1, 0x1, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-L0909:
-  { uint32_t r_ = CALL(queue_production, 0x1, 0x1, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  L16(-0x14) = (uint16_t)(0x1);
-  bx = L16(-0x26);
-  es = L16(-0x24);
-  t13 = rd32(es, (uint16_t)(bx + 0x28));
-  { uint32_t r_ = CALL(race_growth_rate, drd16(0x14c)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  dx = ((int16_t)ax < 0) ? 0xffff : 0;
-  SET32(ax, ax_h, (((uint32_t)(dx) << 16) | (uint16_t)(ax)));
-  SET32(cx, cx_h, t13);
-  { uint32_t a_ = E32(ax, ax_h), d_; imul32_(&a_, &d_, E32(cx, cx_h)); SET32(ax, ax_h, a_); SET32(dx, dx_h, d_); }
-  L32(-0x4) = (uint32_t)(E32(ax, ax_h));
-  { uint32_t r_ = CALL(planet_resources_per_year, (uint16_t)(L32(-0x26)), (uint16_t)((L32(-0x26)) >> 16), drd16(0x14c)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  di = (uint16_t)(ax);
-  if ((int32_t)(L32(-0x4)) <= (int32_t)(0x8fc)) goto L09a8;
-  if ((int16_t)(di) <= (int16_t)(0x23)) goto L09a8;
-  if ((int16_t)(L16(-0x2a)) <= (int16_t)(0x0)) goto L09a8;
-  { uint32_t r_ = CALL(queue_production, 0x1, 0x1, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  if ((int32_t)(L32(-0x4)) <= (int32_t)(0xe10)) goto L09a8;
-  if ((int16_t)(di) <= (int16_t)(0x32)) goto L09a8;
-  if ((int16_t)(L16(-0x2a)) <= (int16_t)(0x1)) goto L09a8;
-  { uint32_t r_ = CALL(queue_production, 0x1, 0x1, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-L09a8:
-  if ((uint16_t)(drd16(0x417a)) != (uint16_t)(0x5)) goto L0a66;
-  { uint32_t r_ = CALL(random_below, 0x4); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((uint16_t)(ax) != 0) goto L0a66;
-  bx = L16(-0x26);
-  es = L16(-0x24);
-  ax = (uint16_t)(rd16(es, bx));
-  L16(-0x2) = (uint16_t)(ax);
-  cx = (uint16_t)(0);
-  L16(-0x8) = (uint16_t)(cx);
-  if ((int16_t)(drd16(0x553a)) <= (int16_t)(cx)) goto L0a23;
-  ax = (uint16_t)(drd16(0xba));
-  dx = (uint16_t)(drd16(0xbc));
-  di = (uint16_t)(ax);
-  L16(-0x4) = (uint16_t)(dx);
-L09e1:
-  es = L16(-0x4);
-  ax = (uint16_t)(rd16(es, di));
-  dx = (uint16_t)(rd16(es, (uint16_t)(di + 0x2)));
-  bx = (uint16_t)(ax);
-  L16(-0x10) = (uint16_t)(dx);
-  dx = (uint16_t)((uint16_t)(dx | ax));
-  if ((uint16_t)(dx) == 0) goto L0a23;
-  ax = (uint16_t)(L16(-0x2));
-  es = L16(-0x10);
-  if ((uint16_t)(rd16(es, (uint16_t)(bx + 0x6))) != (uint16_t)(ax)) goto L0a10;
-  if ((int16_t)(rd16(es, (uint16_t)(bx + 0xc))) <= (int16_t)(0x0)) goto L0a10;
-  ax = (uint16_t)(drd16(0x14c));
-  if ((uint16_t)(rd16(es, (uint16_t)(bx + 0x2))) == (uint16_t)(ax)) goto L0a1c;
-L0a10:
-  di = (uint16_t)((uint16_t)(di + 0x4));
-  cx = (uint16_t)((uint16_t)(cx + 1));
-  if ((int16_t)(cx) < (int16_t)(drd16(0x553a))) goto L09e1;
-  goto L0a23;
-L0a1c:
-  ax = (uint16_t)(rd16(es, (uint16_t)(bx + 0xc)));
-  L16(-0x8) = (uint16_t)(ax);
-L0a23:
-  if ((int16_t)(L16(-0x8)) < (int16_t)(0xa)) goto L0a3d;
-  if ((int16_t)(L16(-0x8)) >= (int16_t)(0x11)) goto L0a66;
-  { uint32_t r_ = CALL(random_below, 0xa); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((uint16_t)(ax) != 0) goto L0a66;
-L0a3d:
-  ax = (uint16_t)(L16(-0x8));
-  ax = (uint16_t)((uint16_t)(ax + ax));
-  ax = (uint16_t)((uint16_t)(ax + 1));
-  { uint32_t r_ = CALL(random_below, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((uint16_t)(ax) != 0) goto L0a66;
-  { uint32_t r_ = CALL(queue_production, ax, 0x4, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  L16(-0x14) = (uint16_t)(0x1);
-L0a66:
-  cx = (uint16_t)(0);
-  ax = (uint16_t)(L16(-0x26));
-  dx = (uint16_t)(L16(-0x24));
-  ax = (uint16_t)((uint16_t)(ax + 0x1c));
-  bx = (uint16_t)(ax);
-  ds = dx;
-  es = dx;
-L0a77:
-  if ((int32_t)(rd32(ds, bx)) < (int32_t)(0x1388)) goto L0a89;
-  bx = (uint16_t)((uint16_t)(bx + 0x4));
-  cx = (uint16_t)((uint16_t)(cx + 1));
-  if ((int16_t)(cx) <= (int16_t)(0x2)) goto L0a77;
-L0a89:
-  /* ds = ss */
-  if ((uint16_t)(cx) != (uint16_t)(0x2)) goto L0a96;
-  ax = (uint16_t)(0x1);
-  goto L0a98;
-L0a96:
-  ax = (uint16_t)(0);
-L0a98:
-  L16(-0x6) = (uint16_t)(ax);
-  if ((uint16_t)(L16(-0x1c)) == (uint16_t)(0xffff)) goto L0afe;
-  bx = (uint16_t)(L16(-0x26));
-  ax = (uint16_t)(rd16(es, bx));
-  L16(-0x2) = (uint16_t)(ax);
-  L16(-0xe) = (uint16_t)(0x0);
-  if ((int16_t)(drd16(0x553a)) <= (int16_t)(0x0)) goto L0afe;
-  di = (uint16_t)(0);
-L0ab8:
-  bx = drd16(0xba);
-  es = drd16(0xbc);
-  ax = (uint16_t)(rd16(es, (uint16_t)(bx + di)));
-  dx = (uint16_t)(rd16(es, (uint16_t)(bx + di + 0x2)));
-  si = (uint16_t)(ax);
-  L16(-0x10) = (uint16_t)(dx);
-  dx = (uint16_t)((uint16_t)(dx | ax));
-  if ((uint16_t)(dx) == 0) goto L0afe;
-  ax = (uint16_t)(L16(-0x2));
-  es = L16(-0x10);
-  if ((uint16_t)(rd16(es, (uint16_t)(si + 0x6))) != (uint16_t)(ax)) goto L0af0;
-  ax = (uint16_t)(drd16(0x14c));
-  if ((uint16_t)(rd16(es, (uint16_t)(si + 0x2))) != (uint16_t)(ax)) goto L0af0;
-  ax = fleet_meets_ship_threshold(MK_FP(es, si), 0x2);
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((uint16_t)(ax) != 0) goto L0b50;
-L0af0:
-  di = (uint16_t)((uint16_t)(di + 0x4));
-  ax = (uint16_t)(drd16(0x553a));
-  L16(-0xe) = (uint16_t)((uint16_t)(L16(-0xe) + 1));
-  if ((int16_t)(L16(-0xe)) < (int16_t)(ax)) goto L0ab8;
-L0afe:
-  if ((uint16_t)(L16(-0x1e)) == (uint16_t)(0xffff)) goto L0c49;
-  ax = (uint16_t)(drd16(0x7a));
-  cx = (uint16_t)(0x7);
-  dx = ((int16_t)ax < 0) ? 0xffff : 0;
-  { uint16_t a_ = ax, d_ = dx; idiv16_(&a_, &d_, cx, 0x0b0d); ax = a_; dx = d_; }
-  ax = (uint16_t)((uint16_t)(ax + 0x6));
-  dx = (uint16_t)(0);
-  bx = (uint16_t)((uint16_t)((uint16_t)L16(-0x1e) * (uint16_t)0x8d));
-  if ((uint16_t)(drd16((uint16_t)(bx + 0x41ff))) < (uint16_t)(dx)) goto L0b37;
-  if ((uint16_t)(drd16((uint16_t)(bx + 0x41ff))) > (uint16_t)(dx)) goto L0b27;
-  if ((uint16_t)(drd16((uint16_t)(bx + 0x41fd))) < (uint16_t)(ax)) goto L0b37;
-L0b27:
-  { uint32_t r_ = CALL(random_below, 0x2); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((uint16_t)(ax) == 0) goto L0c49;
-L0b37:
-  if ((uint16_t)(L16(-0x20)) == (uint16_t)(0xffff)) goto L0b90;
-  { uint32_t r_ = CALL(random_below, 0x2); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((uint16_t)(ax) != 0) goto L0b90;
-  di = (uint16_t)(L16(-0x20));
-  goto L0b93;
-L0b50:
-  if ((uint16_t)(L16(-0x1c)) == (uint16_t)(0xffff)) goto L0afe;
-  es = L16(-0x10);
-  ax = (uint16_t)(rd16(es, (uint16_t)(si + 0x1e)));
-  ax = (uint16_t)((uint16_t)(ax + rd16(es, (uint16_t)(si + 0x20))));
-  cx = (uint16_t)((cx & 0xff00) | (uint8_t)(drd8(0x5342)));
-  cx = (uint16_t)((cx & 0x00ff) | ((uint16_t)(uint8_t)(0) << 8));
-  if ((int16_t)(ax) >= (int16_t)(cx)) goto L0afe;
-  t16 = ((uint16_t)(L16(-0x6)) < (uint16_t)(0x1)) ? 1 : 0;
-  t17 = ax; t18 = ax;
-  ax = (uint16_t)((uint16_t)(t17 - t18 - t16));
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)ax & 0xfe)));
-  ax = (uint16_t)((uint16_t)(ax + 0x6));
-  { uint32_t r_ = CALL(queue_production, L16(-0x1c), ax, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  L16(-0x14) = (uint16_t)(0x1);
-  goto L0d0d;
-L0b90:
-  di = (uint16_t)(L16(-0x1e));
-L0b93:
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x62));
-  { uint32_t r_ = CALL(planet_budget, (uint16_t)(L32(-0x26)), (uint16_t)((L32(-0x26)) >> 16), ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x72));
-  { uint32_t r_ = CALL(queue_cost, (uint16_t)(L32(-0x26)), (uint16_t)((L32(-0x26)) >> 16), ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  L16(-0x2) = (uint16_t)(0x0);
-  bx = (uint16_t)(L16(-0x2));
-  cx = (uint16_t)(L16(-0xc));
-  L16(-0x4) = (uint16_t)(di);
-L0bc1:
-  si = (uint16_t)(bx);
-  SET32(ax, ax_h, rd32(rt_ss, (uint16_t)(rt_bp + si - 0x72)));
-  wr32(rt_ss, (uint16_t)(rt_bp + si - 0x62), (uint32_t)(rd32(rt_ss, (uint16_t)(rt_bp + si - 0x62)) - E32(ax, ax_h)));
-  if ((int16_t)(rd16(rt_ss, (uint16_t)(rt_bp + si - 0x60))) < (int16_t)(0x0)) goto L0d0d;
-  bx = (uint16_t)((uint16_t)(bx + 0x4));
-  if ((int16_t)(bx) < (int16_t)(0x10)) goto L0bc1;
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x40));
-  cx = (uint16_t)((uint16_t)((uint16_t)di * (uint16_t)0x8d));
-  cx = (uint16_t)((uint16_t)(cx + 0x417a));
-  { uint32_t r_ = CALL(design_cost_words_maybe, drd16(0x14c), cx, MEM_SEL_DGROUP, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  si = (uint16_t)((uint16_t)(rt_bp - 0x40));
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x62));
-  L16(-0x2) = (uint16_t)(ax);
-  bx = (uint16_t)(ax);
-L0c00:
-  ax = (uint16_t)(drd16(si));
-  cx = (uint16_t)(ax);
-  ax = (uint16_t)((uint16_t)(ax + ax));
-  ax = (uint16_t)((uint16_t)(ax + cx));
-  cx = (uint16_t)(0x5);
-  dx = (uint16_t)(0);
-  { uint16_t a_ = ax, d_ = dx; div16_(&a_, &d_, cx, 0x0c0d); ax = a_; dx = d_; }
-  dx = (uint16_t)(0);
-  t19 = drd16(bx); t20 = ax;
-  dwr16(bx, (uint16_t)(t19 - t20));
-  t21 = ((uint16_t)(t19) < (uint16_t)(t20)) ? 1 : 0;
-  t22 = drd16((uint16_t)(bx + 0x2)); t23 = dx;
-  dwr16((uint16_t)(bx + 0x2), (uint16_t)(t22 - t23 - t21));
-  if ((int16_t)(drd16((uint16_t)(bx + 0x2))) < (int16_t)(dx)) goto L0c49;
-  si = (uint16_t)((uint16_t)(si + 0x2));
-  bx = (uint16_t)((uint16_t)(bx + 0x4));
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x52));
-  if ((uint16_t)(bx) < (uint16_t)(ax)) goto L0c00;
-  t24 = ((uint16_t)(L16(-0x6)) < (uint16_t)(0x1)) ? 1 : 0;
-  t25 = ax; t26 = ax;
-  ax = (uint16_t)((uint16_t)(t25 - t26 - t24));
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)ax & 0xfc)));
-  ax = (uint16_t)((uint16_t)(ax + cx));
-  { uint32_t r_ = CALL(queue_production, L16(-0x4), ax, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  L16(-0x14) = (uint16_t)(0x1);
-L0c49:
-  if ((uint16_t)(L16(-0x18)) == (uint16_t)(0xffff)) goto L0d0d;
-  ax = (uint16_t)(drd16(0x7a));
-  cx = (uint16_t)(0xc);
-  dx = ((int16_t)ax < 0) ? 0xffff : 0;
-  { uint16_t a_ = ax, d_ = dx; idiv16_(&a_, &d_, cx, 0x0c58); ax = a_; dx = d_; }
-  ax = (uint16_t)((uint16_t)(ax + 0x8));
-  dx = (uint16_t)(0);
-  bx = (uint16_t)((uint16_t)((uint16_t)L16(-0x18) * (uint16_t)0x8d));
-  if ((uint16_t)(drd16((uint16_t)(bx + 0x41ff))) > (uint16_t)(dx)) goto L0d0d;
-  if ((uint16_t)(drd16((uint16_t)(bx + 0x41ff))) < (uint16_t)(dx)) goto L0c76;
-  if ((uint16_t)(drd16((uint16_t)(bx + 0x41fd))) >= (uint16_t)(ax)) goto L0d0d;
-L0c76:
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x62));
-  { uint32_t r_ = CALL(planet_budget, (uint16_t)(L32(-0x26)), (uint16_t)((L32(-0x26)) >> 16), ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x72));
-  { uint32_t r_ = CALL(queue_cost, (uint16_t)(L32(-0x26)), (uint16_t)((L32(-0x26)) >> 16), ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  si = (uint16_t)(0);
-L0c98:
-  SET32(ax, ax_h, rd32(rt_ss, (uint16_t)(rt_bp + si - 0x72)));
-  wr32(rt_ss, (uint16_t)(rt_bp + si - 0x62), (uint32_t)(rd32(rt_ss, (uint16_t)(rt_bp + si - 0x62)) - E32(ax, ax_h)));
-  if ((int16_t)(rd16(rt_ss, (uint16_t)(rt_bp + si - 0x60))) < (int16_t)(0x0)) goto L0d0d;
-  si = (uint16_t)((uint16_t)(si + 0x4));
-  if ((int16_t)(si) < (int16_t)(0x10)) goto L0c98;
-  L16(-0xc) = (uint16_t)(0x0);
-L0cb3:
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x40));
-  cx = (uint16_t)((uint16_t)((uint16_t)L16(-0x18) * (uint16_t)0x8d));
-  cx = (uint16_t)((uint16_t)(cx + 0x417a));
-  { uint32_t r_ = CALL(design_cost_words_maybe, drd16(0x14c), cx, MEM_SEL_DGROUP, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  di = (uint16_t)((uint16_t)(rt_bp - 0x40));
-  si = (uint16_t)((uint16_t)(rt_bp - 0x62));
-L0cd4:
-  ax = (uint16_t)(drd16(di));
-  dx = (uint16_t)(0);
-  t27 = drd16(si); t28 = ax;
-  dwr16(si, (uint16_t)(t27 - t28));
-  t29 = ((uint16_t)(t27) < (uint16_t)(t28)) ? 1 : 0;
-  t30 = drd16((uint16_t)(si + 0x2)); t31 = dx;
-  dwr16((uint16_t)(si + 0x2), (uint16_t)(t30 - t31 - t29));
-  if ((int16_t)(drd16((uint16_t)(si + 0x2))) < (int16_t)(dx)) goto L0d0d;
-  di = (uint16_t)((uint16_t)(di + 0x2));
-  si = (uint16_t)((uint16_t)(si + 0x4));
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x52));
-  if ((uint16_t)(si) < (uint16_t)(ax)) goto L0cd4;
-  ax = (uint16_t)(0x1);
-  L16(-0x14) = (uint16_t)(ax);
-  { uint32_t r_ = CALL(queue_production, L16(-0x18), ax, 0x2, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  L16(-0xc) = (uint16_t)((uint16_t)(L16(-0xc) + 1));
-  if ((int16_t)(L16(-0xc)) < (int16_t)(0x5)) goto L0cb3;
-L0d0d:
-  st0 = L16(-0x14);
-L0d10:
-  { uint32_t r_ = CALL(production_close_queue, st0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-L0d18:
-  L16(-0x28) = (uint16_t)((uint16_t)(L16(-0x28) + 0x4));
-  ax = (uint16_t)(drd16(0x4b62));
-  L16(-0x30) = (uint16_t)((uint16_t)(L16(-0x30) + 1));
-  if ((int16_t)(L16(-0x30)) < (int16_t)(ax)) goto L07a1;
-L0d29:
-  { uint32_t r_ = CALL(set_progress, 0xfc62); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  SET32(ax, ax_h, 0);
-  L32(-0x34) = (uint32_t)(E32(ax, ax_h));
-  L32(-0x38) = (uint32_t)(E32(ax, ax_h));
-  L16(-0xe) = (uint16_t)(ax);
-  if ((int16_t)(drd16(0x553a)) <= (int16_t)(ax)) goto L133b;
-  L16(-0x6) = (uint16_t)(ax);
-L0d4d:
-  bx = drd16(0xba);
-  es = drd16(0xbc);
-  si = (uint16_t)(L16(-0x6));
-  ax = (uint16_t)(rd16(es, (uint16_t)(bx + si)));
-  dx = (uint16_t)(rd16(es, (uint16_t)(bx + si + 0x2)));
-  di = (uint16_t)(ax);
-  L16(-0x10) = (uint16_t)(dx);
-  dx = (uint16_t)((uint16_t)(dx | ax));
-  if ((uint16_t)(dx) == 0) goto L133b;
-  es = L16(-0x10);
-  if ((int16_t)(rd16(es, (uint16_t)(di + 0x62))) <= (int16_t)(0x1)) goto L0e0e;
-  bx = rd16(es, (uint16_t)(di + 0x64));
-  es = rd16(es, (uint16_t)(di + 0x66));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(rd8(es, (uint16_t)(bx + 0x1d))) << 8));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) & 0xf)) << 8));
-  if ((uint8_t)((uint8_t)(ax >> 8)) != (uint8_t)(0x8)) goto L0e0e;
-  es = L16(-0x10);
-  ax = (uint16_t)(rd16(es, (uint16_t)(di + 0x8)));
-  bx = rd16(es, (uint16_t)(di + 0x64));
-  es = rd16(es, (uint16_t)(di + 0x66));
-  ax = (uint16_t)((uint16_t)(ax - rd16(es, (uint16_t)(bx + 0x16))));
-  dx = ((int16_t)ax < 0) ? 0xffff : 0;
-  L16(-0x8c) = (uint16_t)(bx);
-  L16(-0x8a) = (uint16_t)(es);
-  t35 = ax;
-  SET32(ax, ax_h, (((uint32_t)(dx) << 16) | (uint16_t)(ax)));
-  SET32(cx, cx_h, (((uint32_t)(dx) << 16) | (uint16_t)(t35)));
-  { uint32_t a_ = E32(ax, ax_h), d_; imul32_(&a_, &d_, E32(cx, cx_h)); SET32(ax, ax_h, a_); SET32(dx, dx_h, d_); }
-  SET32(dx, dx_h, E32(ax, ax_h));
-  SET32(dx, dx_h, (uint32_t)((uint32_t)E32(dx, dx_h) >> 16));
-  es = L16(-0x10);
-  cx = (uint16_t)(ax);
-  ax = (uint16_t)(rd16(es, (uint16_t)(di + 0xa)));
-  bx = L16(-0x8c);
-  es = L16(-0x8a);
-  ax = (uint16_t)((uint16_t)(ax - rd16(es, (uint16_t)(bx + 0x18))));
-  bx = (uint16_t)(dx);
-  dx = ((int16_t)ax < 0) ? 0xffff : 0;
-  L16(-0x90) = (uint16_t)(cx);
-  L16(-0x8e) = (uint16_t)(bx);
-  t37 = ax;
-  SET32(ax, ax_h, (((uint32_t)(dx) << 16) | (uint16_t)(ax)));
-  SET32(cx, cx_h, (((uint32_t)(dx) << 16) | (uint16_t)(t37)));
-  { uint32_t a_ = E32(ax, ax_h), d_; imul32_(&a_, &d_, E32(cx, cx_h)); SET32(ax, ax_h, a_); SET32(dx, dx_h, d_); }
-  SET32(ax, ax_h, (uint32_t)(E32(ax, ax_h) + L32(-0x90)));
-  if ((int32_t)(E32(ax, ax_h)) <= (int32_t)(0x9c40)) goto L0e0e;
-  es = L16(-0x10);
-  { uint32_t r_ = CALL(select_object, 0x2, rd16(es, di)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  dwr16(0x4bee, 0x1);
-  bx = drd16(0x4bf0);
-  es = drd16(0x4bf2);
-  wr8(es, (uint16_t)(bx + 0x3), 0x1);
-  { uint32_t r_ = CALL(fleet_record_io, 0xffff, 0x4b8c); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-L0e0e:
-  ax = (uint16_t)(drd16(0x14c));
-  es = L16(-0x10);
-  if ((uint16_t)(rd16(es, (uint16_t)(di + 0x2))) == (uint16_t)(ax)) goto L0e2c;
-  SET32(ax, ax_h, L32(-0x38));
-  wr32(es, (uint16_t)(di + 0x68), E32(ax, ax_h));
-  L16(-0x38) = (uint16_t)(di);
-  L16(-0x36) = (uint16_t)(es);
-  goto L132a;
-L0e2c:
-  if ((int16_t)(rd16(es, (uint16_t)(di + 0xc))) <= (int16_t)(0x0)) goto L0f32;
-  if ((uint16_t)(drd16(0x82)) <= (uint16_t)(0x28)) goto L0f32;
-  if ((uint16_t)(rd16(es, (uint16_t)(di + 0x62))) != (uint16_t)(0x1)) goto L0f32;
-  if ((int16_t)(rd16(es, (uint16_t)(di + 0xc))) < (int16_t)(0x7)) goto L0eda;
-  { uint32_t r_ = CALL(random_below, 0x5); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((uint16_t)(ax) != 0) goto L0eda;
-  es = L16(-0x10);
-  { uint32_t r_ = CALL(random_planet_within, (uint16_t)(rd32(es, (uint16_t)(di + 0x8))), (uint16_t)((rd32(es, (uint16_t)(di + 0x8))) >> 16), 0x69, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  si = (uint16_t)(ax);
-  if ((uint16_t)(si) == (uint16_t)(0xffff)) goto L0eda;
-  es = L16(-0x10);
-  if ((uint16_t)(rd16(es, (uint16_t)(di + 0x6))) == (uint16_t)(ax)) goto L0eda;
-  { uint32_t r_ = CALL(clear_fleet_task, di, es, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  L16(-0x80) = (uint16_t)(si);
-  ax = (uint16_t)(L16(-0x7e));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) & 0xf1)) << 8));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) | 0x1)) << 8));
-  L16(-0x7e) = (uint16_t)(ax);
-  bx = (uint16_t)(si);
-  bx = (uint16_t)((uint16_t)((uint16_t)bx << 2));
-  SET32(ax, ax_h, drd32((uint16_t)(bx + 0x31ba)));
-  L32(-0x84) = (uint32_t)(E32(ax, ax_h));
-  L8(-0x7e) = (uint8_t)((uint8_t)(L8(-0x7e) & 0xf0));
-  L8(-0x7d) = (uint8_t)((uint8_t)(L8(-0x7d) | 0x10));
-  ax = (uint16_t)(L16(-0x7e));
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)ax & 0x4f)));
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)ax | 0x40)));
-  L16(-0x7e) = (uint16_t)(ax);
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x84));
-  { uint32_t r_ = CALL(set_fleet_destination, di, L16(-0x10), ax, 0x0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  L16(-0x12) = (uint16_t)(di);
-  goto L10cf;
-L0eda:
-  L16(-0x12) = (uint16_t)(di);
-  es = L16(-0x10);
-  bx = rd16(es, (uint16_t)(di + 0x64));
-  es = rd16(es, (uint16_t)(di + 0x66));
-  if ((uint8_t)((uint8_t)(rd8(es, (uint16_t)(bx + 0xa))) & (uint8_t)(0xf)) != 0) goto L10cf;
-  es = L16(-0x10);
-  { uint32_t r_ = CALL(select_object, 0x2, rd16(es, di)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  bx = drd16(0x4bf0);
-  es = drd16(0x4bf2);
-  ax = (uint16_t)(rd16(es, (uint16_t)(bx + 0xa)));
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)ax & 0xf6)));
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)ax | 0x6)));
-  wr16(es, (uint16_t)(bx + 0xa), ax);
-  bx = drd16(0x4bf0);
-  es = drd16(0x4bf2);
-  wr16(es, (uint16_t)(bx + 0xc), 0x5);
-  bx = drd16(0x4bf0);
-  es = drd16(0x4bf2);
-  wr16(es, (uint16_t)(bx + 0xe), 0x5);
-L0f21:
-  { uint32_t r_ = CALL(fleet_record_io, 0xffff, 0x4b8c); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  goto L132a;
-L0f32:
-  { uint32_t r_ = CALL(fleet_has_warship, di, es); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((uint16_t)(ax) == 0) goto L100c;
-  SET32(ax, ax_h, L32(-0x34));
-  es = L16(-0x10);
-  wr32(es, (uint16_t)(di + 0x68), E32(ax, ax_h));
-  L16(-0x34) = (uint16_t)(di);
-  L16(-0x32) = (uint16_t)(es);
-  bx = rd16(es, (uint16_t)(di + 0x64));
-  es = rd16(es, (uint16_t)(di + 0x66));
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)(rd8(es, (uint16_t)(bx + 0xa))));
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)ax & 0xf)));
-  if ((uint8_t)((uint8_t)ax) != (uint8_t)(0x6)) goto L0f70;
-  { uint32_t r_ = CALL(clear_fleet_task, di, L16(-0x10), 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-L0f70:
-  cx = (uint16_t)(0x2);
-  ax = (uint16_t)((uint16_t)(di + 0x10));
-  dx = (uint16_t)(L16(-0x10));
-  bx = (uint16_t)(ax);
-  ds = dx;
-  L16(-0x12) = (uint16_t)(di);
-L0f80:
-  if ((int16_t)(rd16(ds, bx)) > (int16_t)(0x0)) goto L0f8e;
-  bx = (uint16_t)((uint16_t)(bx + 0x2));
-  cx = (uint16_t)((uint16_t)(cx + 1));
-  if ((int16_t)(cx) <= (int16_t)(0x7)) goto L0f80;
-L0f8e:
-  /* ds = ss */
-  if ((int16_t)(cx) > (int16_t)(0x7)) goto L10cf;
-  es = L16(-0x10);
-  if ((int16_t)(rd16(es, (uint16_t)(di + 0x62))) <= (int16_t)(0x1)) goto L0fb1;
-  bx = rd16(es, (uint16_t)(di + 0x64));
-  es = rd16(es, (uint16_t)(di + 0x66));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(rd8(es, (uint16_t)(bx + 0x1d))) << 8));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) & 0xf)) << 8));
-  if ((uint8_t)((uint8_t)(ax >> 8)) == (uint8_t)(0x1)) goto L0fbd;
-L0fb1:
-  es = L16(-0x10);
-  if ((uint16_t)(rd16(es, (uint16_t)(di + 0x6))) == (uint16_t)(0xffff)) goto L10cf;
-L0fbd:
-  es = L16(-0x10);
-  if ((int16_t)(rd16(es, (uint16_t)(di + 0x62))) <= (int16_t)(0x1)) goto L0fe4;
-  bx = rd16(es, (uint16_t)(di + 0x64));
-  es = rd16(es, (uint16_t)(di + 0x66));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(rd8(es, (uint16_t)(bx + 0x1d))) << 8));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) & 0xf)) << 8));
-  if ((uint8_t)((uint8_t)(ax >> 8)) != (uint8_t)(0x1)) goto L0fe4;
-  es = L16(-0x10);
-  bx = rd16(es, (uint16_t)(di + 0x64));
-  es = rd16(es, (uint16_t)(di + 0x66));
-  bx = (uint16_t)(rd16(es, (uint16_t)(bx + 0x1a)));
-  goto L0feb;
-L0fe4:
-  es = L16(-0x10);
-  bx = (uint16_t)(rd16(es, (uint16_t)(di + 0x6)));
-L0feb:
-  bx = (uint16_t)((uint16_t)((uint16_t)bx << 4));
-  es = drd16(0x1602);
-  bx = (uint16_t)((uint16_t)(bx + drd16(0x1600)));
-  bx = (uint16_t)((uint16_t)(bx + 0xa));
-  L16(-0x2) = (uint16_t)(es);
-  if ((uint8_t)(rd8(es, bx)) == (uint8_t)(0x0)) goto L10cf;
-  wr8(es, bx, (uint8_t)(rd8(es, bx) | 0x80));
-  goto L10cf;
-L100c:
-  L16(-0x12) = (uint16_t)(di);
-  { uint32_t r_ = CALL(fleet_has_freighter, di, L16(-0x10)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((uint16_t)(ax) == 0) goto L10cf;
-  L16(-0x2) = (uint16_t)(0xffff);
-  bx = L16(-0x12);
-  es = L16(-0x10);
-  if ((int16_t)(rd16(es, (uint16_t)(bx + 0x62))) <= (int16_t)(0x1)) goto L105c;
-  t48 = rd16(es, (uint16_t)(bx + 0x66));
-  bx = rd16(es, (uint16_t)(bx + 0x64));
-  es = t48;
-  if ((uint8_t)((uint8_t)(rd8(es, (uint16_t)(bx + 0xa))) & (uint8_t)(0xf)) != 0) goto L105c;
-  bx = L16(-0x12);
-  es = L16(-0x10);
-  t50 = rd16(es, (uint16_t)(bx + 0x66));
-  bx = rd16(es, (uint16_t)(bx + 0x64));
-  es = t50;
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(rd8(es, (uint16_t)(bx + 0x1d))) << 8));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) & 0xf)) << 8));
-  if ((uint8_t)((uint8_t)(ax >> 8)) != (uint8_t)(0x1)) goto L1066;
-  bx = L16(-0x12);
-  es = L16(-0x10);
-  t52 = rd16(es, (uint16_t)(bx + 0x66));
-  bx = rd16(es, (uint16_t)(bx + 0x64));
-  es = t52;
-  ax = (uint16_t)(rd16(es, (uint16_t)(bx + 0x1a)));
-  goto L1063;
-L105c:
-  bx = L16(-0x12);
-  es = L16(-0x10);
-  ax = (uint16_t)(rd16(es, (uint16_t)(bx + 0x6)));
-L1063:
-  L16(-0x2) = (uint16_t)(ax);
-L1066:
-  if ((uint16_t)(L16(-0x2)) == (uint16_t)(0xffff)) goto L10cf;
-  { uint32_t r_ = CALL(planet_by_id, L16(-0x2)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  L16(-0x26) = (uint16_t)(ax);
-  L16(-0x24) = (uint16_t)(dx);
-  dx = (uint16_t)((uint16_t)(dx | ax));
-  if ((uint16_t)(dx) == 0) goto L108d;
-  ax = (uint16_t)(drd16(0x14c));
-  bx = L16(-0x26);
-  es = L16(-0x24);
-  if ((uint16_t)(rd16(es, (uint16_t)(bx + 0x2))) == (uint16_t)(ax)) goto L10cf;
-L108d:
-  bx = L16(-0x12);
-  es = L16(-0x10);
-  if ((uint32_t)(rd32(es, (uint16_t)(bx + 0x58))) != (uint32_t)(0x0)) goto L10cf;
-  { uint32_t r_ = CALL(select_object, 0x2, rd16(es, bx)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  dwr16(0x4bee, 0x1);
-  bx = drd16(0x4bf0);
-  es = drd16(0x4bf2);
-  wr8(es, (uint16_t)(bx + 0x3), 0x1);
-  { uint32_t r_ = CALL(fleet_record_io, 0xffff, 0x4b8c); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  { uint32_t r_ = CALL(clear_fleet_task, (uint16_t)(L32(-0x12)), (uint16_t)((L32(-0x12)) >> 16), 0x0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-L10cf:
-  if ((uint16_t)(drd16(0x82)) > (uint16_t)(0x14)) goto L1100;
-  bx = L16(-0x12);
-  es = L16(-0x10);
-  if ((int16_t)(rd16(es, (uint16_t)(bx + 0xc))) <= (int16_t)(0x0)) goto L1100;
-L10e0:
-  { uint32_t r_ = CALL(select_object, 0x2, rd16(es, bx)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  bx = drd16(0x4bf0);
-  es = drd16(0x4bf2);
-  ax = (uint16_t)(rd16(es, (uint16_t)(bx + 0xa)));
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)ax & 0xf5)));
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)ax | 0x5)));
-  wr16(es, (uint16_t)(bx + 0xa), ax);
-  goto L0f21;
-L1100:
-  es = L16(-0x10);
-  bx = (uint16_t)(L16(-0x12));
-  if ((int16_t)(rd16(es, (uint16_t)(bx + 0x62))) > (int16_t)(0x1)) goto L132a;
-  if ((uint16_t)(rd16(es, (uint16_t)(bx + 0xe))) == (uint16_t)(0x0)) goto L132a;
-  if ((uint16_t)(drd16(0x82)) >= (uint16_t)(0x5)) goto L1128;
-  if ((uint16_t)(drd16(0x7c)) != (uint16_t)(0x0)) goto L132a;
-L1128:
-  if ((int16_t)(L16(-0x2a)) <= (int16_t)(0x1)) goto L1294;
-  if ((uint16_t)(rd16(es, (uint16_t)(bx + 0x6))) == (uint16_t)(0xffff)) goto L1294;
-  { uint32_t r_ = CALL(planet_by_id, rd16(es, (uint16_t)(bx + 0x6))); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  L16(-0x4) = (uint16_t)(ax);
-  L16(-0x2) = (uint16_t)(dx);
-  dx = (uint16_t)((uint16_t)(dx | ax));
-  if ((uint16_t)(dx) == 0) goto L1294;
-  bx = L16(-0x4);
-  es = L16(-0x2);
-  if ((uint16_t)(rd16(es, (uint16_t)(bx + 0x2))) == (uint16_t)(0xffff)) goto L1294;
-  ax = (uint16_t)(drd16(0x14c));
-  if ((uint16_t)(rd16(es, (uint16_t)(bx + 0x2))) == (uint16_t)(ax)) goto L1294;
-  bx = L16(-0x12);
-  es = L16(-0x10);
-  if ((int32_t)(rd32(es, (uint16_t)(bx + 0x58))) <= (int32_t)(0x0)) goto L1294;
-  bx = L16(-0x4);
-  es = L16(-0x2);
-  ax = (uint16_t)((uint16_t)((uint16_t)rd16(es, (uint16_t)(bx + 0x2)) * (uint16_t)0xc0));
-  ax = (uint16_t)((uint16_t)(ax + 0x5a64));
-  { uint32_t r_ = CALL(race_attribute, ax, 0xe); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  if ((uint16_t)(ax) == (uint16_t)(0x8)) goto L1294;
-  SET32(ax, ax_h, 0);
-  SET32(cx, cx_h, 0x4);
-  di = (uint16_t)((uint16_t)(rt_bp - 0x84));
-  es = rt_ss;
-  while (cx != 0) { wr32(es, di, E32(ax, ax_h)); di = (uint16_t)(di + 4); cx--; }
-  wr16(es, di, ax); di = (uint16_t)(di + 2);
-  bx = L16(-0x4);
-  es = L16(-0x2);
-  si = (uint16_t)(rd16(es, bx));
-  si = (uint16_t)((uint16_t)((uint16_t)si << 2));
-  SET32(ax, ax_h, drd32((uint16_t)(si + 0x31ba)));
-  L32(-0x84) = (uint32_t)(E32(ax, ax_h));
-  ax = (uint16_t)(rd16(es, bx));
-  L16(-0x80) = (uint16_t)(ax);
-  ax = (uint16_t)(L16(-0x7e));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) & 0xf1)) << 8));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) | 0x1)) << 8));
-  L16(-0x7e) = (uint16_t)(ax);
-  L8(-0x7d) = (uint8_t)((uint8_t)(L8(-0x7d) | 0x10));
-  ax = (uint16_t)(L16(-0x7e));
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)ax & 0xf1)));
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)ax | 0x1)));
-  L16(-0x7e) = (uint16_t)(ax);
-  ax = (uint16_t)(L16(-0x76));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) & 0xf)) << 8));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) | 0x20)) << 8));
-  L16(-0x76) = (uint16_t)(ax);
-  bx = L16(-0x12);
-  es = L16(-0x10);
-  { uint32_t r_ = CALL(select_object, 0x2, rd16(es, bx)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  bx = drd16(0x4bf0);
-  es = drd16(0x4bf2);
-  di = (uint16_t)((uint16_t)(bx + 0x4));
-  si = (uint16_t)((uint16_t)(rt_bp - 0x84));
-  SET32(cx, cx_h, 0x4);
-  while (cx != 0) { wr32(es, di, rd32(MEM_SEL_DGROUP, si)); di = (uint16_t)(di + 4); si = (uint16_t)(si + 4); cx--; }
-  wr16(es, di, rd16(MEM_SEL_DGROUP, si)); di = (uint16_t)(di + 2); si = (uint16_t)(si + 2);
-  { uint32_t r_ = CALL(fleet_record_io, 0xffff, 0x4b8c); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  { uint32_t r_ = CALL(nearest_planet_that, (uint16_t)(L32(-0x4)), (uint16_t)((L32(-0x4)) >> 16), 0x3be2, SEG_SEL(18)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  L16(-0x4) = (uint16_t)(ax);
-  L16(-0x2) = (uint16_t)(dx);
-  dx = (uint16_t)((uint16_t)(dx | ax));
-  if ((uint16_t)(dx) == 0) goto L132a;
-  SET32(ax, ax_h, 0);
-  SET32(cx, cx_h, 0x4);
-  di = (uint16_t)((uint16_t)(rt_bp - 0x84));
-  es = rt_ss;
-  while (cx != 0) { wr32(es, di, E32(ax, ax_h)); di = (uint16_t)(di + 4); cx--; }
-  wr16(es, di, ax); di = (uint16_t)(di + 2);
-  bx = L16(-0x4);
-  es = L16(-0x2);
-  cx = (uint16_t)(rd16(es, bx));
-  L16(-0x80) = (uint16_t)(cx);
-  cx = (uint16_t)(L16(-0x7e));
-  cx = (uint16_t)((cx & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(cx >> 8) & 0xf1)) << 8));
-  cx = (uint16_t)((cx & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(cx >> 8) | 0x1)) << 8));
-  L16(-0x7e) = (uint16_t)(cx);
-  bx = (uint16_t)(rd16(es, bx));
-  bx = (uint16_t)((uint16_t)((uint16_t)bx << 2));
-  SET32(cx, cx_h, drd32((uint16_t)(bx + 0x31ba)));
-  L32(-0x84) = (uint32_t)(E32(cx, cx_h));
-  L8(-0x7e) = (uint8_t)((uint8_t)(L8(-0x7e) & 0xf0));
-  L8(-0x7d) = (uint8_t)((uint8_t)(L8(-0x7d) | 0x10));
-  cx = (uint16_t)(L16(-0x7e));
-  cx = (uint16_t)((cx & 0xff00) | (uint8_t)((uint8_t)((uint8_t)cx & 0x4f)));
-  cx = (uint16_t)((cx & 0xff00) | (uint8_t)((uint8_t)((uint8_t)cx | 0x40)));
-  L16(-0x7e) = (uint16_t)(cx);
-  t66 = ax;
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x84));
-  { uint32_t r_ = CALL(set_fleet_destination, (uint16_t)(L32(-0x12)), (uint16_t)((L32(-0x12)) >> 16), ax, t66); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  goto L1327;
-L1294:
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x2e));
-  { uint32_t r_ = CALL(nearest_planet_to_colonize, (uint16_t)(L32(-0x12)), (uint16_t)((L32(-0x12)) >> 16), ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  L16(-0x2) = (uint16_t)(ax);
-  t67 = ax;
-  ax = (uint16_t)((uint16_t)(t67 + 1));
-  if ((uint16_t)(ax) != 0) goto L12be;
-  if ((uint32_t)(L32(-0x2e)) != (uint32_t)(0x0)) goto L12be;
-  bx = L16(-0x12);
-  es = L16(-0x10);
-  if ((uint16_t)(rd16(es, (uint16_t)(bx + 0x6))) == (uint16_t)(0xffff)) goto L132a;
-  goto L10e0;
-L12be:
-  bx = L16(-0x12);
-  es = L16(-0x10);
-  { uint32_t r_ = CALL(select_object, 0x2, rd16(es, bx)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  bx = L16(-0x12);
-  es = L16(-0x10);
-  if ((uint16_t)(rd16(es, (uint16_t)(bx + 0x6))) == (uint16_t)(0xffff)) goto L1302;
-  { uint32_t r_ = CALL(move_cargo, 0x1, rd16(es, (uint16_t)(bx + 0x6)), 0x2, rd16(es, bx), 0x3, 0xa); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  bx = L16(-0x12);
-  es = L16(-0x10);
-  { uint32_t r_ = CALL(fleet_record_io, rd16(es, bx), 0x4b8c); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-L1302:
-  if ((uint16_t)(L16(-0x2)) == (uint16_t)(0xffff)) goto L131a;
-  { uint32_t r_ = CALL(send_colonizer, (uint16_t)(L32(-0x12)), (uint16_t)((L32(-0x12)) >> 16), L16(-0x2)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  goto L132a;
-L131a:
-  { uint32_t r_ = CALL(send_fleet_to_map_object, (uint16_t)(L32(-0x12)), (uint16_t)((L32(-0x12)) >> 16), (uint16_t)(L32(-0x2e)), (uint16_t)((L32(-0x2e)) >> 16)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-L1327:
-L132a:
-  L16(-0x6) = (uint16_t)((uint16_t)(L16(-0x6) + 0x4));
-  ax = (uint16_t)(drd16(0x553a));
-  L16(-0xe) = (uint16_t)((uint16_t)(L16(-0xe) + 1));
-  if ((int16_t)(L16(-0xe)) < (int16_t)(ax)) goto L0d4d;
-L133b:
-  cx = (uint16_t)(0);
-  if ((int16_t)(drd16(0x4b62)) <= (int16_t)(cx)) goto L1358;
-  bx = drd16(0x1608);
-  es = drd16(0x160a);
-L1347:
-  t73 = rd16(es, (uint16_t)(bx + 0x2));
-  si = rd16(es, bx);
-  ds = t73;
-  ax = (uint16_t)(ds);
-  ax = (uint16_t)((uint16_t)(ax | si));
-  if ((uint16_t)(ax) == 0) goto L1371;
-  if ((uint8_t)((uint8_t)(rd8(ds, (uint16_t)(si + 0x5))) & (uint8_t)(0x2)) == 0) goto L1366;
-  goto L1371;
-L1358:
-  si = (uint16_t)(L16(-0x26));
-L135b:
-  if ((uint16_t)(drd16(0x4b62)) != (uint16_t)(cx)) goto L1378;
-  ax = (uint16_t)(0);
-  dx = ((int16_t)ax < 0) ? 0xffff : 0;
-  goto L137d;
-L1366:
-  bx = (uint16_t)((uint16_t)(bx + 0x4));
-  cx = (uint16_t)((uint16_t)(cx + 1));
-  if ((int16_t)(rd16(rt_ss, 0x4b62)) > (int16_t)(cx)) goto L1347;
-L1371:
-  L16(-0x24) = (uint16_t)(ds);
-  /* ds = ss */
-  goto L135b;
-L1378:
-  ax = (uint16_t)(si);
-  dx = (uint16_t)(L16(-0x24));
-L137d:
-  L16(-0x2a) = (uint16_t)(ax);
-  L16(-0x28) = (uint16_t)(dx);
-  dx = (uint16_t)((uint16_t)(dx | ax));
-  if ((uint16_t)(dx) == 0) goto L14e8;
-  L16(-0xe) = (uint16_t)(0x0);
-  if ((int16_t)(drd16(0x553a)) <= (int16_t)(0x0)) goto L14dd;
-  L16(-0x14) = (uint16_t)(0x0);
-L139c:
-  bx = drd16(0xba);
-  es = drd16(0xbc);
-  si = (uint16_t)(L16(-0x14));
-  ax = (uint16_t)(rd16(es, (uint16_t)(bx + si)));
-  dx = (uint16_t)(rd16(es, (uint16_t)(bx + si + 0x2)));
-  di = (uint16_t)(ax);
-  L16(-0x10) = (uint16_t)(dx);
-  dx = (uint16_t)((uint16_t)(dx | ax));
-  if ((uint16_t)(dx) == 0) goto L14dd;
-  ax = (uint16_t)(drd16(0x14c));
-  es = L16(-0x10);
-  if ((uint16_t)(rd16(es, (uint16_t)(di + 0x2))) != (uint16_t)(ax)) goto L14cc;
-  if ((int16_t)(rd16(es, (uint16_t)(di + 0x62))) > (int16_t)(0x1)) goto L14cc;
-  { uint32_t r_ = CALL(fleet_has_freighter, di, es); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((uint16_t)(ax) == 0) goto L14cc;
-  es = L16(-0x10);
-  if ((uint8_t)(rd8(es, (uint16_t)(di + 0x60))) == (uint8_t)(0x4)) goto L1405;
-  { uint32_t r_ = CALL(select_object, 0x2, rd16(es, di)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  dwr8(0x4bec, 0x4);
-  { uint32_t r_ = CALL(fleet_record_io, 0xffff, 0x4b8c); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-L1405:
-  L16(-0x12) = (uint16_t)(di);
-  SET32(ax, ax_h, 0);
-  L32(-0x26) = (uint32_t)(E32(ax, ax_h));
-  L16(-0xc) = (uint16_t)(ax);
-  bx = drd16(0x1604);
-  es = drd16(0x1606);
-  if ((int16_t)(rd16(es, (uint16_t)(bx + 0x2))) <= (int16_t)(ax)) goto L1472;
-  ax = (uint16_t)(bx);
-  ax = (uint16_t)((uint16_t)(ax + 0x6));
-  L16(-0x8) = (uint16_t)(ax);
-  L16(-0x6) = (uint16_t)(es);
-  di = (uint16_t)(ax);
-L1429:
-  cx = (uint16_t)(0);
-  es = L16(-0x6);
-  ax = (uint16_t)(rd16(es, di));
-  L16(-0x92) = (uint16_t)(ax);
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((int16_t)(ax) <= 0) goto L1459;
-  ax = (uint16_t)((uint16_t)(di + 0x2));
-  L16(-0x4) = (uint16_t)(ax);
-  L16(-0x2) = (uint16_t)(es);
-  L16(-0x8) = (uint16_t)(di);
-  bx = (uint16_t)(ax);
-  ds = L16(-0x10);
-L144a:
-  es = L16(-0x2);
-  ax = (uint16_t)(rd16(es, bx));
-  si = (uint16_t)(L16(-0x12));
-  if ((uint16_t)(rd16(ds, si)) != (uint16_t)(ax)) goto L14a8;
-L1457:
-  /* ds = ss */
-L1459:
-  if ((int16_t)(L16(-0x92)) > (int16_t)(cx)) goto L1472;
-  di = (uint16_t)((uint16_t)(di + 0x14));
-  L16(-0xc) = (uint16_t)((uint16_t)(L16(-0xc) + 1));
-  ax = (uint16_t)(L16(-0xc));
-  bx = drd16(0x1604);
-  es = drd16(0x1606);
-  if ((int16_t)(rd16(es, (uint16_t)(bx + 0x2))) > (int16_t)(ax)) goto L1429;
-L1472:
-  si = (uint16_t)(L16(-0x26));
-  ax = (uint16_t)(L16(-0xc));
-  bx = drd16(0x1604);
-  es = drd16(0x1606);
-  if ((int16_t)(rd16(es, (uint16_t)(bx + 0x2))) <= (int16_t)(ax)) goto L1496;
-  di = (uint16_t)((uint16_t)((uint16_t)ax * (uint16_t)0x14));
-  { uint32_t r_ = CALL(planet_by_id, rd16(es, (uint16_t)(bx + di + 0x4))); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  si = (uint16_t)(ax);
-  L16(-0x24) = (uint16_t)(dx);
-L1496:
-  ax = (uint16_t)(L16(-0x24));
-  ax = (uint16_t)((uint16_t)(ax | si));
-  if ((uint16_t)(ax) == 0) goto L14b4;
-  ax = (uint16_t)(L16(-0x24));
-  L16(-0x4) = (uint16_t)(si);
-  L16(-0x2) = (uint16_t)(ax);
-  goto L14bc;
-L14a8:
-  bx = (uint16_t)((uint16_t)(bx + 0x2));
-  cx = (uint16_t)((uint16_t)(cx + 1));
-  if ((int16_t)(L16(-0x92)) > (int16_t)(cx)) goto L144a;
-  goto L1457;
-L14b4:
-  SET32(ax, ax_h, L32(-0x2a));
-  L32(-0x4) = (uint32_t)(E32(ax, ax_h));
-L14bc:
-  { uint32_t r_ = CALL(order_freighter, (uint16_t)(L32(-0x12)), (uint16_t)((L32(-0x12)) >> 16), (uint16_t)(L32(-0x4)), (uint16_t)((L32(-0x4)) >> 16)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-L14cc:
-  L16(-0x14) = (uint16_t)((uint16_t)(L16(-0x14) + 0x4));
-  ax = (uint16_t)(drd16(0x553a));
-  L16(-0xe) = (uint16_t)((uint16_t)(L16(-0xe) + 1));
-  if ((int16_t)(L16(-0xe)) < (int16_t)(ax)) goto L139c;
-L14dd:
-  { uint32_t r_ = CALL(set_progress, 0xfc62); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-L14e8:
-  L16(-0xe) = (uint16_t)(0x0);
-  if ((int16_t)(drd16(0x553a)) <= (int16_t)(0x0)) goto L170c;
-  L16(-0x6) = (uint16_t)(0x0);
-L14fb:
-  bx = drd16(0xba);
-  es = drd16(0xbc);
-  si = (uint16_t)(L16(-0x6));
-  ax = (uint16_t)(rd16(es, (uint16_t)(bx + si)));
-  dx = (uint16_t)(rd16(es, (uint16_t)(bx + si + 0x2)));
-  di = (uint16_t)(ax);
-  L16(-0x10) = (uint16_t)(dx);
-  dx = (uint16_t)((uint16_t)(dx | ax));
-  if ((uint16_t)(dx) == 0) goto L170c;
-  ax = (uint16_t)(drd16(0x14c));
-  es = L16(-0x10);
-  if ((uint16_t)(rd16(es, (uint16_t)(di + 0x2))) != (uint16_t)(ax)) goto L16fb;
-  L16(-0xc) = (uint16_t)(0x0);
-  ax = (uint16_t)((uint16_t)(di + 0xc));
-  L16(-0x4) = (uint16_t)(ax);
-  L16(-0x2) = (uint16_t)(es);
-  L16(-0x12) = (uint16_t)(di);
-  bx = (uint16_t)(L16(-0xc));
-  di = (uint16_t)(ax);
-L1538:
-  es = L16(-0x2);
-  if ((int16_t)(rd16(es, di)) <= (int16_t)(0x0)) goto L1549;
-  si = (uint16_t)(bx);
-  if ((uint8_t)(rd8(rt_ss, (uint16_t)(rt_bp + si - 0x52))) == (uint8_t)(0x0)) goto L1552;
-L1549:
-  di = (uint16_t)((uint16_t)(di + 0x2));
-  bx = (uint16_t)((uint16_t)(bx + 1));
-  if ((int16_t)(bx) < (int16_t)(0x10)) goto L1538;
-L1552:
-  di = (uint16_t)(L16(-0x12));
-  if ((uint16_t)(bx) != (uint16_t)(0x10)) goto L1603;
-  es = L16(-0x10);
-  if ((uint16_t)(rd16(es, (uint16_t)(di + 0x6))) == (uint16_t)(0xffff)) goto L15cc;
-  { uint32_t r_ = CALL(planet_by_id, rd16(es, (uint16_t)(di + 0x6))); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  si = (uint16_t)(ax);
-  L16(-0x24) = (uint16_t)(dx);
-  dx = (uint16_t)((uint16_t)(dx | ax));
-  if ((uint16_t)(dx) == 0) goto L15cc;
-  es = L16(-0x24);
-  ax = (uint16_t)(drd16(0x14c));
-  if ((uint16_t)(rd16(es, (uint16_t)(si + 0x2))) != (uint16_t)(ax)) goto L15cc;
-  if ((uint8_t)((uint8_t)(rd8(es, (uint16_t)(si + 0x5))) & (uint8_t)(0x2)) != 0) goto L159c;
-  { uint32_t r_ = CALL(random_below, 0x5); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((uint16_t)(ax) != 0) goto L15cc;
-L159c:
-  es = L16(-0x10);
-  { uint32_t r_ = CALL(select_object, 0x2, rd16(es, di)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  bx = drd16(0x4bf0);
-  es = drd16(0x4bf2);
-  ax = (uint16_t)(rd16(es, (uint16_t)(bx + 0xa)));
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)ax & 0xf5)));
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)ax | 0x5)));
-  wr16(es, (uint16_t)(bx + 0xa), ax);
-  { uint32_t r_ = CALL(fleet_record_io, 0xffff, 0x4b8c); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  goto L16fb;
-L15cc:
-  es = L16(-0x10);
-  if ((int16_t)(rd16(es, (uint16_t)(di + 0x62))) <= (int16_t)(0x1)) goto L15ef;
-  if ((uint16_t)(rd16(es, (uint16_t)(di + 0x6))) != (uint16_t)(0xffff)) goto L15ef;
-  bx = rd16(es, (uint16_t)(di + 0x64));
-  es = rd16(es, (uint16_t)(di + 0x66));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(rd8(es, (uint16_t)(bx + 0x1d))) << 8));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) & 0xf)) << 8));
-  if ((uint8_t)((uint8_t)(ax >> 8)) == (uint8_t)(0x1)) goto L16fb;
-L15ef:
-  { uint32_t r_ = CALL(send_fleet_to_refuel, di, L16(-0x10), 0x0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((uint16_t)(ax) != 0) goto L16fb;
-L1603:
-  cx = (uint16_t)(0x2);
-  ax = (uint16_t)((uint16_t)(di + 0x10));
-  dx = (uint16_t)(L16(-0x10));
-  bx = (uint16_t)(ax);
-  ds = dx;
-L1610:
-  if ((int16_t)(rd16(ds, bx)) > (int16_t)(0x0)) goto L1626;
-  bx = (uint16_t)((uint16_t)(bx + 0x2));
-  cx = (uint16_t)((uint16_t)(cx + 1));
-  if ((int16_t)(cx) <= (int16_t)(0xa)) goto L1610;
-  L16(-0xc) = (uint16_t)(cx);
-  /* ds = ss */
-  goto L1636;
-L1626:
-  L16(-0xc) = (uint16_t)(cx);
-  /* ds = ss */
-  { const uint16_t a_[] = {(uint16_t)(L32(-0x12)), (uint16_t)((L32(-0x12)) >> 16)}; uint32_t r_ = rt_call_far((uint32_t)FN_ai0_fleet_orders, FAR_CDECL, a_, 2); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-L1636:
-  if ((int16_t)(L16(-0xc)) <= (int16_t)(0xa)) goto L16fb;
-  { uint32_t r_ = CALL(fleet_has_warship, (uint16_t)(L32(-0x12)), (uint16_t)((L32(-0x12)) >> 16)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((uint16_t)(ax) == 0) goto L16fb;
-  bx = L16(-0x12);
-  es = L16(-0x10);
-  if ((int16_t)(rd16(es, (uint16_t)(bx + 0x62))) <= (int16_t)(0x1)) goto L166c;
-  t82 = rd16(es, (uint16_t)(bx + 0x66));
-  bx = rd16(es, (uint16_t)(bx + 0x64));
-  es = t82;
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(rd8(es, (uint16_t)(bx + 0x1d))) << 8));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) & 0xf)) << 8));
-  if ((uint8_t)((uint8_t)(ax >> 8)) == (uint8_t)(0x2)) goto L16fb;
-L166c:
-  if ((uint16_t)(drd16(0x82)) <= (uint16_t)(0x78)) goto L1678;
-  ax = (uint16_t)(0x32);
-  goto L167b;
-L1678:
-  ax = (uint16_t)(0x46);
-L167b:
-  if ((int16_t)(ax) < (int16_t)(L16(-0x42))) goto L16a2;
-  if ((uint16_t)(drd16(0x82)) <= (uint16_t)(0x78)) goto L168c;
-  ax = (uint16_t)(0x28);
-  goto L168f;
-L168c:
-  ax = (uint16_t)(0x3c);
-L168f:
-  if ((int16_t)(ax) >= (int16_t)(L16(-0x42))) goto L16dd;
-  { uint32_t r_ = CALL(random_below, 0x3); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((uint16_t)(ax) != 0) goto L16dd;
-L16a2:
-  bx = L16(-0x12);
-  es = L16(-0x10);
-  bx = (uint16_t)((uint16_t)(bx + 0xc));
-  si = (uint16_t)(L16(-0x18));
-  si = (uint16_t)((uint16_t)(si + si));
-  if ((int16_t)(rd16(es, (uint16_t)(bx + si))) < (int16_t)(0x14)) goto L16c1;
-  { uint32_t r_ = CALL(random_below, 0x14); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((uint16_t)(ax) != 0) goto L16dd;
-L16c1:
-  { uint32_t r_ = CALL(follow_nearest_fleet_maybe, (uint16_t)(L32(-0x12)), (uint16_t)((L32(-0x12)) >> 16), 0xe, 0xf, 0x24, 0x0, 0x48, 0x0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((uint16_t)(ax) != 0) goto L16fb;
-L16dd:
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)(drd8(0x80)));
-  ax = (uint16_t)((uint16_t)(ax & 0x10));
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)(uint8_t)ax >> 4)));
-  { uint32_t r_ = CALL(order_attack, (uint16_t)(L32(-0x12)), (uint16_t)((L32(-0x12)) >> 16), (uint16_t)(L32(-0x34)), (uint16_t)((L32(-0x34)) >> 16), (uint16_t)(L32(-0x38)), (uint16_t)((L32(-0x38)) >> 16), ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-L16fb:
-  L16(-0x6) = (uint16_t)((uint16_t)(L16(-0x6) + 0x4));
-  ax = (uint16_t)(drd16(0x553a));
-  L16(-0xe) = (uint16_t)((uint16_t)(L16(-0xe) + 1));
-  if ((int16_t)(L16(-0xe)) < (int16_t)(ax)) goto L14fb;
-L170c:
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x72));
-  t84 = ax;
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x62));
-  { uint32_t r_ = CALL(plan_planet_production, L16(-0x86), buf, L16(-0x16), ax, t84); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  { uint32_t r_ = far_call(21, 0x1e2a, NULL, 0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  enum { FRAME = 146, STATION_AT = -22, FREIGHTER_PLAN = 4, MAP_OBJECT_LIMIT = 200 * 200, COLONISTS_TO_BUILD = 200 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  struct Ai0Plan plan = {.scratch = scratch};
+  uint32_t at;
+  uint16_t goal = CALL16(choose_research, ARG32(code_at(AI0_GOALS)), AI0_GOAL_COUNT, bp_near(STATION_AT), g_current_turn < 10 ? 0 : 15);
+  if (g_current_turn > 50) {
+    CALL(merge_fleets_of_designs, slots(AI0_WARSHIP, AI0_BATTLESHIP_LAST) | slots(AI0_BOMBER, AI0_BOMBER_LAST));
+    CALL(merge_fleets_of_designs, slots(AI0_MINE_LAYER, AI0_MINE_LAYER));
+    CALL(merge_fleets_of_designs, slots(AI0_RAIDER, AI0_RAIDER_LAST));
+  }
+  set_attack_strength(4);
+  ai0_count_ships(&plan);
+  if (g_current_turn > 80) ai0_split_fleets();
+  CALL(ai0_create_designs);
+  int16_t raider_fleets = 0;
+  for (int16_t n = 0; (at = fleet_at(n)) != 0; n++) {
+    const struct Fleet *fleet = FAR_AT(struct Fleet, at);
+    if (fleet->owner == g_current_player && plan.raider != NO_DESIGN && (fleet->ship_count[AI0_RAIDER] | fleet->ship_count[AI0_RAIDER_LAST]) != 0) raider_fleets++;
+  }
+  plan.wants_colony_ship = CALL16(wants_colony_ship, bp_near(AI0_COLONIZERS_AT)) != 0;
+  plan.colonizers = (int16_t)BP_LOCAL(uint16_ua, AI0_COLONIZERS_AT);
+  CALL(set_progress, (uint16_t)PROGRESS_STEP_4);
+  ai0_rate_planets();
+  for (int16_t n = 0; (at = own_planet_at(n)) != 0; n++)
+    if (has_starbase(FAR_AT(struct Planet, at)) && colonists_of(FAR_AT(struct Planet, at)) >= COLONISTS_TO_BUILD) ai0_build_ships(at, &plan);
+  CALL(set_progress, (uint16_t)PROGRESS_STEP_4);
+
+  uint32_t own_fleets = 0, enemies = 0;
+  for (int16_t n = 0; (at = fleet_at(n)) != 0; n++) {
+    const struct Fleet *fleet = FAR_AT(struct Fleet, at);
+    if (heads_for(fleet, WAYPOINT_TARGET_MAP_OBJECT)) {
+      const struct Waypoint *next = FLEET_WAYPOINT(fleet->waypoints, 1);
+      int16_t dx = diff16(fleet->x, next->x), dy = diff16(fleet->y, next->y);
+      if (add32(mul32(dx, dx), mul32(dy, dy)) > MAP_OBJECT_LIMIT) stop_fleet(fleet);
+    }
+    if (fleet->owner == g_current_player) ai0_look_at_fleet(at, &own_fleets);
+    else add_to_chain(&enemies, at);
+  }
+  uint32_t home = home_planet(false);
+  if (home != 0) {
+    for (int16_t n = 0; (at = fleet_at(n)) != 0; n++) {
+      const struct Fleet *fleet = FAR_AT(struct Fleet, at);
+      if (fleet->owner != g_current_player || is_under_way(fleet) || CALL16(fleet_has_freighter, ARG32(at)) == 0) continue;
+      if (fleet->battle_plan != FREIGHTER_PLAN) {
+        select_fleet(fleet);
+        selected_fleet()->battle_plan = FREIGHTER_PLAN;
+        store_selected_fleet();
+      }
+      send_freighter(at, home);
+    }
+    CALL(set_progress, (uint16_t)PROGRESS_STEP_4);
+  }
+  for (int16_t n = 0; (at = fleet_at(n)) != 0; n++) {
+    const struct Fleet *fleet = FAR_AT(struct Fleet, at);
+    if (fleet->owner != g_current_player || (all_outdated(fleet) && retire_fleet(at))) continue;
+    uint16_t slot = AI0_WARSHIP;
+    while (slot <= AI0_BOMBER_LAST && fleet_ships(fleet, slot) <= 0) slot++;
+    if (slot <= AI0_BOMBER_LAST) CALL(ai0_fleet_orders, ARG32(at));
+    else if (CALL16(fleet_has_warship, ARG32(at)) != 0 && !heads_for(fleet, WAYPOINT_TARGET_FLEET)) ai0_order_raiders(at, &plan, raider_fleets, own_fleets, enemies);
+  }
+  CALL(plan_planet_production, goal, scratch, BP_LOCAL(uint16_ua, STATION_AT), bp_near(BUDGET_AT), bp_near(SPENT_AT));
+  CALL(queue_mines_and_factories);
   FRAME_LEAVE();
-  return;
 }
 
-/* ai1_turn: 17:0x234e (Ghidra FUN_1080_234e, alias fn_17_234e), 5473 bytes. ENTER 0x8a,0; PUSH DI; PUSH SI.
- * FAR CDECL (buf [BP+6]), no result. The turn of the type-1 computer player, the sibling of 17:0x0462: the
- * same threshold, planet and fleet walks with its own design builder (17:0x38b0), the cs table at
- * 17:0x0205 passed to 18:0x28fc, the cost checks against the design records (7:0x3b60) before 18:0x2732 and the
- * fleet walk that ends with 18:0x59ba. All locals are BP_LOCAL slots. */
-DECOMP(17, 0x234e, ai1_turn, FAR_CDECL)
-void ai1_turn(uint16_t buf)
+/* ---- the turn of kind 1 ---- */
+
+struct Ai1Plan {
+  uint16_t scratch, old_warship, freighter, bomber, battleship, rogue, destroyer;
+  int16_t freighters, good_planets, foreign_planets; /* unowned and foreign planets where the race can live */
+};
+enum { AI1_OLD_WARSHIP_AT = -22, AI1_FREIGHTER_AT = -24, AI1_BOMBER_AT = -26, AI1_BATTLESHIP_AT = -28, AI1_MINE_LAYER_AT = -30, AI1_ROGUE_AT = -32, AI1_MINER_AT = -34,
+       AI1_DESTROYER_AT = -36, AI1_COST_AT = -66, KNOWN_WELL = 3 /* Planet.info_level */ };
+
+static void ai1_count_ships(struct Ai1Plan *plan)
 {
-  __attribute__((unused)) uint16_t ax = 0, bx = 0, cx = 0, di = 0, dx = 0, si = 0, ax_h = 0, cx_h = 0, dx_h = 0;
-  __attribute__((unused)) uint16_t es = 0;
-  __attribute__((unused)) uint16_t ds = MEM_SEL_DGROUP;
-  uint16_t t1 = 0, t2 = 0, t3 = 0, st0 = 0, t13 = 0, t14 = 0, t15 = 0, t16 = 0, t17 = 0, t18 = 0, t19 = 0, t20 = 0, t21 = 0, t22 = 0, t23 = 0, t24 = 0, t25 = 0, t26 = 0, t27 = 0, t28 = 0, t29 = 0, t30 = 0, t31 = 0, t32 = 0, t34 = 0, t41 = 0, t43 = 0, t45 = 0, t47 = 0, t54 = 0, t62 = 0, t64 = 0, t87 = 0;
-  FRAME_ENTER_REGS(0x8a, 2);
-  SET32(ax, ax_h, 0);
-  L16(-0x2e) = (uint16_t)(ax);
-  L16(-0x34) = (uint16_t)(ax);
-  L32(-0x3a) = (uint32_t)(E32(ax, ax_h));
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x14));
-  { uint32_t r_ = CALL(choose_research, 0x205, SEG_SEL(17), 0x1f, ax, 0xf); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  L16(-0x86) = (uint16_t)(ax);
-  if ((uint8_t)((uint8_t)(drd8(0x491f)) & (uint8_t)(0x2)) != 0) goto L238b;
-  { uint32_t r_ = CALL(merge_fleets_of_designs, 0xe0f0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-L238b:
-  if ((uint8_t)((uint8_t)(drd8(0x4892)) & (uint8_t)(0x2)) != 0) goto L239d;
-  { uint32_t r_ = CALL(merge_fleets_of_designs, 0x1000); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-L239d:
-  if ((uint8_t)((uint8_t)(drd8(0x4778)) & (uint8_t)(0x2)) != 0) goto L23af;
-  { uint32_t r_ = CALL(merge_fleets_of_designs, 0xc00); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-L23af:
-  if ((uint8_t)((uint8_t)(drd8(0x4310)) & (uint8_t)(0x2)) != 0) goto L23c0;
-  { uint32_t r_ = CALL(merge_fleets_of_designs, 0xc); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-L23c0:
-  di = (uint16_t)(0x3);
-  if ((uint16_t)(drd16(0x82)) <= (uint16_t)(0x82)) goto L23dd;
-  ax = (uint16_t)(drd16(0x82));
-  ax = (uint16_t)((uint16_t)(ax - 0x78));
-  cx = (uint16_t)(0x14);
-  dx = (uint16_t)(0);
-  { uint16_t a_ = ax, d_ = dx; div16_(&a_, &d_, cx, 0x23d6); ax = a_; dx = d_; }
-  di = (uint16_t)(ax);
-  di = (uint16_t)((uint16_t)(di + 0x3));
-L23dd:
-  if ((int16_t)(di) <= (int16_t)(0x32)) goto L23e5;
-  di = (uint16_t)(0x32);
-L23e5:
-  ax = (uint16_t)(di);
-  dwr8(0x5340, (uint8_t)ax);
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)(uint8_t)ax >> 1)));
-  dwr8(0x5341, (uint8_t)ax);
-  di = (uint16_t)(0x6);
-  if ((uint16_t)(drd16(0x82)) <= (uint16_t)(0x73)) goto L240b;
-  ax = (uint16_t)(drd16(0x82));
-  ax = (uint16_t)((uint16_t)(ax - 0x64));
-  cx = (uint16_t)(0x16);
-  dx = (uint16_t)(0);
-  { uint16_t a_ = ax, d_ = dx; div16_(&a_, &d_, cx, 0x2404); ax = a_; dx = d_; }
-  di = (uint16_t)(ax);
-  di = (uint16_t)((uint16_t)(di + 0x6));
-L240b:
-  L16(-0x6) = (uint16_t)(di);
-  if ((int16_t)(di) <= (int16_t)(0xc)) goto L2418;
-  L16(-0x6) = (uint16_t)(0xc);
-L2418:
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)(L8(-0x6)));
-  dwr8(0x5342, (uint8_t)ax);
-  ax = (uint16_t)(L16(-0x6));
-  dx = ((int16_t)ax < 0) ? 0xffff : 0;
-  ax = (uint16_t)((uint16_t)(ax - dx));
-  ax = (uint16_t)((uint16_t)((int16_t)ax >> 1));
-  ax = (uint16_t)((uint16_t)(ax - 1));
-  if ((int16_t)(ax) <= (int16_t)(0x3)) goto L242f;
-  ax = (uint16_t)(0x3);
-L242f:
-  dwr8(0x5343, (uint8_t)ax);
-  SET32(ax, ax_h, 0);
-  SET32(cx, cx_h, 0x4);
-  di = (uint16_t)((uint16_t)(rt_bp - 0x52));
-  es = rt_ss;
-  while (cx != 0) { wr32(es, di, E32(ax, ax_h)); di = (uint16_t)(di + 4); cx--; }
-  if ((uint16_t)(drd16(0x82)) >= (uint16_t)(0x78)) goto L2452;
-  L16(-0x2) = (uint16_t)(0x32);
-  goto L2466;
-L2452:
-  if ((uint16_t)(drd16(0x82)) < (uint16_t)(0xc8)) goto L2460;
-  ax = (uint16_t)(0x64);
-  goto L2463;
-L2460:
-  ax = (uint16_t)(0x46);
-L2463:
-  L16(-0x2) = (uint16_t)(ax);
-L2466:
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x52));
-  cx = (uint16_t)((uint16_t)(rt_bp - 0x16));
-  { uint32_t r_ = CALL(design_range_summary_maybe, 0x6, 0x7, L16(-0x2), cx, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x52));
-  cx = (uint16_t)((uint16_t)(rt_bp - 0x18));
-  { uint32_t r_ = CALL(design_range_summary_maybe, 0x8, 0x9, L16(-0x2), cx, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  L16(-0x36) = (uint16_t)(ax);
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x52));
-  cx = (uint16_t)((uint16_t)(rt_bp - 0x1a));
-  { uint32_t r_ = CALL(design_range_summary_maybe, 0xd, 0xe, L16(-0x2), cx, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x52));
-  cx = (uint16_t)((uint16_t)(rt_bp - 0x1c));
-  { uint32_t r_ = CALL(design_range_summary_maybe, 0x4, 0x5, L16(-0x2), cx, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x52));
-  cx = (uint16_t)((uint16_t)(rt_bp - 0x1e));
-  { uint32_t r_ = CALL(design_range_summary_maybe, 0xc, 0xc, L16(-0x2), cx, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x52));
-  t1 = ax;
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x20));
-  { uint32_t r_ = CALL(design_range_summary_maybe, 0xf, 0xf, L16(-0x2), ax, t1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  bx = (uint16_t)((uint16_t)((uint16_t)drd16(0x14c) * (uint16_t)0xc0));
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a81))) < (int8_t)(0x7)) goto L2528;
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x52));
-  t2 = ax;
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x22));
-  { uint32_t r_ = CALL(design_range_summary_maybe, 0x2, 0x3, L16(-0x2), ax, t2); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  goto L252d;
-L2528:
-  L16(-0x22) = (uint16_t)(0xffff);
-L252d:
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x52));
-  t3 = ax;
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x24));
-  { uint32_t r_ = CALL(design_range_summary_maybe, 0xa, 0xb, L16(-0x2), ax, t3); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  if ((uint16_t)(drd16(0x82)) <= (uint16_t)(0x3c)) goto L2559;
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x52));
-  { uint32_t r_ = CALL(split_fleets_by_design_maybe, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-L2559:
-  { const uint16_t a_[] = {L16(-0x86)}; uint32_t r_ = rt_call_far((uint32_t)FN_ai1_create_designs, FAR_CDECL, a_, 1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)((uint16_t)drd16(0x4d96) * (uint16_t)0x38));
-  ax = (uint16_t)((uint16_t)(ax + drd16(0xb6)));
-  dx = (uint16_t)(drd16(0xb8));
-  L16(-0x28) = (uint16_t)(ax);
-  L16(-0x26) = (uint16_t)(dx);
-  cx = (uint16_t)(drd16(0xb6));
-  si = (uint16_t)(cx);
-  L16(-0x2a) = (uint16_t)(dx);
-  if ((uint16_t)(ax) <= (uint16_t)(cx)) goto L25b8;
-  di = (uint16_t)(L16(-0x2e));
-L2587:
-  es = L16(-0x2a);
-  if ((uint16_t)(rd16(es, (uint16_t)(si + 0x2))) != (uint16_t)(0xffff)) goto L25ab;
-  if ((uint8_t)(rd8(es, (uint16_t)(si + 0x4))) < (uint8_t)(0x3)) goto L25ab;
-  { uint32_t r_ = CALL(planet_value_for_player, si, es, drd16(0x14c)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((int16_t)(ax) <= 0) goto L25ab;
-  di = (uint16_t)((uint16_t)(di + 1));
-L25ab:
-  si = (uint16_t)((uint16_t)(si + 0x38));
-  ax = (uint16_t)(si);
-  if ((uint16_t)(ax) < (uint16_t)(L16(-0x28))) goto L2587;
-  L16(-0x2e) = (uint16_t)(di);
-L25b8:
-  ax = (uint16_t)(drd16(0xb6));
-  dx = (uint16_t)(drd16(0xb8));
-  si = (uint16_t)(ax);
-  L16(-0x2a) = (uint16_t)(dx);
-  cx = (uint16_t)((uint16_t)((uint16_t)drd16(0x4d96) * (uint16_t)0x38));
-  ax = (uint16_t)((uint16_t)(ax + cx));
-  L16(-0x28) = (uint16_t)(ax);
-  L16(-0x26) = (uint16_t)(dx);
-  if ((uint16_t)(ax) <= (uint16_t)(si)) goto L2e2b;
-L25d7:
-  es = L16(-0x2a);
-  di = (uint16_t)(rd16(es, si));
-  di = (uint16_t)((uint16_t)((uint16_t)di << 4));
-  bx = drd16(0x1600);
-  es = drd16(0x1602);
-  wr8(es, (uint16_t)(bx + di + 0x9), 0x1);
-  es = L16(-0x2a);
-  if ((uint16_t)(rd16(es, (uint16_t)(si + 0x2))) != (uint16_t)(0xffff)) goto L2658;
-  if ((uint8_t)(rd8(es, (uint16_t)(si + 0x4))) < (uint8_t)(0x3)) goto L2658;
-  L16(-0x2c) = (uint16_t)(si);
-  di = (uint16_t)(0);
-  L8(-0x2) = (uint8_t)(0x0);
-  L16(-0x10) = (uint16_t)(di);
-  si = (uint16_t)(di);
-  ds = L16(-0x2a);
-L260b:
-  bx = (uint16_t)(L16(-0x2c));
-  bx = (uint16_t)((uint16_t)(bx + 0x9));
-  if ((uint8_t)(rd8(ds, (uint16_t)(bx + si))) <= (uint8_t)(0x42)) goto L261c;
-  L8(-0x1) = (uint8_t)(0x4b);
-  goto L2629;
-L261c:
-  bx = (uint16_t)(L16(-0x2c));
-  bx = (uint16_t)((uint16_t)(bx + 0x9));
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)(rd8(ds, (uint16_t)(bx + si))));
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)(uint8_t)ax >> 1)));
-  L8(-0x1) = (uint8_t)((uint8_t)ax);
-L2629:
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)(L8(-0x1)));
-  L8(-0x2) = (uint8_t)((uint8_t)(L8(-0x2) + (uint8_t)ax));
-  si = (uint16_t)((uint16_t)(si + 1));
-  if ((int16_t)(si) < (int16_t)(0x3)) goto L260b;
-  /* ds = ss */
-  if ((uint8_t)((uint8_t)(L8(-0x2)) & (uint8_t)(0x80)) == 0) goto L2641;
-  L8(-0x2) = (uint8_t)(0x7f);
-L2641:
-  si = (uint16_t)(L16(-0x2c));
-  es = L16(-0x2a);
-  di = (uint16_t)(rd16(es, si));
-  di = (uint16_t)((uint16_t)((uint16_t)di << 4));
-  bx = drd16(0x1600);
-  es = drd16(0x1602);
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)(L8(-0x2)));
-  wr8(es, (uint16_t)(bx + di + 0x1), (uint8_t)ax);
-L2658:
-  ax = (uint16_t)(drd16(0x14c));
-  es = L16(-0x2a);
-  if ((uint16_t)(rd16(es, (uint16_t)(si + 0x2))) == (uint16_t)(ax)) goto L26b8;
-  if ((uint16_t)(rd16(es, (uint16_t)(si + 0x2))) == (uint16_t)(0xffff)) goto L26b8;
-  ax = (uint16_t)(rd16(es, (uint16_t)(si + 0x4)));
-  di = (uint16_t)(rd16(es, si));
-  di = (uint16_t)((uint16_t)((uint16_t)di << 4));
-  bx = drd16(0x1600);
-  es = drd16(0x1602);
-  ax = (uint16_t)((uint16_t)((uint16_t)ax >> 9));
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)ax & 0x1)));
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)ax + 1)));
-  wr8(es, (uint16_t)(bx + di + 0xa), (uint8_t)ax);
-  { uint32_t r_ = CALL(planet_value_for_player, si, L16(-0x2a), drd16(0x14c)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  di = (uint16_t)(ax);
-  di = (uint16_t)((uint16_t)(di | ax));
-  if ((int16_t)(di) <= 0) goto L2e1f;
-  es = L16(-0x2a);
-  bx = (uint16_t)(rd16(es, si));
-  bx = (uint16_t)((uint16_t)((uint16_t)bx << 4));
-  bx = (uint16_t)((uint16_t)(bx + drd16(0x1600)));
-  es = drd16(0x1602);
-  wr8(es, (uint16_t)(bx + 0x3), (uint8_t)ax);
-  L16(-0x34) = (uint16_t)((uint16_t)(L16(-0x34) + 1));
-  goto L2e1f;
-L26b8:
-  if ((uint16_t)(rd16(es, (uint16_t)(si + 0x2))) != (uint16_t)(ax)) goto L2e1f;
-  { uint32_t r_ = CALL(planet_value, si, es, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((int16_t)(ax) >= 0) goto L26e4;
-  es = L16(-0x2a);
-  di = (uint16_t)(rd16(es, si));
-  di = (uint16_t)((uint16_t)((uint16_t)di << 4));
-  bx = drd16(0x1600);
-  es = drd16(0x1602);
-  wr8(es, (uint16_t)(bx + di + 0x2), 0x1);
-  goto L2e1f;
-L26e4:
-  es = L16(-0x2a);
-  if ((uint8_t)((uint8_t)(rd8(es, (uint16_t)(si + 0x5))) & (uint8_t)(0x2)) == 0) goto L2dce;
-  if ((int32_t)(rd32(es, (uint16_t)(si + 0x28))) < (int32_t)(0xc8)) goto L2dce;
-  { uint32_t r_ = CALL(select_object, 0x1, rd16(es, si)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  { uint32_t r_ = CALL(production_open_queue, buf); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)(0);
-  L16(-0xa) = (uint16_t)(ax);
-  L16(-0x10) = (uint16_t)(ax);
-  SET32(ax, ax_h, drd32(0xcd2));
-  ax = (uint16_t)((uint16_t)(ax + 0x4));
-  L32(-0x4) = (uint32_t)(E32(ax, ax_h));
-  L16(-0x2c) = (uint16_t)(si);
-  bx = drd16(0xcd2);
-  es = drd16(0xcd4);
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)(rd8(es, (uint16_t)(bx + 0x3))));
-  L8(-0x88) = (uint8_t)((uint8_t)ax);
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)ax | (uint8_t)ax)));
-  if ((uint8_t)((uint8_t)ax) != 0) goto L274e;
-  cx = (uint16_t)(L16(-0x10));
-L273e:
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)(L8(-0x88)));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(0) << 8));
-  if ((int16_t)(ax) <= (int16_t)(cx)) goto L2786;
-  st0 = 0x0;
-  goto L2d85;
-L274e:
-  si = (uint16_t)(L16(-0x4));
-  cx = (uint16_t)(L16(-0x10));
-  ds = L16(-0x2);
-L2757:
-  ax = (uint16_t)(rd16(ds, (uint16_t)(si + 0x2)));
-  ax = (uint16_t)((uint16_t)(ax & 0xe));
-  if ((uint16_t)(ax) != (uint16_t)(0x4)) goto L2773;
-  SET32(ax, ax_h, rd32(ds, si));
-  SET32(ax, ax_h, (uint32_t)(E32(ax, ax_h) & 0x1fc00));
-  if ((uint32_t)(E32(ax, ax_h)) < (uint32_t)(0x4000)) goto L2781;
-L2773:
-  si = (uint16_t)((uint16_t)(si + 0x4));
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)(L8(-0x88)));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(0) << 8));
-  cx = (uint16_t)((uint16_t)(cx + 1));
-  if ((int16_t)(ax) > (int16_t)(cx)) goto L2757;
-L2781:
-  /* ds = ss */
-  goto L273e;
-L2786:
-  if ((uint16_t)(drd16(0x82)) != (uint16_t)(0x0)) goto L27c8;
-  si = (uint16_t)(drd16(0x7a));
-  si = (uint16_t)((uint16_t)(si | si));
-  if ((int16_t)(si) <= 0) goto L2829;
-  L16(-0xa) = (uint16_t)(0x1);
-L279c:
-  { uint32_t r_ = CALL(queue_production, 0x0, 0x1, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  if ((int16_t)(si) <= (int16_t)(0xbe)) goto L27bc;
-  ax = (uint16_t)(0x64);
-  goto L27bf;
-L27bc:
-  ax = (uint16_t)(0x1e);
-L27bf:
-  si = (uint16_t)((uint16_t)(si - ax));
-  si = (uint16_t)((uint16_t)(si | si));
-  if ((int16_t)(si) > 0) goto L279c;
-  goto L2829;
-L27c8:
-  if ((uint8_t)((uint8_t)(drd8(0x41f6)) & (uint8_t)(0x2)) != 0) goto L2829;
-  if ((uint16_t)(drd16(0x417a)) != (uint16_t)(0x5)) goto L2829;
-  ax = (uint16_t)(drd16(0x7a));
-  dx = ((int16_t)ax < 0) ? 0xffff : 0;
-  dx = (uint16_t)((uint16_t)(dx & 0x3));
-  ax = (uint16_t)((uint16_t)(ax + dx));
-  ax = (uint16_t)((uint16_t)((int16_t)ax >> 2));
-  if ((int16_t)(ax) <= (int16_t)(0x20)) goto L27ea;
-  ax = (uint16_t)(0x20);
-L27ea:
-  dx = (uint16_t)(0);
-  if ((uint16_t)(dx) < (uint16_t)(drd16(0x41ff))) goto L2829;
-  if ((uint16_t)(dx) > (uint16_t)(drd16(0x41ff))) goto L27fa;
-  if ((uint16_t)(ax) <= (uint16_t)(drd16(0x41fd))) goto L2829;
-L27fa:
-  SET32(ax, ax_h, drd32(0x41f9));
-  SET32(cx, cx_h, (((uint32_t)(dx) << 16) | (uint16_t)(0xa)));
-  SET32(dx, dx_h, 0);
-  { uint32_t a_ = E32(ax, ax_h), d_ = E32(dx, dx_h); div32_(&a_, &d_, E32(cx, cx_h), 0x2806); SET32(ax, ax_h, a_); SET32(dx, dx_h, d_); }
-  if ((uint32_t)(E32(ax, ax_h)) >= (uint32_t)(drd32(0x41fd))) goto L2829;
-  { uint32_t r_ = CALL(queue_production, 0x0, 0x1, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  L16(-0xa) = (uint16_t)(0x1);
-L2829:
-  bx = (uint16_t)((uint16_t)((uint16_t)drd16(0x14c) * (uint16_t)0xc0));
-  ax = (uint16_t)(drd16((uint16_t)(bx + 0x5a66)));
-  cx = (uint16_t)(0xa);
-  dx = ((int16_t)ax < 0) ? 0xffff : 0;
-  { uint16_t a_ = ax, d_ = dx; idiv16_(&a_, &d_, cx, 0x2837); ax = a_; dx = d_; }
-  di = (uint16_t)(ax);
-  si = drd16(0x1604);
-  es = drd16(0x1606);
-  ax = (uint16_t)(rd16(es, (uint16_t)(si + 0x2)));
-  ax = (uint16_t)((uint16_t)(ax + ax));
-  if ((int16_t)(di) >= (int16_t)(ax)) goto L284b;
-  di = (uint16_t)(ax);
-L284b:
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a80))) < (int8_t)(0x5)) goto L2899;
-  if ((uint16_t)(L16(-0x18)) == (uint16_t)(0xffff)) goto L2899;
-  if ((int16_t)(L16(-0x36)) < (int16_t)(di)) goto L2881;
-  ax = (uint16_t)(di);
-  cx = (uint16_t)(ax);
-  ax = (uint16_t)((uint16_t)((uint16_t)ax << 2));
-  ax = (uint16_t)((uint16_t)(ax + cx));
-  ax = (uint16_t)((uint16_t)(ax + ax));
-  cx = (uint16_t)(0x7);
-  dx = ((int16_t)ax < 0) ? 0xffff : 0;
-  { uint16_t a_ = ax, d_ = dx; idiv16_(&a_, &d_, cx, 0x286c); ax = a_; dx = d_; }
-  if ((int16_t)(ax) <= (int16_t)(L16(-0x36))) goto L2899;
-  { uint32_t r_ = CALL(random_below, 0x4); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((uint16_t)(ax) != 0) goto L2899;
-L2881:
-  { uint32_t r_ = CALL(queue_production, L16(-0x18), 0x1, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  L16(-0xa) = (uint16_t)(0x1);
-L2899:
-  if ((uint16_t)(L16(-0x2e)) != (uint16_t)(0x0)) goto L28a5;
-  if ((uint16_t)(L16(-0x34)) == (uint16_t)(0x0)) goto L2902;
-L28a5:
-  if ((uint32_t)(drd32(0x428a)) >= (uint32_t)(0x2)) goto L2902;
-  { uint32_t r_ = CALL(queue_production, 0x1, 0x1, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  { uint32_t r_ = CALL(queue_production, 0x1, 0x1, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  { uint32_t r_ = CALL(queue_production, 0x1, 0x1, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  { uint32_t r_ = CALL(queue_production, 0x1, 0x1, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  L16(-0xa) = (uint16_t)(0x1);
-L2902:
-  { uint32_t r_ = CALL(race_growth_rate, drd16(0x14c)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  { uint32_t r_ = CALL(planet_resources_per_year, (uint16_t)(L32(-0x2c)), (uint16_t)((L32(-0x2c)) >> 16), drd16(0x14c)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  if ((uint8_t)((uint8_t)(drd8(0x4892)) & (uint8_t)(0x2)) != 0) goto L29dd;
-  { uint32_t r_ = CALL(random_below, 0x3); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((uint16_t)(ax) != 0) goto L29dd;
-  bx = L16(-0x2c);
-  es = L16(-0x2a);
-  ax = (uint16_t)(rd16(es, bx));
-  L16(-0x6) = (uint16_t)(ax);
-  cx = (uint16_t)(0);
-  L16(-0x8) = (uint16_t)(cx);
-  if ((int16_t)(drd16(0x553a)) <= (int16_t)(cx)) goto L2997;
-  SET32(ax, ax_h, drd32(0xba));
-  L32(-0x4) = (uint32_t)(E32(ax, ax_h));
-  di = (uint16_t)(ax);
-L2955:
-  es = L16(-0x2);
-  ax = (uint16_t)(rd16(es, di));
-  dx = (uint16_t)(rd16(es, (uint16_t)(di + 0x2)));
-  bx = (uint16_t)(ax);
-  L16(-0xc) = (uint16_t)(dx);
-  dx = (uint16_t)((uint16_t)(dx | ax));
-  if ((uint16_t)(dx) == 0) goto L2997;
-  ax = (uint16_t)(L16(-0x6));
-  es = L16(-0xc);
-  if ((uint16_t)(rd16(es, (uint16_t)(bx + 0x6))) != (uint16_t)(ax)) goto L2984;
-  if ((int16_t)(rd16(es, (uint16_t)(bx + 0x24))) <= (int16_t)(0x0)) goto L2984;
-  ax = (uint16_t)(drd16(0x14c));
-  if ((uint16_t)(rd16(es, (uint16_t)(bx + 0x2))) == (uint16_t)(ax)) goto L2990;
-L2984:
-  di = (uint16_t)((uint16_t)(di + 0x4));
-  cx = (uint16_t)((uint16_t)(cx + 1));
-  if ((int16_t)(cx) < (int16_t)(drd16(0x553a))) goto L2955;
-  goto L2997;
-L2990:
-  ax = (uint16_t)(rd16(es, (uint16_t)(bx + 0x24)));
-  L16(-0x8) = (uint16_t)(ax);
-L2997:
-  if ((int16_t)(L16(-0x8)) < (int16_t)(0xa)) goto L29b1;
-  if ((int16_t)(L16(-0x8)) >= (int16_t)(0x11)) goto L29dd;
-  { uint32_t r_ = CALL(random_below, 0x8); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((uint16_t)(ax) != 0) goto L29dd;
-L29b1:
-  ax = (uint16_t)(L16(-0x8));
-  ax = (uint16_t)((uint16_t)(ax + ax));
-  ax = (uint16_t)((uint16_t)(ax + 1));
-  { uint32_t r_ = CALL(random_below, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((uint16_t)(ax) != 0) goto L29dd;
-  { uint32_t r_ = CALL(queue_production, 0xc, 0x3, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  L16(-0xa) = (uint16_t)(0x1);
-L29dd:
-  if ((uint16_t)(L16(-0x1a)) == (uint16_t)(0xffff)) goto L2a42;
-  bx = L16(-0x2c);
-  es = L16(-0x2a);
-  ax = (uint16_t)(rd16(es, bx));
-  L16(-0x2) = (uint16_t)(ax);
-  L16(-0x12) = (uint16_t)(0x0);
-  if ((int16_t)(drd16(0x553a)) <= (int16_t)(0x0)) goto L2a42;
-  di = (uint16_t)(0);
-L29fa:
-  bx = drd16(0xba);
-  es = drd16(0xbc);
-  ax = (uint16_t)(rd16(es, (uint16_t)(bx + di)));
-  dx = (uint16_t)(rd16(es, (uint16_t)(bx + di + 0x2)));
-  si = (uint16_t)(ax);
-  L16(-0xc) = (uint16_t)(dx);
-  dx = (uint16_t)((uint16_t)(dx | ax));
-  if ((uint16_t)(dx) == 0) goto L2a42;
-  ax = (uint16_t)(L16(-0x2));
-  es = L16(-0xc);
-  if ((uint16_t)(rd16(es, (uint16_t)(si + 0x6))) != (uint16_t)(ax)) goto L2a34;
-  ax = (uint16_t)(drd16(0x14c));
-  if ((uint16_t)(rd16(es, (uint16_t)(si + 0x2))) != (uint16_t)(ax)) goto L2a34;
-  ax = fleet_meets_ship_threshold(MK_FP(es, si), 0x2);
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((uint16_t)(ax) != 0) goto L2d94;
-L2a34:
-  di = (uint16_t)((uint16_t)(di + 0x4));
-  ax = (uint16_t)(drd16(0x553a));
-  L16(-0x12) = (uint16_t)((uint16_t)(L16(-0x12) + 1));
-  if ((int16_t)(L16(-0x12)) < (int16_t)(ax)) goto L29fa;
-L2a42:
-  if ((uint16_t)(L16(-0x1c)) == (uint16_t)(0xffff)) goto L2b0a;
-  ax = (uint16_t)(drd16(0x7a));
-  cx = (uint16_t)(0x18);
-  dx = ((int16_t)ax < 0) ? 0xffff : 0;
-  { uint16_t a_ = ax, d_ = dx; idiv16_(&a_, &d_, cx, 0x2a51); ax = a_; dx = d_; }
-  ax = (uint16_t)((uint16_t)(ax + 0x4));
-  dx = (uint16_t)(0);
-  bx = (uint16_t)((uint16_t)((uint16_t)L16(-0x1c) * (uint16_t)0x8d));
-  if ((uint16_t)(drd16((uint16_t)(bx + 0x41ff))) > (uint16_t)(dx)) goto L2b0a;
-  if ((uint16_t)(drd16((uint16_t)(bx + 0x41ff))) < (uint16_t)(dx)) goto L2a6f;
-  if ((uint16_t)(drd16((uint16_t)(bx + 0x41fd))) >= (uint16_t)(ax)) goto L2b0a;
-L2a6f:
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x62));
-  { uint32_t r_ = CALL(planet_budget, (uint16_t)(L32(-0x2c)), (uint16_t)((L32(-0x2c)) >> 16), ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x72));
-  { uint32_t r_ = CALL(queue_cost, (uint16_t)(L32(-0x2c)), (uint16_t)((L32(-0x2c)) >> 16), ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  si = (uint16_t)(0);
-L2a91:
-  SET32(ax, ax_h, rd32(rt_ss, (uint16_t)(rt_bp + si - 0x72)));
-  wr32(rt_ss, (uint16_t)(rt_bp + si - 0x62), (uint32_t)(rd32(rt_ss, (uint16_t)(rt_bp + si - 0x62)) - E32(ax, ax_h)));
-  if ((int16_t)(rd16(rt_ss, (uint16_t)(rt_bp + si - 0x60))) < (int16_t)(0x0)) goto L2d82;
-  si = (uint16_t)((uint16_t)(si + 0x4));
-  if ((int16_t)(si) < (int16_t)(0x10)) goto L2a91;
-  L16(-0x10) = (uint16_t)(0x0);
-L2aae:
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x42));
-  cx = (uint16_t)((uint16_t)((uint16_t)L16(-0x1c) * (uint16_t)0x8d));
-  cx = (uint16_t)((uint16_t)(cx + 0x417a));
-  { uint32_t r_ = CALL(design_cost_words_maybe, drd16(0x14c), cx, MEM_SEL_DGROUP, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  di = (uint16_t)((uint16_t)(rt_bp - 0x42));
-  si = (uint16_t)((uint16_t)(rt_bp - 0x62));
-L2acf:
-  ax = (uint16_t)(drd16(di));
-  dx = (uint16_t)(0);
-  t13 = drd16(si); t14 = ax;
-  dwr16(si, (uint16_t)(t13 - t14));
-  t15 = ((uint16_t)(t13) < (uint16_t)(t14)) ? 1 : 0;
-  t16 = drd16((uint16_t)(si + 0x2)); t17 = dx;
-  dwr16((uint16_t)(si + 0x2), (uint16_t)(t16 - t17 - t15));
-  if ((int16_t)(drd16((uint16_t)(si + 0x2))) < (int16_t)(dx)) goto L2d82;
-  di = (uint16_t)((uint16_t)(di + 0x2));
-  si = (uint16_t)((uint16_t)(si + 0x4));
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x52));
-  if ((uint16_t)(si) < (uint16_t)(ax)) goto L2acf;
-  ax = (uint16_t)(0x1);
-  L16(-0xa) = (uint16_t)(ax);
-  { uint32_t r_ = CALL(queue_production, L16(-0x1c), ax, 0x2, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  L16(-0x10) = (uint16_t)((uint16_t)(L16(-0x10) + 1));
-  if ((int16_t)(L16(-0x10)) < (int16_t)(0x5)) goto L2aae;
-L2b0a:
-  si = (uint16_t)(L16(-0x2c));
-  if ((uint16_t)(L16(-0x16)) == (uint16_t)(0xffff)) goto L2bdd;
-  ax = (uint16_t)(drd16(0x7a));
-  cx = (uint16_t)(0xc);
-  dx = ((int16_t)ax < 0) ? 0xffff : 0;
-  { uint16_t a_ = ax, d_ = dx; idiv16_(&a_, &d_, cx, 0x2b1c); ax = a_; dx = d_; }
-  ax = (uint16_t)((uint16_t)(ax + 0x8));
-  dx = (uint16_t)(0);
-  bx = (uint16_t)((uint16_t)((uint16_t)L16(-0x16) * (uint16_t)0x8d));
-  if ((uint16_t)(drd16((uint16_t)(bx + 0x41ff))) > (uint16_t)(dx)) goto L2bdd;
-  if ((uint16_t)(drd16((uint16_t)(bx + 0x41ff))) < (uint16_t)(dx)) goto L2b3a;
-  if ((uint16_t)(drd16((uint16_t)(bx + 0x41fd))) >= (uint16_t)(ax)) goto L2bdd;
-L2b3a:
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x62));
-  { uint32_t r_ = CALL(planet_budget, si, L16(-0x2a), ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x72));
-  { uint32_t r_ = CALL(queue_cost, si, L16(-0x2a), ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  di = (uint16_t)(0);
-  L16(-0x2) = (uint16_t)(di);
-  si = (uint16_t)(di);
-L2b61:
-  SET32(ax, ax_h, rd32(rt_ss, (uint16_t)(rt_bp + si - 0x72)));
-  wr32(rt_ss, (uint16_t)(rt_bp + si - 0x62), (uint32_t)(rd32(rt_ss, (uint16_t)(rt_bp + si - 0x62)) - E32(ax, ax_h)));
-  if ((int16_t)(rd16(rt_ss, (uint16_t)(rt_bp + si - 0x60))) < (int16_t)(0x0)) goto L2d82;
-  si = (uint16_t)((uint16_t)(si + 0x4));
-  if ((int16_t)(si) < (int16_t)(0x10)) goto L2b61;
-  L16(-0x10) = (uint16_t)(0x0);
-L2b7e:
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x42));
-  cx = (uint16_t)((uint16_t)((uint16_t)L16(-0x16) * (uint16_t)0x8d));
-  cx = (uint16_t)((uint16_t)(cx + 0x417a));
-  { uint32_t r_ = CALL(design_cost_words_maybe, drd16(0x14c), cx, MEM_SEL_DGROUP, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  di = (uint16_t)((uint16_t)(rt_bp - 0x42));
-  si = (uint16_t)((uint16_t)(rt_bp - 0x62));
-L2b9f:
-  ax = (uint16_t)(drd16(di));
-  dx = (uint16_t)(0);
-  t18 = drd16(si); t19 = ax;
-  dwr16(si, (uint16_t)(t18 - t19));
-  t20 = ((uint16_t)(t18) < (uint16_t)(t19)) ? 1 : 0;
-  t21 = drd16((uint16_t)(si + 0x2)); t22 = dx;
-  dwr16((uint16_t)(si + 0x2), (uint16_t)(t21 - t22 - t20));
-  if ((int16_t)(drd16((uint16_t)(si + 0x2))) < (int16_t)(dx)) goto L2d82;
-  di = (uint16_t)((uint16_t)(di + 0x2));
-  si = (uint16_t)((uint16_t)(si + 0x4));
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x52));
-  if ((uint16_t)(si) < (uint16_t)(ax)) goto L2b9f;
-  ax = (uint16_t)(0x1);
-  L16(-0xa) = (uint16_t)(ax);
-  { uint32_t r_ = CALL(queue_production, L16(-0x16), ax, 0x2, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  L16(-0x10) = (uint16_t)((uint16_t)(L16(-0x10) + 1));
-  if ((int16_t)(L16(-0x10)) < (int16_t)(0x5)) goto L2b7e;
-  si = (uint16_t)(L16(-0x2c));
-L2bdd:
-  if ((uint16_t)(L16(-0x24)) == (uint16_t)(0xffff)) goto L2cb0;
-  ax = (uint16_t)(drd16(0x7a));
-  dx = ((int16_t)ax < 0) ? 0xffff : 0;
-  dx = (uint16_t)((uint16_t)(dx & 0x3));
-  ax = (uint16_t)((uint16_t)(ax + dx));
-  ax = (uint16_t)((uint16_t)((int16_t)ax >> 2));
-  ax = (uint16_t)((uint16_t)(ax + 0xc));
-  dx = (uint16_t)(0);
-  bx = (uint16_t)((uint16_t)((uint16_t)L16(-0x24) * (uint16_t)0x8d));
-  if ((uint16_t)(drd16((uint16_t)(bx + 0x41ff))) > (uint16_t)(dx)) goto L2cb0;
-  if ((uint16_t)(drd16((uint16_t)(bx + 0x41ff))) < (uint16_t)(dx)) goto L2c0d;
-  if ((uint16_t)(drd16((uint16_t)(bx + 0x41fd))) >= (uint16_t)(ax)) goto L2cb0;
-L2c0d:
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x62));
-  { uint32_t r_ = CALL(planet_budget, si, L16(-0x2a), ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x72));
-  { uint32_t r_ = CALL(queue_cost, si, L16(-0x2a), ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  di = (uint16_t)(0);
-  L16(-0x2) = (uint16_t)(di);
-  si = (uint16_t)(di);
-L2c34:
-  SET32(ax, ax_h, rd32(rt_ss, (uint16_t)(rt_bp + si - 0x72)));
-  wr32(rt_ss, (uint16_t)(rt_bp + si - 0x62), (uint32_t)(rd32(rt_ss, (uint16_t)(rt_bp + si - 0x62)) - E32(ax, ax_h)));
-  if ((int16_t)(rd16(rt_ss, (uint16_t)(rt_bp + si - 0x60))) < (int16_t)(0x0)) goto L2d82;
-  si = (uint16_t)((uint16_t)(si + 0x4));
-  if ((int16_t)(si) < (int16_t)(0x10)) goto L2c34;
-  L16(-0x10) = (uint16_t)(0x0);
-L2c51:
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x42));
-  cx = (uint16_t)((uint16_t)((uint16_t)L16(-0x24) * (uint16_t)0x8d));
-  cx = (uint16_t)((uint16_t)(cx + 0x417a));
-  { uint32_t r_ = CALL(design_cost_words_maybe, drd16(0x14c), cx, MEM_SEL_DGROUP, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  di = (uint16_t)((uint16_t)(rt_bp - 0x42));
-  si = (uint16_t)((uint16_t)(rt_bp - 0x62));
-L2c72:
-  ax = (uint16_t)(drd16(di));
-  dx = (uint16_t)(0);
-  t23 = drd16(si); t24 = ax;
-  dwr16(si, (uint16_t)(t23 - t24));
-  t25 = ((uint16_t)(t23) < (uint16_t)(t24)) ? 1 : 0;
-  t26 = drd16((uint16_t)(si + 0x2)); t27 = dx;
-  dwr16((uint16_t)(si + 0x2), (uint16_t)(t26 - t27 - t25));
-  if ((int16_t)(drd16((uint16_t)(si + 0x2))) < (int16_t)(dx)) goto L2d82;
-  di = (uint16_t)((uint16_t)(di + 0x2));
-  si = (uint16_t)((uint16_t)(si + 0x4));
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x52));
-  if ((uint16_t)(si) < (uint16_t)(ax)) goto L2c72;
-  ax = (uint16_t)(0x1);
-  L16(-0xa) = (uint16_t)(ax);
-  { uint32_t r_ = CALL(queue_production, L16(-0x24), ax, 0x2, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  L16(-0x10) = (uint16_t)((uint16_t)(L16(-0x10) + 1));
-  if ((int16_t)(L16(-0x10)) < (int16_t)(0x5)) goto L2c51;
-  si = (uint16_t)(L16(-0x2c));
-L2cb0:
-  if ((uint16_t)(L16(-0x20)) == (uint16_t)(0xffff)) goto L2d82;
-  if ((uint8_t)((uint8_t)(drd8(0x4a39)) & (uint8_t)(0x2)) != 0) goto L2d82;
-  ax = (uint16_t)(drd16(0x7a));
-  cx = (uint16_t)(0xc);
-  dx = ((int16_t)ax < 0) ? 0xffff : 0;
-  { uint16_t a_ = ax, d_ = dx; idiv16_(&a_, &d_, cx, 0x2cc8); ax = a_; dx = d_; }
-  ax = (uint16_t)((uint16_t)(ax + 0x8));
-  dx = (uint16_t)(0);
-  bx = (uint16_t)((uint16_t)((uint16_t)L16(-0x20) * (uint16_t)0x8d));
-  if ((uint16_t)(drd16((uint16_t)(bx + 0x41ff))) > (uint16_t)(dx)) goto L2d82;
-  if ((uint16_t)(drd16((uint16_t)(bx + 0x41ff))) < (uint16_t)(dx)) goto L2ce6;
-  if ((uint16_t)(drd16((uint16_t)(bx + 0x41fd))) >= (uint16_t)(ax)) goto L2d82;
-L2ce6:
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x62));
-  { uint32_t r_ = CALL(planet_budget, si, L16(-0x2a), ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x72));
-  { uint32_t r_ = CALL(queue_cost, si, L16(-0x2a), ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  di = (uint16_t)(0);
-  L16(-0x2) = (uint16_t)(di);
-  si = (uint16_t)(di);
-L2d0d:
-  SET32(ax, ax_h, rd32(rt_ss, (uint16_t)(rt_bp + si - 0x72)));
-  wr32(rt_ss, (uint16_t)(rt_bp + si - 0x62), (uint32_t)(rd32(rt_ss, (uint16_t)(rt_bp + si - 0x62)) - E32(ax, ax_h)));
-  if ((int16_t)(rd16(rt_ss, (uint16_t)(rt_bp + si - 0x60))) < (int16_t)(0x0)) goto L2d82;
-  si = (uint16_t)((uint16_t)(si + 0x4));
-  if ((int16_t)(si) < (int16_t)(0x10)) goto L2d0d;
-  L16(-0x10) = (uint16_t)(0x0);
-L2d28:
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x42));
-  cx = (uint16_t)((uint16_t)((uint16_t)L16(-0x20) * (uint16_t)0x8d));
-  cx = (uint16_t)((uint16_t)(cx + 0x417a));
-  { uint32_t r_ = CALL(design_cost_words_maybe, drd16(0x14c), cx, MEM_SEL_DGROUP, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  di = (uint16_t)((uint16_t)(rt_bp - 0x42));
-  si = (uint16_t)((uint16_t)(rt_bp - 0x62));
-L2d49:
-  ax = (uint16_t)(drd16(di));
-  dx = (uint16_t)(0);
-  t28 = drd16(si); t29 = ax;
-  dwr16(si, (uint16_t)(t28 - t29));
-  t30 = ((uint16_t)(t28) < (uint16_t)(t29)) ? 1 : 0;
-  t31 = drd16((uint16_t)(si + 0x2)); t32 = dx;
-  dwr16((uint16_t)(si + 0x2), (uint16_t)(t31 - t32 - t30));
-  if ((int16_t)(drd16((uint16_t)(si + 0x2))) < (int16_t)(dx)) goto L2d82;
-  di = (uint16_t)((uint16_t)(di + 0x2));
-  si = (uint16_t)((uint16_t)(si + 0x4));
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x52));
-  if ((uint16_t)(si) < (uint16_t)(ax)) goto L2d49;
-  ax = (uint16_t)(0x1);
-  L16(-0xa) = (uint16_t)(ax);
-  { uint32_t r_ = CALL(queue_production, L16(-0x20), ax, 0x2, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  L16(-0x10) = (uint16_t)((uint16_t)(L16(-0x10) + 1));
-  if ((int16_t)(L16(-0x10)) < (int16_t)(0x5)) goto L2d28;
-L2d82:
-  st0 = L16(-0xa);
-L2d85:
-  { uint32_t r_ = CALL(production_close_queue, st0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  si = (uint16_t)(L16(-0x2c));
-  goto L2e1f;
-L2d94:
-  if ((uint16_t)(L16(-0x1a)) == (uint16_t)(0xffff)) goto L2a42;
-  es = L16(-0xc);
-  ax = (uint16_t)(rd16(es, (uint16_t)(si + 0x26)));
-  ax = (uint16_t)((uint16_t)(ax + rd16(es, (uint16_t)(si + 0x28))));
-  cx = (uint16_t)((cx & 0xff00) | (uint8_t)(drd8(0x5342)));
-  cx = (uint16_t)((cx & 0x00ff) | ((uint16_t)(uint8_t)(0) << 8));
-  if ((int16_t)(ax) < (int16_t)(cx)) goto L2a42;
-  { uint32_t r_ = CALL(queue_production, L16(-0x1a), 0x4, 0x2, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  L16(-0xa) = (uint16_t)(0x1);
-  goto L2d82;
-L2dce:
-  { uint32_t r_ = CALL(select_object, 0x1, rd16(es, si)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  es = L16(-0x2a);
-  if ((int32_t)(rd32(es, (uint16_t)(si + 0x28))) >= (int32_t)(0xc8)) goto L2dee;
-  ax = (uint16_t)(0x1);
-  goto L2df0;
-L2dee:
-  ax = (uint16_t)(0);
-L2df0:
-  dx = ((int16_t)ax < 0) ? 0xffff : 0;
-  ax = (uint16_t)((uint16_t)((uint16_t)ax << 7));
-  ax = (uint16_t)((uint16_t)(ax ^ drd16(0x4c22)));
-  ax = (uint16_t)((uint16_t)(ax & 0x80));
-  cx = (uint16_t)(0);
-  dwr16(0x4c20, (uint16_t)(drd16(0x4c20) ^ cx));
-  dwr16(0x4c22, (uint16_t)(drd16(0x4c22) ^ ax));
-  ax = (uint16_t)(rd16(es, (uint16_t)(si + 0x1a)));
-  ax = (uint16_t)((uint16_t)(ax ^ drd16(0x4c22)));
-  if ((uint16_t)((uint16_t)(ax) & (uint16_t)(0x80)) == 0) goto L2e1f;
-  { uint32_t r_ = CALL(planet_record_io, 0xffff, 0x4c08); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-L2e1f:
-  si = (uint16_t)((uint16_t)(si + 0x38));
-  ax = (uint16_t)(si);
-  if ((uint16_t)(ax) < (uint16_t)(L16(-0x28))) goto L25d7;
-L2e2b:
-  cx = (uint16_t)(0);
-  if ((int16_t)(drd16(0x4b62)) <= (int16_t)(cx)) goto L2e56;
-  bx = drd16(0x1608);
-  es = drd16(0x160a);
-L2e37:
-  t34 = rd16(es, (uint16_t)(bx + 0x2));
-  si = rd16(es, bx);
-  ds = t34;
-  ax = (uint16_t)(ds);
-  ax = (uint16_t)((uint16_t)(ax | si));
-  if ((uint16_t)(ax) == 0) goto L2e51;
-  if ((uint8_t)((uint8_t)(rd8(ds, (uint16_t)(si + 0x5))) & (uint8_t)(0x2)) != 0) goto L2e51;
-  bx = (uint16_t)((uint16_t)(bx + 0x4));
-  cx = (uint16_t)((uint16_t)(cx + 1));
-  if ((int16_t)(rd16(rt_ss, 0x4b62)) > (int16_t)(cx)) goto L2e37;
-L2e51:
-  L16(-0x2a) = (uint16_t)(ds);
-  /* ds = ss */
-L2e56:
-  ax = (uint16_t)(L16(-0x2a));
-  if ((uint16_t)(si) != (uint16_t)(L16(-0x28))) goto L2e6e;
-  if ((uint16_t)(ax) != (uint16_t)(L16(-0x26))) goto L2e6e;
-  L32(-0x28) = (uint32_t)(0x0);
-  goto L2e74;
-L2e6e:
-  L16(-0x28) = (uint16_t)(si);
-  L16(-0x26) = (uint16_t)(ax);
-L2e74:
-  SET32(ax, ax_h, 0);
-  L32(-0x3a) = (uint32_t)(E32(ax, ax_h));
-  L32(-0x36) = (uint32_t)(E32(ax, ax_h));
-  L16(-0x12) = (uint16_t)(ax);
-  if ((int16_t)(drd16(0x553a)) <= (int16_t)(ax)) goto L31dd;
-  L16(-0x4) = (uint16_t)(ax);
-L2e8d:
-  bx = drd16(0xba);
-  es = drd16(0xbc);
-  di = (uint16_t)(L16(-0x4));
-  ax = (uint16_t)(rd16(es, (uint16_t)(bx + di)));
-  dx = (uint16_t)(rd16(es, (uint16_t)(bx + di + 0x2)));
-  si = (uint16_t)(ax);
-  L16(-0xc) = (uint16_t)(dx);
-  dx = (uint16_t)((uint16_t)(dx | ax));
-  if ((uint16_t)(dx) == 0) goto L31dd;
-  ax = (uint16_t)(drd16(0x14c));
-  es = L16(-0xc);
-  if ((uint16_t)(rd16(es, (uint16_t)(si + 0x2))) == (uint16_t)(ax)) goto L2ec4;
-  SET32(ax, ax_h, L32(-0x36));
-  wr32(es, (uint16_t)(si + 0x68), E32(ax, ax_h));
-  L16(-0x36) = (uint16_t)(si);
-  L16(-0x34) = (uint16_t)(es);
-  goto L31cc;
-L2ec4:
-  { uint32_t r_ = CALL(fleet_has_scout_or_warship, si, es); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((uint16_t)(ax) == 0) goto L2ee4;
-  SET32(ax, ax_h, L32(-0x3a));
-  es = L16(-0xc);
-  wr32(es, (uint16_t)(si + 0x68), E32(ax, ax_h));
-  L16(-0x3a) = (uint16_t)(si);
-  L16(-0x38) = (uint16_t)(es);
-L2ee4:
-  es = L16(-0xc);
-  wr8(es, (uint16_t)(si + 0x5), (uint8_t)(rd8(es, (uint16_t)(si + 0x5)) & 0x7f));
-  if ((uint16_t)(rd16(es, (uint16_t)(si + 0x10))) != (uint16_t)(0x0)) goto L2efd;
-  es = L16(-0xc);
-  if ((uint16_t)(rd16(es, (uint16_t)(si + 0x12))) == (uint16_t)(0x0)) goto L2f76;
-L2efd:
-  es = L16(-0xc);
-  di = (uint16_t)((uint16_t)((uint16_t)rd16(es, (uint16_t)(si + 0x62)) * (uint16_t)0x12));
-  bx = rd16(es, (uint16_t)(si + 0x64));
-  es = rd16(es, (uint16_t)(si + 0x66));
-  if ((uint8_t)((uint8_t)(rd8(es, (uint16_t)(bx + di - 0x8))) & (uint8_t)(0xf)) == 0) goto L2f76;
-  es = L16(-0xc);
-  if ((uint16_t)(rd16(es, (uint16_t)(si + 0x6))) == (uint16_t)(0xffff)) goto L2f40;
-  L16(-0xe) = (uint16_t)(si);
-  { uint32_t r_ = CALL(planet_by_id, rd16(es, (uint16_t)(si + 0x6))); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  es = dx;
-  bx = (uint16_t)(ax);
-  if ((uint16_t)(rd16(es, (uint16_t)(bx + 0x2))) != (uint16_t)(0xffff)) goto L3192;
-  es = L16(-0xc);
-  bx = (uint16_t)(rd16(es, (uint16_t)(si + 0x6)));
-  goto L2f64;
-L2f40:
-  if ((int16_t)(rd16(es, (uint16_t)(si + 0x62))) <= (int16_t)(0x1)) goto L31cc;
-  bx = rd16(es, (uint16_t)(si + 0x64));
-  es = rd16(es, (uint16_t)(si + 0x66));
-  ax = (uint16_t)(rd16(es, (uint16_t)(bx + 0x1c)));
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)ax & 0xf3)));
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)ax | 0x3)));
-  wr16(es, (uint16_t)(bx + 0x1c), ax);
-  es = L16(-0xc);
-  bx = rd16(es, (uint16_t)(si + 0x64));
-  es = rd16(es, (uint16_t)(si + 0x66));
-  bx = (uint16_t)(rd16(es, (uint16_t)(bx + 0x1a)));
-L2f64:
-  si = (uint16_t)(bx);
-  si = (uint16_t)((uint16_t)((uint16_t)si << 4));
-  bx = drd16(0x1600);
-  es = drd16(0x1602);
-  wr8(es, (uint16_t)(bx + si + 0x1), (uint8_t)(rd8(es, (uint16_t)(bx + si + 0x1)) | 0x80));
-  goto L31cc;
-L2f76:
-  L16(-0xe) = (uint16_t)(si);
-  bx = L16(-0xe);
-  es = L16(-0xc);
-  if ((uint16_t)(rd16(es, (uint16_t)(bx + 0x1c))) != (uint16_t)(0x0)) goto L3010;
-  if ((uint16_t)(rd16(es, (uint16_t)(bx + 0x1e))) != (uint16_t)(0x0)) goto L3010;
-  if ((uint16_t)(rd16(es, (uint16_t)(bx + 0xe))) == (uint16_t)(0x0)) goto L31cc;
-  L16(-0x2) = (uint16_t)(0xffff);
-  if ((int16_t)(rd16(es, (uint16_t)(bx + 0x62))) <= (int16_t)(0x1)) goto L2fc0;
-  t41 = rd16(es, (uint16_t)(bx + 0x66));
-  bx = rd16(es, (uint16_t)(bx + 0x64));
-  es = t41;
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(rd8(es, (uint16_t)(bx + 0x1d))) << 8));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) & 0xf)) << 8));
-  if ((uint8_t)((uint8_t)(ax >> 8)) != (uint8_t)(0x1)) goto L2fc7;
-  bx = L16(-0xe);
-  es = L16(-0xc);
-  t43 = rd16(es, (uint16_t)(bx + 0x66));
-  bx = rd16(es, (uint16_t)(bx + 0x64));
-  es = t43;
-  ax = (uint16_t)(rd16(es, (uint16_t)(bx + 0x1a)));
-  goto L2fc4;
-L2fc0:
-  ax = (uint16_t)(rd16(es, (uint16_t)(bx + 0x6)));
-L2fc4:
-  L16(-0x2) = (uint16_t)(ax);
-L2fc7:
-  if ((uint16_t)(L16(-0x2)) == (uint16_t)(0xffff)) goto L31cc;
-  si = (uint16_t)(L16(-0x2));
-  si = (uint16_t)((uint16_t)((uint16_t)si << 4));
-  bx = drd16(0x1600);
-  es = drd16(0x1602);
-  if ((uint8_t)(rd8(es, (uint16_t)(bx + si + 0x3))) != (uint8_t)(0x0)) goto L3041;
-  { uint32_t r_ = CALL(planet_by_id, L16(-0x2)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  si = (uint16_t)(ax);
-  L16(-0x2a) = (uint16_t)(dx);
-  dx = (uint16_t)((uint16_t)(dx | ax));
-  if ((uint16_t)(dx) == 0) goto L31cc;
-  es = L16(-0x2a);
-  if ((uint16_t)(rd16(es, (uint16_t)(si + 0x2))) == (uint16_t)(0xffff)) goto L31cc;
-  ax = (uint16_t)(drd16(0x14c));
-  if ((uint16_t)(rd16(es, (uint16_t)(si + 0x2))) == (uint16_t)(ax)) goto L31cc;
-  goto L3192;
-L3010:
-  L16(-0x2) = (uint16_t)(0xffff);
-  if ((int16_t)(rd16(es, (uint16_t)(bx + 0x62))) <= (int16_t)(0x1)) goto L303a;
-  t45 = rd16(es, (uint16_t)(bx + 0x66));
-  bx = rd16(es, (uint16_t)(bx + 0x64));
-  es = t45;
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(rd8(es, (uint16_t)(bx + 0x1d))) << 8));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) & 0xf)) << 8));
-  if ((uint8_t)((uint8_t)(ax >> 8)) != (uint8_t)(0x1)) goto L3041;
-  bx = L16(-0xe);
-  es = L16(-0xc);
-  t47 = rd16(es, (uint16_t)(bx + 0x66));
-  bx = rd16(es, (uint16_t)(bx + 0x64));
-  es = t47;
-  ax = (uint16_t)(rd16(es, (uint16_t)(bx + 0x1a)));
-  goto L303e;
-L303a:
-  ax = (uint16_t)(rd16(es, (uint16_t)(bx + 0x6)));
-L303e:
-  L16(-0x2) = (uint16_t)(ax);
-L3041:
-  if ((uint16_t)(L16(-0x2)) == (uint16_t)(0xffff)) goto L3178;
-  { uint32_t r_ = CALL(planet_by_id, L16(-0x2)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  si = (uint16_t)(ax);
-  L16(-0x2a) = (uint16_t)(dx);
-  dx = (uint16_t)((uint16_t)(dx | ax));
-  if ((uint16_t)(dx) == 0) goto L3074;
-  es = L16(-0x2a);
-  if ((uint16_t)(rd16(es, (uint16_t)(si + 0x2))) == (uint16_t)(0xffff)) goto L31cc;
-  ax = (uint16_t)(drd16(0x14c));
-  if ((uint16_t)(rd16(es, (uint16_t)(si + 0x2))) == (uint16_t)(ax)) goto L31cc;
-L3074:
-  di = (uint16_t)(L16(-0x2));
-  di = (uint16_t)((uint16_t)((uint16_t)di << 4));
-  bx = drd16(0x1600);
-  es = drd16(0x1602);
-  if ((uint8_t)(rd8(es, (uint16_t)(bx + di + 0x3))) == (uint8_t)(0x0)) goto L3192;
-  bx = L16(-0xe);
-  es = L16(-0xc);
-  if ((int32_t)(rd32(es, (uint16_t)(bx + 0x58))) <= (int32_t)(0x0)) goto L3192;
-  es = L16(-0x2a);
-  ax = (uint16_t)((uint16_t)((uint16_t)rd16(es, (uint16_t)(si + 0x2)) * (uint16_t)0xc0));
-  ax = (uint16_t)((uint16_t)(ax + 0x5a64));
-  { uint32_t r_ = CALL(race_attribute, ax, 0xe); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  if ((uint16_t)(ax) == (uint16_t)(0x8)) goto L3192;
-  es = L16(-0x2a);
-  if ((uint8_t)((uint8_t)(rd8(es, (uint16_t)(si + 0x5))) & (uint8_t)(0x2)) != 0) goto L3192;
-  SET32(ax, ax_h, 0);
-  SET32(cx, cx_h, 0x4);
-  di = (uint16_t)((uint16_t)(rt_bp - 0x84));
-  es = rt_ss;
-  while (cx != 0) { wr32(es, di, E32(ax, ax_h)); di = (uint16_t)(di + 4); cx--; }
-  wr16(es, di, ax); di = (uint16_t)(di + 2);
-  bx = (uint16_t)(L16(-0x2));
-  bx = (uint16_t)((uint16_t)((uint16_t)bx << 2));
-  SET32(ax, ax_h, drd32((uint16_t)(bx + 0x31ba)));
-  L32(-0x84) = (uint32_t)(E32(ax, ax_h));
-  ax = (uint16_t)(L16(-0x7e));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) & 0xf1)) << 8));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) | 0x1)) << 8));
-  L16(-0x7e) = (uint16_t)(ax);
-  ax = (uint16_t)(L16(-0x2));
-  L16(-0x80) = (uint16_t)(ax);
-  cx = (uint16_t)(L16(-0x7e));
-  cx = (uint16_t)((cx & 0xff00) | (uint8_t)((uint8_t)((uint8_t)cx & 0xf1)));
-  cx = (uint16_t)((cx & 0xff00) | (uint8_t)((uint8_t)((uint8_t)cx | 0x1)));
-  L16(-0x7e) = (uint16_t)(cx);
-  L8(-0x7d) = (uint8_t)((uint8_t)(L8(-0x7d) | 0x10));
-  cx = (uint16_t)(L16(-0x76));
-  cx = (uint16_t)((cx & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(cx >> 8) & 0xf)) << 8));
-  cx = (uint16_t)((cx & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(cx >> 8) | 0x20)) << 8));
-  L16(-0x76) = (uint16_t)(cx);
-  bx = L16(-0xe);
-  es = L16(-0xc);
-  { uint32_t r_ = CALL(select_object, 0x2, rd16(es, bx)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)(L16(-0x2));
-  bx = drd16(0x4bf0);
-  es = drd16(0x4bf2);
-  if ((uint16_t)(rd16(es, (uint16_t)(bx + 0x8))) != (uint16_t)(ax)) goto L313e;
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(rd8(es, (uint16_t)(bx + 0xb))) << 8));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) & 0xf)) << 8));
-  if ((uint8_t)((uint8_t)(ax >> 8)) != (uint8_t)(0x1)) goto L313e;
-  di = (uint16_t)((uint16_t)(bx + 0x4));
-  goto L3141;
-L313e:
-  di = (uint16_t)((uint16_t)(bx + 0x16));
-L3141:
-  si = (uint16_t)((uint16_t)(rt_bp - 0x84));
-  SET32(cx, cx_h, 0x4);
-  while (cx != 0) { wr32(es, di, rd32(MEM_SEL_DGROUP, si)); di = (uint16_t)(di + 4); si = (uint16_t)(si + 4); cx--; }
-  wr16(es, di, rd16(MEM_SEL_DGROUP, si)); di = (uint16_t)(di + 2); si = (uint16_t)(si + 2);
-  { uint32_t r_ = CALL(fleet_record_io, 0xffff, 0x4b8c); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  si = (uint16_t)(L16(-0x2));
-  si = (uint16_t)((uint16_t)((uint16_t)si << 4));
-  bx = drd16(0x1600);
-  es = drd16(0x1602);
-  wr8(es, (uint16_t)(bx + si + 0x3), (uint8_t)(rd8(es, (uint16_t)(bx + si + 0x3)) | 0x80));
-  { uint32_t r_ = CALL(send_fleet_to_refuel, (uint16_t)(L32(-0xe)), (uint16_t)((L32(-0xe)) >> 16), 0x0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  goto L31c9;
-L3178:
-  bx = L16(-0xe);
-  es = L16(-0xc);
-  if ((int16_t)(rd16(es, (uint16_t)(bx + 0x62))) <= (int16_t)(0x1)) goto L31cc;
-  t54 = rd16(es, (uint16_t)(bx + 0x66));
-  bx = rd16(es, (uint16_t)(bx + 0x64));
-  es = t54;
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)(rd8(es, (uint16_t)(bx + 0x1d))) << 8));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) & 0xf)) << 8));
-  if ((uint8_t)((uint8_t)(ax >> 8)) != (uint8_t)(0x4)) goto L31cc;
-L3192:
-  bx = L16(-0xe);
-  es = L16(-0xc);
-  { uint32_t r_ = CALL(select_object, 0x2, rd16(es, bx)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  dwr16(0x4bee, 0x1);
-  bx = drd16(0x4bf0);
-  es = drd16(0x4bf2);
-  wr8(es, (uint16_t)(bx + 0x3), 0x1);
-  { uint32_t r_ = CALL(fleet_record_io, 0xffff, 0x4b8c); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  { uint32_t r_ = CALL(clear_fleet_task, (uint16_t)(L32(-0xe)), (uint16_t)((L32(-0xe)) >> 16), 0x0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-L31c9:
-L31cc:
-  L16(-0x4) = (uint16_t)((uint16_t)(L16(-0x4) + 0x4));
-  ax = (uint16_t)(drd16(0x553a));
-  L16(-0x12) = (uint16_t)((uint16_t)(L16(-0x12) + 1));
-  if ((int16_t)(L16(-0x12)) < (int16_t)(ax)) goto L2e8d;
-L31dd:
-  ax = (uint16_t)(0);
-  dwr16(0x255c, ax);
-  L16(-0x12) = (uint16_t)(ax);
-  if ((int16_t)(drd16(0x553a)) <= (int16_t)(ax)) goto L388c;
-  L16(-0x2e) = (uint16_t)(ax);
-L31f0:
-  bx = drd16(0xba);
-  es = drd16(0xbc);
-  si = (uint16_t)(L16(-0x2e));
-  ax = (uint16_t)(rd16(es, (uint16_t)(bx + si)));
-  dx = (uint16_t)(rd16(es, (uint16_t)(bx + si + 0x2)));
-  di = (uint16_t)(ax);
-  L16(-0xc) = (uint16_t)(dx);
-  dx = (uint16_t)((uint16_t)(dx | ax));
-  if ((uint16_t)(dx) == 0) goto L388c;
-  ax = (uint16_t)(drd16(0x14c));
-  es = L16(-0xc);
-  if ((uint16_t)(rd16(es, (uint16_t)(di + 0x2))) != (uint16_t)(ax)) goto L387b;
-  if ((uint16_t)(rd16(es, (uint16_t)(di + 0x10))) != (uint16_t)(0x0)) goto L376a;
-  if ((uint16_t)(rd16(es, (uint16_t)(di + 0x12))) != (uint16_t)(0x0)) goto L376a;
-  if ((int16_t)(rd16(es, (uint16_t)(di + 0x62))) > (int16_t)(0x1)) goto L387b;
-  if ((uint16_t)(rd16(es, (uint16_t)(di + 0xe))) != (uint16_t)(0x0)) goto L359a;
-  if ((uint16_t)(rd16(es, (uint16_t)(di + 0x1c))) != (uint16_t)(0x0)) goto L34b0;
-  if ((uint16_t)(rd16(es, (uint16_t)(di + 0x1e))) != (uint16_t)(0x0)) goto L34b0;
-  if ((uint16_t)(rd16(es, (uint16_t)(di + 0x26))) != (uint16_t)(0x0)) goto L331a;
-  if ((uint16_t)(rd16(es, (uint16_t)(di + 0x28))) != (uint16_t)(0x0)) goto L331a;
-  if ((uint16_t)(rd16(es, (uint16_t)(di + 0xc))) != (uint16_t)(0x0)) goto L32ca;
-  if ((uint16_t)(rd16(es, (uint16_t)(di + 0x20))) != (uint16_t)(0x0)) goto L32ca;
-  if ((uint16_t)(rd16(es, (uint16_t)(di + 0x22))) != (uint16_t)(0x0)) goto L32ca;
-  if ((uint16_t)(rd16(es, (uint16_t)(di + 0x24))) == (uint16_t)(0x0)) goto L387b;
-  if ((uint16_t)(rd16(es, (uint16_t)(di + 0x62))) != (uint16_t)(0x1)) goto L387b;
-  bx = rd16(es, (uint16_t)(di + 0x64));
-  es = rd16(es, (uint16_t)(di + 0x66));
-  if ((uint8_t)((uint8_t)(rd8(es, (uint16_t)(bx + 0xa))) & (uint8_t)(0xf)) != 0) goto L387b;
-  es = L16(-0xc);
-  { uint32_t r_ = CALL(select_object, 0x2, rd16(es, di)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  bx = drd16(0x4bf0);
-  es = drd16(0x4bf2);
-  ax = (uint16_t)(rd16(es, (uint16_t)(bx + 0xa)));
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)ax & 0xf6)));
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)ax | 0x6)));
-  wr16(es, (uint16_t)(bx + 0xa), ax);
-  bx = drd16(0x4bf0);
-  es = drd16(0x4bf2);
-  wr16(es, (uint16_t)(bx + 0xc), 0x5);
-  bx = drd16(0x4bf0);
-  es = drd16(0x4bf2);
-  wr16(es, (uint16_t)(bx + 0xe), 0x5);
-  goto L386e;
-L32ca:
-  if ((uint16_t)(rd16(es, (uint16_t)(di + 0xc))) == (uint16_t)(0x0)) goto L32e8;
-  bx = (uint16_t)((uint16_t)((uint16_t)ax * (uint16_t)0xc0));
-  if ((int8_t)(drd8((uint16_t)(bx + 0x5a81))) < (int8_t)(0x6)) goto L32e8;
-  L16(-0xe) = (uint16_t)(di);
-  if ((uint16_t)(drd16(0x417a)) == (uint16_t)(0x4)) goto L384e;
-L32e8:
-  { uint32_t r_ = CALL(select_object, 0x2, rd16(es, di)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x32));
-  t62 = ax;
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)(drd8(0x80)));
-  ax = (uint16_t)((uint16_t)(ax & 0x10));
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)(uint8_t)ax >> 4)));
-  { uint32_t r_ = CALL(order_scout, di, L16(-0xc), (uint16_t)(L32(-0x3a)), (uint16_t)((L32(-0x3a)) >> 16), (uint16_t)(L32(-0x36)), (uint16_t)((L32(-0x36)) >> 16), ax, t62); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  goto L387b;
-L331a:
-  { uint32_t r_ = CALL(select_object, 0x2, rd16(es, di)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  es = L16(-0xc);
-  if ((uint16_t)(rd16(es, (uint16_t)(di + 0x6))) == (uint16_t)(0xffff)) goto L33f8;
-  { uint32_t r_ = CALL(planet_by_id, rd16(es, (uint16_t)(di + 0x6))); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  si = (uint16_t)(ax);
-  L16(-0x2a) = (uint16_t)(dx);
-  ax = (uint16_t)(drd16(0x14c));
-  es = dx;
-  if ((uint16_t)(rd16(es, (uint16_t)(si + 0x2))) != (uint16_t)(ax)) goto L3398;
-  if ((uint8_t)((uint8_t)(rd8(es, (uint16_t)(si + 0x5))) & (uint8_t)(0x2)) == 0) goto L337f;
-  es = L16(-0xc);
-  ax = (uint16_t)(rd16(es, (uint16_t)(di + 0x26)));
-  ax = (uint16_t)((uint16_t)(ax + rd16(es, (uint16_t)(di + 0x28))));
-  cx = (uint16_t)((cx & 0xff00) | (uint8_t)(drd8(0x5342)));
-  cx = (uint16_t)((cx & 0x00ff) | ((uint16_t)(uint8_t)(0) << 8));
-  if ((int16_t)(ax) < (int16_t)(cx)) goto L387b;
-  ax = (uint16_t)(rd16(es, (uint16_t)(di + 0x14)));
-  ax = (uint16_t)((uint16_t)(ax + rd16(es, (uint16_t)(di + 0x16))));
-  cx = (uint16_t)((cx & 0xff00) | (uint8_t)(drd8(0x5341)));
-  if ((int16_t)(ax) < (int16_t)(cx)) goto L387b;
-L337f:
-  es = L16(-0xc);
-  { uint32_t r_ = CALL(fleet_record_io, rd16(es, di), 0x4b8c); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  L16(-0xe) = (uint16_t)(di);
-  L16(-0x2c) = (uint16_t)(si);
-  goto L3403;
-L3398:
-  L16(-0xe) = (uint16_t)(di);
-  L16(-0x2c) = (uint16_t)(si);
-  if ((uint16_t)(rd16(es, (uint16_t)(si + 0x2))) == (uint16_t)(0xffff)) goto L3403;
-  ax = (uint16_t)(L16(-0x36));
-  dx = (uint16_t)(L16(-0x34));
-  L16(-0x2) = (uint16_t)(dx);
-  dx = (uint16_t)((uint16_t)(dx | ax));
-  if ((uint16_t)(dx) == 0) goto L387b;
-  L16(-0x4) = (uint16_t)(ax);
-  si = L16(-0x4);
-  es = L16(-0x2);
-L33ba:
-  ds = L16(-0xc);
-  ax = (uint16_t)(rd16(ds, (uint16_t)(di + 0x8)));
-  if ((uint16_t)(rd16(es, (uint16_t)(si + 0x8))) == (uint16_t)(ax)) goto L33d6;
-L33c6:
-  /* ds = ss */
-L33c8:
-  t64 = rd16(es, (uint16_t)(si + 0x6a));
-  si = rd16(es, (uint16_t)(si + 0x68));
-  es = t64;
-  ax = (uint16_t)(es);
-  ax = (uint16_t)((uint16_t)(ax | si));
-  if ((uint16_t)(ax) != 0) goto L33ba;
-  goto L387b;
-L33d6:
-  ax = (uint16_t)(rd16(ds, (uint16_t)(di + 0xa)));
-  if ((uint16_t)(rd16(es, (uint16_t)(si + 0xa))) != (uint16_t)(ax)) goto L33c6;
-  L16(-0x2) = (uint16_t)(es);
-  /* ds = ss */
-  { uint32_t r_ = CALL(fleet_has_warship, si, es); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((uint16_t)(ax) != 0) goto L3403;
-  es = L16(-0x2);
-  goto L33c8;
-L33f8:
-  L16(-0xe) = (uint16_t)(di);
-  SET32(ax, ax_h, L32(-0x28));
-  L32(-0x2c) = (uint32_t)(E32(ax, ax_h));
-L3403:
-  if ((uint8_t)((uint8_t)(drd8(0x80)) & (uint8_t)(0x10)) == 0) goto L341e;
-  { uint32_t r_ = CALL(best_planet_by, (uint16_t)(L32(-0x2c)), (uint16_t)((L32(-0x2c)) >> 16), 0x2252, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  goto L3421;
-L341e:
-  ax = (uint16_t)(0);
-  dx = ((int16_t)ax < 0) ? 0xffff : 0;
-L3421:
-  si = (uint16_t)(ax);
-  L16(-0x2) = (uint16_t)(dx);
-  dx = (uint16_t)((uint16_t)(dx | ax));
-  if ((uint16_t)(dx) != 0) goto L3441;
-  { uint32_t r_ = CALL(best_planet_by, (uint16_t)(L32(-0x2c)), (uint16_t)((L32(-0x2c)) >> 16), 0x216c, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  si = (uint16_t)(ax);
-  L16(-0x2) = (uint16_t)(dx);
-L3441:
-  ax = (uint16_t)(L16(-0x2));
-  L16(-0x2c) = (uint16_t)(si);
-  L16(-0x2a) = (uint16_t)(ax);
-  ax = (uint16_t)((uint16_t)(ax | si));
-  if ((uint16_t)(ax) == 0) goto L387b;
-  bx = L16(-0x2c);
-  es = L16(-0x2a);
-  si = (uint16_t)(rd16(es, bx));
-  si = (uint16_t)((uint16_t)((uint16_t)si << 4));
-  bx = drd16(0x1600);
-  es = drd16(0x1602);
-  wr8(es, (uint16_t)(bx + si + 0xa), (uint8_t)(rd8(es, (uint16_t)(bx + si + 0xa)) | 0x80));
-  bx = L16(-0x2c);
-  es = L16(-0x2a);
-  ax = (uint16_t)(rd16(es, bx));
-  L16(-0x80) = (uint16_t)(ax);
-  ax = (uint16_t)(L16(-0x7e));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) & 0xf1)) << 8));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) | 0x1)) << 8));
-  L16(-0x7e) = (uint16_t)(ax);
-  bx = (uint16_t)(rd16(es, bx));
-  bx = (uint16_t)((uint16_t)((uint16_t)bx << 2));
-  SET32(ax, ax_h, drd32((uint16_t)(bx + 0x31ba)));
-  L32(-0x84) = (uint32_t)(E32(ax, ax_h));
-  L8(-0x7e) = (uint8_t)((uint8_t)(L8(-0x7e) & 0xf0));
-  L8(-0x7d) = (uint8_t)((uint8_t)(L8(-0x7d) | 0x10));
-  ax = (uint16_t)(L16(-0x7e));
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)ax & 0x4f)));
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)ax | 0x40)));
-  L16(-0x7e) = (uint16_t)(ax);
-L3499:
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x84));
-  { uint32_t r_ = CALL(set_fleet_destination, (uint16_t)(L32(-0xe)), (uint16_t)((L32(-0xe)) >> 16), ax, 0x0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-L34a9:
-  goto L387b;
-L34b0:
-  L16(-0xe) = (uint16_t)(di);
-  if ((uint16_t)(drd16(0x82)) != (uint16_t)(0x0)) goto L34ce;
-  bx = L16(-0xe);
-  es = L16(-0xc);
-  { uint32_t r_ = CALL(select_object, 0x2, rd16(es, bx)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  goto L384e;
-L34ce:
-  if ((uint32_t)(L32(-0x28)) == (uint32_t)(0x0)) goto L388c;
-  SET32(ax, ax_h, 0);
-  L32(-0x2c) = (uint32_t)(E32(ax, ax_h));
-  L16(-0x10) = (uint16_t)(ax);
-  bx = drd16(0x1604);
-  es = drd16(0x1606);
-  if ((int16_t)(rd16(es, (uint16_t)(bx + 0x2))) <= (int16_t)(ax)) goto L353e;
-  ax = (uint16_t)(bx);
-  ax = (uint16_t)((uint16_t)(ax + 0x6));
-  si = (uint16_t)(ax);
-  L16(-0x8) = (uint16_t)(es);
-L34f5:
-  cx = (uint16_t)(0);
-  es = L16(-0x8);
-  ax = (uint16_t)(rd16(es, si));
-  L16(-0x8a) = (uint16_t)(ax);
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((int16_t)(ax) <= 0) goto L3525;
-  ax = (uint16_t)((uint16_t)(si + 0x2));
-  L16(-0x4) = (uint16_t)(ax);
-  L16(-0x2) = (uint16_t)(es);
-  L16(-0xa) = (uint16_t)(si);
-  bx = (uint16_t)(ax);
-  ds = L16(-0xc);
-L3516:
-  es = L16(-0x2);
-  ax = (uint16_t)(rd16(es, bx));
-  di = (uint16_t)(L16(-0xe));
-  if ((uint16_t)(rd16(ds, di)) != (uint16_t)(ax)) goto L3574;
-L3523:
-  /* ds = ss */
-L3525:
-  if ((int16_t)(L16(-0x8a)) > (int16_t)(cx)) goto L353e;
-  si = (uint16_t)((uint16_t)(si + 0x14));
-  L16(-0x10) = (uint16_t)((uint16_t)(L16(-0x10) + 1));
-  ax = (uint16_t)(L16(-0x10));
-  bx = drd16(0x1604);
-  es = drd16(0x1606);
-  if ((int16_t)(rd16(es, (uint16_t)(bx + 0x2))) > (int16_t)(ax)) goto L34f5;
-L353e:
-  si = (uint16_t)(L16(-0x2c));
-  ax = (uint16_t)(L16(-0x10));
-  bx = drd16(0x1604);
-  es = drd16(0x1606);
-  if ((int16_t)(rd16(es, (uint16_t)(bx + 0x2))) <= (int16_t)(ax)) goto L3562;
-  di = (uint16_t)((uint16_t)((uint16_t)ax * (uint16_t)0x14));
-  { uint32_t r_ = CALL(planet_by_id, rd16(es, (uint16_t)(bx + di + 0x4))); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  si = (uint16_t)(ax);
-  L16(-0x2a) = (uint16_t)(dx);
-L3562:
-  ax = (uint16_t)(L16(-0x2a));
-  ax = (uint16_t)((uint16_t)(ax | si));
-  if ((uint16_t)(ax) == 0) goto L3580;
-  ax = (uint16_t)(L16(-0x2a));
-  cx = (uint16_t)(si);
-  L16(-0x2) = (uint16_t)(ax);
-  goto L3589;
-L3574:
-  bx = (uint16_t)((uint16_t)(bx + 0x2));
-  cx = (uint16_t)((uint16_t)(cx + 1));
-  if ((int16_t)(L16(-0x8a)) > (int16_t)(cx)) goto L3516;
-  goto L3523;
-L3580:
-  cx = (uint16_t)(L16(-0x28));
-  dx = (uint16_t)(L16(-0x26));
-  L16(-0x2) = (uint16_t)(dx);
-L3589:
-  { uint32_t r_ = CALL(order_freighter, (uint16_t)(L32(-0xe)), (uint16_t)((L32(-0xe)) >> 16), cx, L16(-0x2)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  goto L34a9;
-L359a:
-  L16(-0xe) = (uint16_t)(di);
-  bx = (uint16_t)(di);
-  { uint32_t r_ = CALL(select_object, 0x2, rd16(es, bx)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  bx = L16(-0xe);
-  es = L16(-0xc);
-  if ((uint16_t)(rd16(es, (uint16_t)(bx + 0x6))) == (uint16_t)(0xffff)) goto L35c7;
-  ax = (uint16_t)(drd16(0x14c));
-  if ((uint16_t)(drd16(0x4c0a)) != (uint16_t)(ax)) goto L35c7;
-  if ((int32_t)(drd32(0x4c30)) >= (int32_t)(0x32)) goto L3606;
-L35c7:
-  if ((uint32_t)(rd32(es, (uint16_t)(bx + 0x58))) != (uint32_t)(0x0)) goto L3606;
-  if ((uint16_t)(drd16(0x4b92)) == (uint16_t)(0xffff)) goto L35e8;
-  ax = (uint16_t)(drd16(0x14c));
-  if ((uint16_t)(drd16(0x4c0a)) != (uint16_t)(ax)) goto L35e8;
-  if ((uint8_t)((uint8_t)(drd8(0x4c0d)) & (uint8_t)(0x2)) != 0) goto L387b;
-L35e8:
-  if ((uint8_t)(drd8(0x4243)) <= (uint8_t)(0x2)) goto L384e;
-  { uint32_t r_ = CALL(send_fleet_to_refuel, bx, es, 0x0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  ax = (uint16_t)((uint16_t)(ax | ax));
-  if ((uint16_t)(ax) != 0) goto L387b;
-  goto L384e;
-L3606:
-  SET32(ax, ax_h, 0);
-  L32(-0x32) = (uint32_t)(E32(ax, ax_h));
-  { uint32_t r_ = CALL(nearest_planet_to_colonize, bx, es, ax); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  si = (uint16_t)(ax);
-  bx = L16(-0xe);
-  es = L16(-0xc);
-  if ((uint16_t)(rd16(es, (uint16_t)(bx + 0x6))) == (uint16_t)(0xffff)) goto L3678;
-  ax = (uint16_t)(drd16(0x14c));
-  if ((uint16_t)(drd16(0x4c0a)) != (uint16_t)(ax)) goto L3678;
-  { uint32_t r_ = CALL(select_object, 0x2, rd16(es, bx)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  bx = L16(-0xe);
-  es = L16(-0xc);
-  { uint32_t r_ = CALL(move_cargo, 0x1, rd16(es, (uint16_t)(bx + 0x6)), 0x2, rd16(es, bx), 0x3, 0x19); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  bx = L16(-0xe);
-  es = L16(-0xc);
-  { uint32_t r_ = CALL(fleet_record_io, rd16(es, bx), 0x4b8c); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  bx = L16(-0xe);
-  es = L16(-0xc);
-  { uint32_t r_ = CALL(planet_by_id, rd16(es, (uint16_t)(bx + 0x6))); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  goto L367e;
-L3678:
-  ax = (uint16_t)(L16(-0x28));
-  dx = (uint16_t)(L16(-0x26));
-L367e:
-  di = (uint16_t)(ax);
-  L16(-0x2a) = (uint16_t)(dx);
-  if ((uint16_t)(si) == (uint16_t)(0xffff)) goto L36a6;
-  { uint32_t r_ = CALL(send_colonizer, (uint16_t)(L32(-0xe)), (uint16_t)((L32(-0xe)) >> 16), si); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  di = (uint16_t)(si);
-  di = (uint16_t)((uint16_t)((uint16_t)di << 4));
-  bx = drd16(0x1600);
-  es = drd16(0x1602);
-  wr8(es, (uint16_t)(bx + di + 0xf), 0x4);
-  goto L387b;
-L36a6:
-  L16(-0x2c) = (uint16_t)(di);
-  ax = (uint16_t)(dx);
-  ax = (uint16_t)((uint16_t)(ax | di));
-  if ((uint16_t)(ax) == 0) goto L3740;
-  { uint32_t r_ = CALL(nearest_planet_that, di, dx, 0x3c82, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  si = (uint16_t)(ax);
-  L16(-0x2) = (uint16_t)(dx);
-  dx = (uint16_t)((uint16_t)(dx | ax));
-  if ((uint16_t)(dx) == 0) goto L3740;
-  es = L16(-0x2);
-  di = (uint16_t)(rd16(es, si));
-  di = (uint16_t)((uint16_t)((uint16_t)di << 4));
-  bx = drd16(0x1600);
-  es = drd16(0x1602);
-  SET32(ax, ax_h, 0);
-  wr8(es, (uint16_t)(bx + di + 0xa), (uint8_t)(rd8(es, (uint16_t)(bx + di + 0xa)) | 0x80));
-  SET32(cx, cx_h, 0x4);
-  di = (uint16_t)((uint16_t)(rt_bp - 0x84));
-  es = rt_ss;
-  while (cx != 0) { wr32(es, di, E32(ax, ax_h)); di = (uint16_t)(di + 4); cx--; }
-  wr16(es, di, ax); di = (uint16_t)(di + 2);
-  es = L16(-0x2);
-  cx = (uint16_t)(rd16(es, si));
-  L16(-0x80) = (uint16_t)(cx);
-  cx = (uint16_t)(L16(-0x7e));
-  cx = (uint16_t)((cx & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(cx >> 8) & 0xf1)) << 8));
-  cx = (uint16_t)((cx & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(cx >> 8) | 0x1)) << 8));
-  L16(-0x7e) = (uint16_t)(cx);
-  bx = (uint16_t)(rd16(es, si));
-  bx = (uint16_t)((uint16_t)((uint16_t)bx << 2));
-  SET32(cx, cx_h, drd32((uint16_t)(bx + 0x31ba)));
-  L32(-0x84) = (uint32_t)(E32(cx, cx_h));
-  cx = (uint16_t)(L16(-0x7e));
-  cx = (uint16_t)((cx & 0xff00) | (uint8_t)((uint8_t)((uint8_t)cx & 0xf1)));
-  cx = (uint16_t)((cx & 0xff00) | (uint8_t)((uint8_t)((uint8_t)cx | 0x1)));
-  L16(-0x7e) = (uint16_t)(cx);
-  L8(-0x7d) = (uint8_t)((uint8_t)(L8(-0x7d) | 0x10));
-  cx = (uint16_t)(L16(-0x7e));
-  cx = (uint16_t)((cx & 0xff00) | (uint8_t)((uint8_t)((uint8_t)cx & 0x6f)));
-  cx = (uint16_t)((cx & 0xff00) | (uint8_t)((uint8_t)((uint8_t)cx | 0x60)));
-  L16(-0x7e) = (uint16_t)(cx);
-  cx = (uint16_t)(L16(-0x76));
-  cx = (uint16_t)((cx & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(cx >> 8) & 0xf)) << 8));
-  cx = (uint16_t)((cx & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(cx >> 8) | 0x20)) << 8));
-  L16(-0x76) = (uint16_t)(cx);
-  goto L3499;
-L3740:
-  if ((uint32_t)(L32(-0x32)) == (uint32_t)(0x0)) goto L387b;
-  { uint32_t r_ = CALL(random_below, 0x64); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  if ((int16_t)(ax) >= (int16_t)(0xa)) goto L387b;
-  { uint32_t r_ = CALL(send_fleet_to_map_object, (uint16_t)(L32(-0xe)), (uint16_t)((L32(-0xe)) >> 16), (uint16_t)(L32(-0x32)), (uint16_t)((L32(-0x32)) >> 16)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  goto L34a9;
-L376a:
-  L16(-0xe) = (uint16_t)(di);
-  if ((uint16_t)(drd16(0x82)) == (uint16_t)(0x0)) goto L384e;
-  bx = L16(-0xe);
-  es = L16(-0xc);
-  if ((uint16_t)(rd16(es, (uint16_t)(bx + 0x6))) == (uint16_t)(0xffff)) goto L387b;
-  { uint32_t r_ = CALL(select_object, 0x2, rd16(es, bx)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  bx = L16(-0xe);
-  es = L16(-0xc);
-  si = (uint16_t)(rd16(es, (uint16_t)(bx + 0x6)));
-  si = (uint16_t)((uint16_t)((uint16_t)si << 4));
-  bx = drd16(0x1600);
-  es = drd16(0x1602);
-  if ((uint8_t)(rd8(es, (uint16_t)(bx + si + 0x1))) >= (uint8_t)(0x4)) goto L387b;
-  { uint32_t r_ = CALL(best_planet_by, 0x4c08, MEM_SEL_DGROUP, 0x3c30, SEG_SEL(17)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  si = (uint16_t)(ax);
-  L16(-0x2a) = (uint16_t)(dx);
-  dx = (uint16_t)((uint16_t)(dx | ax));
-  if ((uint16_t)(dx) == 0) goto L387b;
-  SET32(ax, ax_h, 0);
-  SET32(cx, cx_h, 0x4);
-  di = (uint16_t)((uint16_t)(rt_bp - 0x84));
-  es = rt_ss;
-  while (cx != 0) { wr32(es, di, E32(ax, ax_h)); di = (uint16_t)(di + 4); cx--; }
-  wr16(es, di, ax); di = (uint16_t)(di + 2);
-  es = L16(-0x2a);
-  ax = (uint16_t)(rd16(es, si));
-  L16(-0x80) = (uint16_t)(ax);
-  ax = (uint16_t)(L16(-0x7e));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) & 0xf1)) << 8));
-  ax = (uint16_t)((ax & 0x00ff) | ((uint16_t)(uint8_t)((uint8_t)((uint8_t)(ax >> 8) | 0x1)) << 8));
-  L16(-0x7e) = (uint16_t)(ax);
-  bx = (uint16_t)(rd16(es, si));
-  bx = (uint16_t)((uint16_t)((uint16_t)bx << 2));
-  SET32(ax, ax_h, drd32((uint16_t)(bx + 0x31ba)));
-  L32(-0x84) = (uint32_t)(E32(ax, ax_h));
-  ax = (uint16_t)(L16(-0x7e));
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)ax & 0xf3)));
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)ax | 0x3)));
-  L16(-0x7e) = (uint16_t)(ax);
-  L8(-0x7d) = (uint8_t)((uint8_t)(L8(-0x7d) | 0x10));
-  ax = (uint16_t)(L16(-0x7e));
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)ax & 0x6f)));
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)ax | 0x60)));
-  L16(-0x7e) = (uint16_t)(ax);
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x84));
-  { uint32_t r_ = CALL(set_fleet_destination, (uint16_t)(L32(-0xe)), (uint16_t)((L32(-0xe)) >> 16), ax, 0x1); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  es = L16(-0x2a);
-  di = (uint16_t)(rd16(es, si));
-  di = (uint16_t)((uint16_t)((uint16_t)di << 4));
-  bx = drd16(0x1600);
-  es = drd16(0x1602);
-  wr8(es, (uint16_t)(bx + di + 0x1), (uint8_t)(rd8(es, (uint16_t)(bx + di + 0x1)) | 0x80));
-  bx = L16(-0xe);
-  es = L16(-0xc);
-  si = (uint16_t)(rd16(es, (uint16_t)(bx + 0x6)));
-  si = (uint16_t)((uint16_t)((uint16_t)si << 4));
-  bx = drd16(0x1600);
-  es = drd16(0x1602);
-  wr8(es, (uint16_t)(bx + si + 0x1), (uint8_t)(rd8(es, (uint16_t)(bx + si + 0x1)) & 0x80));
-  goto L387b;
-L384e:
-  bx = L16(-0xe);
-  es = L16(-0xc);
-  { uint32_t r_ = CALL(select_object, 0x2, rd16(es, bx)); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  bx = drd16(0x4bf0);
-  es = drd16(0x4bf2);
-  ax = (uint16_t)(rd16(es, (uint16_t)(bx + 0xa)));
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)ax & 0xf5)));
-  ax = (uint16_t)((ax & 0xff00) | (uint8_t)((uint8_t)((uint8_t)ax | 0x5)));
-  wr16(es, (uint16_t)(bx + 0xa), ax);
-L386e:
-  { uint32_t r_ = CALL(fleet_record_io, 0xffff, 0x4b8c); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-L387b:
-  L16(-0x2e) = (uint16_t)((uint16_t)(L16(-0x2e) + 0x4));
-  ax = (uint16_t)(drd16(0x553a));
-  L16(-0x12) = (uint16_t)((uint16_t)(L16(-0x12) + 1));
-  if ((int16_t)(L16(-0x12)) < (int16_t)(ax)) goto L31f0;
-L388c:
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x72));
-  t87 = ax;
-  ax = (uint16_t)((uint16_t)(rt_bp - 0x62));
-  { uint32_t r_ = CALL(plan_planet_production, L16(-0x86), buf, L16(-0x14), ax, t87); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
-  { uint32_t r_ = far_call(21, 0x1e2a, NULL, 0); ax = (uint16_t)r_; dx = (uint16_t)(r_ >> 16); }
+  uint16_t life = design_life();
+  memset(&BP_LOCAL(uint8_t, OUTDATED_AT), 0, FLEET_DESIGN_SLOTS);
+  (void)count_ships(AI1_OLD_WARSHIP, AI1_OLD_WARSHIP_LAST, life, AI1_OLD_WARSHIP_AT);
+  plan->freighters = count_ships(AI1_FREIGHTER, AI1_FREIGHTER_LAST, life, AI1_FREIGHTER_AT);
+  (void)count_ships(AI1_BOMBER, AI1_BOMBER_LAST, life, AI1_BOMBER_AT);
+  (void)count_ships(AI1_BATTLESHIP, AI1_BATTLESHIP_LAST, life, AI1_BATTLESHIP_AT);
+  (void)count_ships(AI1_MINE_LAYER, AI1_MINE_LAYER, life, AI1_MINE_LAYER_AT);
+  (void)count_ships(AI1_ROGUE, AI1_ROGUE, life, AI1_ROGUE_AT);
+  if (me()->tech_levels[CONSTRUCTION] >= 7) (void)count_ships(AI1_MINER, AI1_MINER_LAST, life, AI1_MINER_AT);
+  (void)count_ships(AI1_DESTROYER, AI1_DESTROYER_LAST, life, AI1_DESTROYER_AT);
+  plan->old_warship = BP_LOCAL(uint16_ua, AI1_OLD_WARSHIP_AT);
+  plan->freighter = BP_LOCAL(uint16_ua, AI1_FREIGHTER_AT);
+  plan->bomber = BP_LOCAL(uint16_ua, AI1_BOMBER_AT);
+  plan->battleship = BP_LOCAL(uint16_ua, AI1_BATTLESHIP_AT);
+  plan->rogue = BP_LOCAL(uint16_ua, AI1_ROGUE_AT);
+  plan->destroyer = BP_LOCAL(uint16_ua, AI1_DESTROYER_AT);
+}
+
+/* Scouts: many in the first turn, later a new one when too many are lost. */
+static bool ai1_queue_scouts(void)
+{
+  int16_t planets = (int16_t)g_planet_count_in_game;
+  const struct ShipDesign *scout = own_ship_design(AI1_SCOUT);
+  if (g_current_turn == 0) {
+    for (int16_t left = planets; left > 0; left = (int16_t)(left - (left > 190 ? 100 : 30))) queue_ships(AI1_SCOUT, 1);
+    return planets > 0;
+  }
+  if (design_is_free(AI1_SCOUT) || scout->hull != HULL_FRIGATE) return false;
+  int16_t wanted = planets / 4 > 32 ? 32 : planets / 4;
+  if (scout->total_remaining >= (uint16_t)wanted || scout->total_built / 10 >= scout->total_remaining) return false;
+  queue_ships(AI1_SCOUT, 1);
+  return true;
+}
+
+/* What a planet with a starbase builds; it ends as in ai0_build_ships. */
+static void ai1_build_ships(uint32_t planet_far, const struct Ai1Plan *plan)
+{
+  const struct Planet *planet = FAR_AT(struct Planet, planet_far);
+  if (!open_ship_queue(planet, plan->scratch)) return;
+  uint16_t queued = ai1_queue_scouts();
+  int16_t wanted = (int16_t)me()->planet_count / 10, hubs = (int16_t)(freight_hubs()->count * 2), planets = (int16_t)g_planet_count_in_game;
+  if (wanted < hubs) wanted = hubs;
+  if (me()->tech_levels[PROPULSION] >= 5 && plan->freighter != NO_DESIGN &&
+      (plan->freighters < wanted || ((int16_t)(uint16_t)(wanted * 10) / 7 > plan->freighters && CALL16(random_below, 4) == 0))) {
+    queue_ships(plan->freighter, 1);
+    queued = 1;
+  }
+  if ((plan->good_planets != 0 || plan->foreign_planets != 0) && own_ship_design(COLONY_SHIP)->total_remaining < 2) {
+    for (uint16_t i = 0; i < 4; i++) queue_ships(COLONY_SHIP, 1);
+    queued = 1;
+  }
+  CALL(race_growth_rate, g_current_player); /* neither result is used */
+  CALL(planet_resources_per_year, ARG32(planet_far), g_current_player);
+  if (!design_is_free(AI1_MINE_LAYER) && CALL16(random_below, 3) == 0 && queue_mine_layers(planet->id, AI1_MINE_LAYER, 3, 8)) queued = 1;
+  if (plan->bomber != NO_DESIGN) {
+    const struct Fleet *fleet = attack_fleet_at(planet->id);
+    if (fleet != NULL && (int16_t)(fleet->ship_count[AI1_BOMBER] + fleet->ship_count[AI1_BOMBER_LAST]) >= g_ai_threshold_2) {
+      queue_ships(plan->bomber, 4);
+      queued = 1;
+      goto close;
+    }
+  }
+  if (keep_in_stock(planet_far, plan->battleship, (int16_t)(planets / 24 + 4), AI1_COST_AT, &queued) &&
+      keep_in_stock(planet_far, plan->old_warship, (int16_t)(planets / 12 + 8), AI1_COST_AT, &queued) &&
+      keep_in_stock(planet_far, plan->destroyer, (int16_t)(planets / 4 + 12), AI1_COST_AT, &queued) && !design_is_free(AI1_ROGUE))
+    (void)keep_in_stock(planet_far, plan->rogue, (int16_t)(planets / 12 + 8), AI1_COST_AT, &queued);
+close:
+  CALL(production_close_queue, queued);
+}
+
+/* A small planet gives research only what its queue leaves. */
+static void ai1_set_small_planet(const struct Planet *planet, int32_t colonists_needed)
+{
+  CALL(select_object, OBJECT_PLANET, planet->id);
+  uint32_t *wanted = &cursor_planet()->installations_2;
+  *wanted &= ~(uint32_t)PLANET_LEFTOVER_RESEARCH_ONLY;
+  if (colonists_of(planet) < colonists_needed) *wanted |= PLANET_LEFTOVER_RESEARCH_ONLY;
+  if (((planet->installations_2 ^ *wanted) & PLANET_LEFTOVER_RESEARCH_ONLY) != 0) CALL(planet_record_io, WHOLE_RECORD, DS_CURSOR_PLANET);
+}
+
+/* Note what a planet is worth, and let an own one build. */
+static void ai1_look_at_planet(uint32_t at, struct Ai1Plan *plan)
+{
+  enum { RICH = 66, RICH_WORTH = 75, MOST_WORTH = 127, COLONISTS_TO_BUILD = 200 };
+  const struct Planet *planet = FAR_AT(struct Planet, at);
+  struct PlanetInfo *info = planet_info(planet->id);
+  info->fleet_bound = 1;
+  if (planet->owner == g_current_player) {
+    if (CALLS(planet_value, ARG32(at), g_current_player) < 0) info->own_worth = 1;
+    else if (has_starbase(planet) && colonists_of(planet) >= COLONISTS_TO_BUILD) ai1_build_ships(at, plan);
+    else ai1_set_small_planet(planet, COLONISTS_TO_BUILD);
+  } else if (planet->owner != OWNER_NONE) {
+    info->attack_worth = has_starbase(planet) ? 2 : 1;
+    int16_t value = CALLS(planet_value_for_player, ARG32(at), g_current_player);
+    if (value > 0) {
+      info->foreign_worth = (uint8_t)value;
+      plan->foreign_planets++;
+    }
+  } else if (planet->info_level >= KNOWN_WELL) {
+    uint8_t worth = 0;
+    for (uint16_t i = 0; i < MINERAL_COUNT; i++) {
+      uint8_t concentration = planet->mineral_concentration_maybe[i];
+      worth = (uint8_t)(worth + (concentration > RICH ? RICH_WORTH : concentration / 2));
+    }
+    info->unowned_worth = worth > MOST_WORTH ? MOST_WORTH : worth;
+  }
+}
+
+static void ai1_stop(uint32_t at)
+{
+  stop_fleet(FAR_AT(struct Fleet, at));
+  CALL(clear_fleet_task, ARG32(at), 0);
+}
+/* Is this a planet of somebody else? */
+static bool is_foreign(uint32_t planet) { return FAR_AT(struct Planet, planet)->owner != OWNER_NONE && FAR_AT(struct Planet, planet)->owner != g_current_player; }
+
+/* Look at a fleet that carries colonists or freight when its target may have changed hands: colonists go on to invade, the others stop. */
+static void ai1_check_target(uint32_t at)
+{
+  const struct Fleet *fleet = FAR_AT(struct Fleet, at);
+  uint16_t id = planet_ahead(fleet);
+  bool colonizer = fleet->ship_count[AI1_FREIGHTER] == 0 && fleet->ship_count[AI1_FREIGHTER_LAST] == 0;
+  if (colonizer && fleet->ship_count[COLONY_SHIP] == 0) return;
+  if (id == PLANET_NONE) {
+    if (!colonizer && heads_for(fleet, WAYPOINT_TARGET_SPACE)) ai1_stop(at);
+    return;
+  }
+  if (colonizer && planet_info(id)->foreign_worth == 0) {
+    uint32_t there = CALL(planet_by_id, id);
+    if (there != 0 && is_foreign(there)) ai1_stop(at);
+    return;
+  }
+  uint32_t planet_far = CALL(planet_by_id, id);
+  if (planet_far != 0 && !is_foreign(planet_far)) return;
+  if (planet_info(id)->foreign_worth == 0 || (int32_t)fleet->cargo[CARGO_COLONISTS] <= 0 || is_alternate_reality(FAR_AT(struct Planet, planet_far)->owner) ||
+      has_starbase(FAR_AT(struct Planet, planet_far))) {
+    ai1_stop(at);
+    return;
+  }
+  const struct Waypoint *waypoint = invasion_waypoint(id, 0);
+  select_fleet(fleet);
+  const struct Waypoint *here = selected_waypoint(0);
+  bool is_there = here->target_id == id && (here->flags & WAYPOINT_TARGET_MASK) == WAYPOINT_TARGET_PLANET;
+  *selected_waypoint(is_there ? 0 : 1) = *waypoint;
+  store_selected_fleet();
+  planet_info(id)->foreign_worth |= WORTH_TAKEN;
+  CALL(send_fleet_to_refuel, ARG32(at), 0);
+}
+
+static bool has_miners(const struct Fleet *fleet) { return fleet->ship_count[AI1_MINER] != 0 || fleet->ship_count[AI1_MINER_LAST] != 0; }
+/* The first look at an own fleet. */
+static void ai1_look_at_fleet(uint32_t at, uint32_t *own_fleets)
+{
+  struct Fleet *fleet = FAR_AT(struct Fleet, at);
+  if (CALL16(fleet_has_scout_or_warship, ARG32(at)) != 0) add_to_chain(own_fleets, at);
+  fleet->flags &= (uint8_t)~FLEET_FLAG_ORDERED;
+  if (!has_miners(fleet) || waypoint_task(fleet, (uint16_t)(fleet->waypoint_count - 1)) == WAYPOINT_TASK_NONE) {
+    ai1_check_target(at);
+    return;
+  }
+  uint16_t mined = fleet->planet_id;
+  if (mined != PLANET_NONE) {
+    if (FAR_AT(struct Planet, CALL(planet_by_id, mined))->owner != OWNER_NONE) {
+      ai1_stop(at);
+      return;
+    }
+  } else {
+    if (!is_under_way(fleet)) return;
+    struct Waypoint *next = FLEET_WAYPOINT(fleet->waypoints, 1);
+    next->flags = (uint16_t)((next->flags & ~WAYPOINT_TASK_MASK) | WAYPOINT_TASK_REMOTE_MINING);
+    mined = next->target_id;
+  }
+  planet_info(mined)->unowned_worth |= WORTH_TAKEN;
+}
+
+/* Miners go on to the next planet when little is left at the one where they are. */
+static void ai1_order_miner(uint32_t at)
+{
+  enum { STILL_WORTH_IT = 4 };
+  const struct Fleet *fleet = FAR_AT(struct Fleet, at);
+  if (g_current_turn == 0) {
+    give_task_here(fleet, WAYPOINT_TASK_SCRAP);
+    return;
+  }
+  if (fleet->planet_id == PLANET_NONE) return;
+  select_fleet(fleet);
+  if (planet_info(fleet->planet_id)->unowned_worth >= STILL_WORTH_IT) return;
+  uint32_t target = CALL(best_planet_by, DS_CURSOR_PLANET, MEM_SEL_DGROUP, ARG32(FN_cb_score_mining_planet));
+  if (target == 0) return;
+  uint16_t id = FAR_AT(struct Planet, target)->id;
+  aim_at_planet(cleared_waypoint(), id, WARP_6 | WAYPOINT_TASK_REMOTE_MINING);
+  (void)send_to_waypoint(at, 1);
+  planet_info(id)->unowned_worth |= WORTH_TAKEN;
+  planet_info(fleet->planet_id)->unowned_worth &= WORTH_TAKEN;
+}
+/* Colony ships: to a planet that can be colonized, else to a weak planet of somebody else. (The original has code to go through a wormhole then, but it never
+ * asks nearest_planet_to_colonize for one.) */
+static void ai1_order_colonizer(uint32_t at, uint32_t home)
+{
+  enum { ENOUGH_COLONISTS = 50, COLONISTS = 25, NO_WORMHOLE = 0, SLOW_ENGINE = 2 };
+  const struct Fleet *fleet = FAR_AT(struct Fleet, at);
+  const struct Planet *here = cursor_planet();
+  select_fleet(fleet);
+  bool can_load = fleet->planet_id != PLANET_NONE && here->owner == g_current_player && colonists_of(here) >= ENOUGH_COLONISTS;
+  if (!can_load && fleet->cargo[CARGO_COLONISTS] == 0) {
+    if (selected_fleet()->planet_id != PLANET_NONE && here->owner == g_current_player && has_starbase(here)) return;
+    if (own_ship_design(COLONY_SHIP)->slots[0].item <= SLOW_ENGINE || CALL16(send_fleet_to_refuel, ARG32(at), 0) == 0) give_task_here(fleet, WAYPOINT_TASK_SCRAP);
+    return;
+  }
+  uint16_t planet = CALL16(nearest_planet_to_colonize, ARG32(at), NO_WORMHOLE);
+  uint32_t from = home;
+  if (fleet->planet_id != PLANET_NONE && here->owner == g_current_player) {
+    select_fleet(fleet);
+    load_colonists(fleet, COLONISTS);
+    from = CALL(planet_by_id, fleet->planet_id);
+  }
+  if (planet != PLANET_NONE) {
+    CALL(send_colonizer, ARG32(at), planet);
+    planet_info(planet)->colonize_state = PLANET_COLONIZE_BOUND;
+    return;
+  }
+  uint32_t target = from != 0 ? CALL(nearest_planet_that, ARG32(from), ARG32(FN_cb_score_invasion_planet)) : 0;
+  if (target == 0) return;
+  uint16_t id = FAR_AT(struct Planet, target)->id;
+  planet_info(id)->attack_worth |= WORTH_TAKEN;
+  (void)invasion_waypoint(id, WARP_6);
+  (void)send_to_waypoint(at, 0);
+}
+/* Is there a warfleet of somebody else at the place of a fleet? */
+static bool warfleet_here(const struct Fleet *fleet, uint32_t enemies)
+{
+  for (uint32_t at = enemies; at != 0; at = FAR_AT(struct Fleet, at)->next)
+    if (FAR_AT(struct Fleet, at)->xy == fleet->xy && CALL16(fleet_has_warship, ARG32(at)) != 0) return true;
+  return false;
+}
+/* Bombers wait at an own starbase until they are enough and go on from a foreign planet only when a warfleet comes; otherwise they get the next target. */
+static void ai1_order_bomber(uint32_t at, uint32_t home, uint32_t enemies)
+{
+  const struct Fleet *fleet = FAR_AT(struct Fleet, at);
+  uint32_t from = home;
+  select_fleet(fleet);
+  if (fleet->planet_id != PLANET_NONE) {
+    from = CALL(planet_by_id, fleet->planet_id);
+    const struct Planet *planet = FAR_AT(struct Planet, from);
+    if (planet->owner == g_current_player) {
+      if (has_starbase(planet) && ((int16_t)(fleet->ship_count[AI1_BOMBER] + fleet->ship_count[AI1_BOMBER_LAST]) < g_ai_threshold_2 ||
+                                   (int16_t)(fleet->ship_count[AI1_BATTLESHIP] + fleet->ship_count[AI1_BATTLESHIP_LAST]) < g_ai_threshold_1)) return;
+      CALL(fleet_record_io, fleet->id, DS_CURRENT_FLEET);
+    } else if (planet->owner != OWNER_NONE && !warfleet_here(fleet, enemies)) {
+      return;
+    }
+  }
+  uint32_t target = planet_to_attack(from);
+  if (target == 0) return;
+  uint16_t id = FAR_AT(struct Planet, target)->id;
+  planet_info(id)->attack_worth |= WORTH_TAKEN;
+  aim_at_planet(&BP_LOCAL(struct Waypoint, WAYPOINT_AT), id, ATTACK_WARP);
+  (void)send_to_waypoint(at, 0);
+}
+/* Scouts and destroyers explore; the scouts of the start are scrapped when there are better ones to build. */
+static void ai1_order_scout(uint32_t at, uint32_t own_fleets, uint32_t enemies)
+{
+  enum { WORMHOLE_AT = -50 };
+  const struct Fleet *fleet = FAR_AT(struct Fleet, at);
+  if (fleet->ship_count[AI1_SCOUT] != 0 && me()->tech_levels[CONSTRUCTION] >= 6 && own_ship_design(AI1_SCOUT)->hull == HULL_SCOUT) {
+    give_task_here(fleet, WAYPOINT_TASK_SCRAP);
+    return;
+  }
+  select_fleet(fleet);
+  CALL(order_scout, ARG32(at), ARG32(own_fleets), ARG32(enemies), (g_game_flags & COMPUTERS_ALLIED) >> COMPUTERS_ALLIED_SHIFT, bp_near(WORMHOLE_AT));
+}
+
+/* ai1_turn: the turn of a computer player of kind 1.
+ * Tag: 17:0x234e FUN_1080_234e, FAR CDECL (scratch: near pointer to 256 bytes for the production queue); no result.
+ * Kept as it is: a freighter without a home planet to go to ends the orders for all fleets behind it. */
+DECOMP(17, 0x234e, ai1_turn, FAR_CDECL)
+void ai1_turn(uint16_t scratch)
+{
+  enum { FRAME = 138, STATION_AT = -20 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  struct Ai1Plan plan = {.scratch = scratch};
+  uint32_t at;
+  uint16_t goal = CALL16(choose_research, ARG32(code_at(AI1_GOALS)), AI1_GOAL_COUNT, bp_near(STATION_AT), 15);
+  if (!design_is_free(AI1_BOMBER)) CALL(merge_fleets_of_designs, slots(AI1_BOMBER, AI1_ROGUE) | slots(AI1_BATTLESHIP, AI1_OLD_WARSHIP_LAST));
+  if (!design_is_free(AI1_MINE_LAYER)) CALL(merge_fleets_of_designs, slots(AI1_MINE_LAYER, AI1_MINE_LAYER));
+  if (!design_is_free(AI1_DESTROYER)) CALL(merge_fleets_of_designs, slots(AI1_DESTROYER, AI1_DESTROYER_LAST));
+  if (!design_is_free(AI1_MINER)) CALL(merge_fleets_of_designs, slots(AI1_MINER, AI1_MINER_LAST));
+  set_attack_strength(3);
+  ai1_count_ships(&plan);
+  if (g_current_turn > 60) CALL(split_fleets_by_design_maybe, bp_near(OUTDATED_AT));
+  CALL(ai1_create_designs, goal);
+  for (uint16_t n = 0; (at = known_planet_at(n)) != 0; n++) {
+    const struct Planet *planet = FAR_AT(struct Planet, at);
+    if (planet->owner == OWNER_NONE && planet->info_level >= KNOWN_WELL && CALLS(planet_value_for_player, ARG32(at), g_current_player) > 0) plan.good_planets++;
+  }
+  for (uint16_t n = 0; (at = known_planet_at(n)) != 0; n++) ai1_look_at_planet(at, &plan);
+
+  uint32_t home = home_planet(true), own_fleets = 0, enemies = 0;
+  for (int16_t n = 0; (at = fleet_at(n)) != 0; n++) {
+    if (FAR_AT(struct Fleet, at)->owner == g_current_player) ai1_look_at_fleet(at, &own_fleets);
+    else add_to_chain(&enemies, at);
+  }
+  g_colonize_states_noted = 0;
+  for (int16_t n = 0; (at = fleet_at(n)) != 0; n++) {
+    const struct Fleet *fleet = FAR_AT(struct Fleet, at);
+    const uint16_t *ships = fleet->ship_count;
+    if (fleet->owner != g_current_player) continue;
+    if (has_miners(fleet)) {
+      ai1_order_miner(at);
+    } else if (is_under_way(fleet)) {
+      continue;
+    } else if (ships[COLONY_SHIP] != 0) {
+      ai1_order_colonizer(at, home);
+    } else if (ships[AI1_FREIGHTER] != 0 || ships[AI1_FREIGHTER_LAST] != 0) {
+      if (g_current_turn == 0) {
+        select_fleet(fleet);
+        give_task_here(fleet, WAYPOINT_TASK_SCRAP);
+      } else if (home == 0) {
+        break;
+      } else {
+        send_freighter(at, home);
+      }
+    } else if (ships[AI1_BOMBER] != 0 || ships[AI1_BOMBER_LAST] != 0) {
+      ai1_order_bomber(at, home, enemies);
+    } else if (ships[AI1_SCOUT] != 0 || ships[AI1_DESTROYER] != 0 || ships[AI1_DESTROYER_LAST] != 0) {
+      ai1_order_scout(at, own_fleets, enemies);
+    } else if (ships[AI1_MINE_LAYER] != 0 && fleet->waypoint_count == 1 && waypoint_task(fleet, 0) == WAYPOINT_TASK_NONE) {
+      give_task_here(fleet, WAYPOINT_TASK_LAY_MINES);
+    }
+  }
+  CALL(plan_planet_production, goal, scratch, BP_LOCAL(uint16_ua, STATION_AT), bp_near(BUDGET_AT), bp_near(SPENT_AT));
+  CALL(queue_mines_and_factories);
   FRAME_LEAVE();
-  return;
 }

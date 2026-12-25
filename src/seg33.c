@@ -866,7 +866,7 @@ La8a:
     ax = (uint16_t)(ax + 1);
     W(-4) = ax;
   }
-  r = CALL(seg02_ptr_088e);                    /* 0b46: far pointer to the design templates */
+  r = CALL(ship_templates);                    /* 0b46: far pointer to the design templates */
   ax = FP_OFF(r);
   dx = FP_SEG(r);
   cx = (uint16_t)((uint32_t)W(-4) * 0x8du);

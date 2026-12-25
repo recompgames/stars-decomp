@@ -1,1941 +1,1358 @@
 /* Decompiled code segment 26 (NE segment 26, selector 0x00D0).
- * Original: stars26i.exe. Oracle: the original machine code, diffed by
- * tests/scenarios/test_seg26.c; Ghidra's pseudo-C in re/decomp/seg26 is only a reading aid.
+ * Original: stars26i.exe. Oracle: the original machine code, diffed by tests/scenarios/test_seg26.c.
  *
- * Segment 26 is the planet production screens: the production queue dialog of the selected planet
- * (template 0x5d: two lists, the items that can be added and the planet's queue, buttons to add, remove, move
- * and clear, a cost panel under the lists) and the ZIP production dialog (template 0x59: four saved queues):
- *   26:0x0000 production_dialog          run the production queue dialog of the selected planet
- *   26:0x0100 production_open_queue      copy the planet's queue and list what can be added to it
- *   26:0x0810 production_close_queue     commit or discard the edited queue
- *   26:0x08e2 production_dialog_proc     dialog procedure of the production queue dialog
- *   26:0x0e74 production_dialog_command  its WM_COMMAND handler (add, remove, clear, load a ZIP preset, ...)
- *   26:0x1a40 production_init_lists      title, lists and research check box of the dialog
- *   26:0x1b5a production_paint_cost_panel  the cost panel under the lists
- *   26:0x1f42 production_fill_item_list  the list box of items that can be added
- *   26:0x2058 production_item_name       the name of a production item
- *   26:0x21e4 production_item_cost       the cost of a production item (iron, boron, germanium, resources)
- *   26:0x29da production_simulate_queue  turns until a queue entry is finished
- *   26:0x2d26 ZIPPRODDLG                 dialog procedure of the ZIP production dialog
- *   26:0x33e4 zip_prod_enable_buttons    enable the reset and rename buttons of a ZIP preset
- *   26:0x3428 zip_prod_fill_preset_list  show a ZIP preset in the item list
- * Names: the export name ZIPPRODDLG is kept; Ghidra's others are all generic (FUN_10c8_<off>), so the C names describe
- * what each function does (CONVENTIONS rule f); they are descriptive, not the game's. "Item", "class" and the
- * auto-build items (class 1, index 0 to 6: automatic mines, factories, defenses, alchemy, terraforming, packets)
- * are read from the code and the item tables (2:0x50f8), not confirmed against the game's own wording. The old
- * fn_26_<off> names are kept as aliases in the comment above each function. 26:0x21e4 is larger than the inventory
- * says: the jump table at 26:0x2650 ends the listed 1132 bytes, the case bodies up to 26:0x29d9 belong to it.
- *
- * The functions mirror their original frames (CONVENTIONS rule d): FRAME_ENTER_REGS(n, pushes) with
- * n the ENTER size and one push for each PUSH SI / PUSH DI. A callee that mirrors a frame (rule d)
- * is reached through rt_call_far, code that is not decompiled yet through CALL_ORIG. Near calls
- * inside the segment are PUSH CS; CALL near, i.e. far calls with a 4-byte return address. Memory is
- * read and written in 16-bit pieces: an offset is a uint16_t and wraps like the original's.
- * DS = SS = DGROUP at every call. */
+ * The production screens: the production queue dialog of the selected planet (two lists, the items that can be added and the planet's
+ * queue, buttons to add, remove, move and clear, and a cost panel under the lists), the dialog for the four production templates
+ * ("ZIP production"), and the price and the finishing time of a production item.
+ * A near call inside the segment is PUSH CS; CALL near, i.e. a far call. Some calls push a word that the callee does not read (0xffff
+ * behind the arguments); it is kept, because it moves the stack addresses of the callee's locals. */
 #include <string.h>
 
-#include "src/stars.h"
+#include "src/info.h"
+#include "src/pane.h"
 
-static inline uint8_t rd8(uint16_t seg, uint16_t off) { return *(uint8_t *)LIN(MK_FP(seg, off)); }
-static inline void wr8(uint16_t seg, uint16_t off, uint8_t v) { *(uint8_t *)LIN(MK_FP(seg, off)) = v; }
-static inline uint16_t rd16(uint16_t seg, uint16_t off) {
-  uint16_t v;
-  memcpy(&v, LIN(MK_FP(seg, off)), 2);
-  return v;
-}
-static inline void wr16(uint16_t seg, uint16_t off, uint16_t v) { memcpy(LIN(MK_FP(seg, off)), &v, 2); }
-static inline uint32_t rd32(uint16_t seg, uint16_t off) {
-  uint32_t v;
-  memcpy(&v, LIN(MK_FP(seg, off)), 4);
-  return v;
-}
-static inline void wr32(uint16_t seg, uint16_t off, uint32_t v) { memcpy(LIN(MK_FP(seg, off)), &v, 4); }
-/* DGROUP (DS) bytes, words and dwords. */
-static inline uint8_t drd8(uint16_t off) { return rd8(MEM_SEL_DGROUP, off); }
-static inline void dwr8(uint16_t off, uint8_t v) { wr8(MEM_SEL_DGROUP, off, v); }
-static inline uint16_t drd16(uint16_t off) { return rd16(MEM_SEL_DGROUP, off); }
-static inline void dwr16(uint16_t off, uint16_t v) { wr16(MEM_SEL_DGROUP, off, v); }
-static inline uint32_t drd32(uint16_t off) { return rd32(MEM_SEL_DGROUP, off); }
-static inline void dwr32(uint16_t off, uint32_t v) { wr32(MEM_SEL_DGROUP, off, v); }
-static inline uint32_t dsfp(uint16_t off) { return MK_FP(MEM_SEL_DGROUP, off); }
-
-/* Stack locals of the current frame, at the original BP offsets. */
-#define L8(o) BP_LOCAL(uint8_t, (o))
-#define L16(o) BP_LOCAL(uint16_ua, (o))
-#define L32(o) BP_LOCAL(uint32_ua, (o))
-/* A far pointer to the stack local at BP + o (SS = DGROUP at every call), and its near offset. */
-static inline uint32_t bpfp(int16_t o) { return MK_FP(rt_ss, (uint16_t)(rt_bp + o)); }
-static inline uint16_t bpoff(int16_t o) { return (uint16_t)(rt_bp + o); }
-/* PUSH word / dword on the emulated stack (the variable arguments of _wsprintf and the like). */
-static inline void pushw(uint16_t v) {
-  rt_sp = (uint16_t)(rt_sp - 2);
-  wr16(rt_ss, rt_sp, v);
-}
-/* A far call (PUSH CS; CALL near, or LCALL) of a function that is decompiled and mirrors a frame. */
-static inline uint32_t far_call(uint16_t seg, uint16_t off, const uint16_t *args, int16_t nargs) {
-  return rt_call_far(MK_FP(SEG_SEL(seg), off), FAR_CDECL, args, nargs);
-}
-/* The code of this segment is called from here as segment 26. */
-static inline uint32_t call26(uint16_t off, const uint16_t *args, int16_t nargs) { return far_call(26, off, args, nargs); }
-
-/* 12:0x05be typed_array_free(p): frees the block of a typed array (the lists of this segment). */
-static void free_typed_array(uint32_t p) {
-  const uint16_t a[2] = {FP_OFF(p), FP_SEG(p)};
-  (void)far_call(12, 0x05be, a, 2);
-}
-
-/* ---- the planet being edited and the production lists ----
- * DGROUP keeps a working copy of the selected planet's record (struct Planet, 0x38 bytes) at
- * DS:0x4c08 (cursor_planet); its +0x34 far pointer (DS:0x4c3c) is the planet's production queue
- * (ProdQueueHdr, then ProdItem entries of 4 bytes). While the dialog is open DS:0xcd2 (g_production_list)
- * is the edited copy of that queue. DS:0x5a62 / DS:0x6686 are the near pointer to and the entry count of
- * the list of items that can still be added ("available items": one ProdItem each, the quantity field
- * being how many may be added, 0x3ff for no limit). */
-/* The window of the production dialog while it is open (DS:0xcd6, 0 otherwise) and the flag that the dialog is running (DS:0xcd8). */
-#define production_dialog_hwnd NEAR_AT(uint16_ua, 0x0cd6)
-#define production_dialog_running NEAR_AT(uint16_ua, 0x0cd8)
-#define CURSOR_PLANET 0x4c08
-#define CURSOR_PLANET_QUEUE 0x4c3c
-/* Bits of a ProdItem (struct ProdItem in stars.h): quantity bits 0-9, item index bits 10-16, class bits
- * 17-19 (class 1 = planetary items, class 2 = ship and starbase designs). */
+/* ---- production queues and the lists of the dialog ----------------------------------------------------------------------------------
+ * The selected planet is a copy at DS:0x4c08 (cursor_planet) with its production queue. While the dialog is open g_production_list is
+ * the edited copy of that queue, and g_available_items lists what can still be added, each with how many may be added. */
 enum {
-  PQ_QTY_MASK = 0x03ff,
-  PQ_ITEM_W0_MASK = 0xfc00, /* the low 6 bits of the item index in w0; bit 6 is bit 0 of w1 */
-  PQ_CLASS_MASK = 0x000e,   /* in w1 */
-  PQ_CLASS_ITEM = 1,
-  PQ_CLASS_DESIGN = 2,
-  PQ_QTY_ANY = 0x03ff       /* "no limit" in the list of available items */
+  NO_LIMIT = 1023,       /* the quantity of an available item that never runs out */
+  MOST_OF_AN_ITEM = 1020, /* in one entry of the queue */
+  QUEUE_HEAP = 0,
+  PROD_AUTO_MINES = 0, PROD_AUTO_FACTORIES = 1, PROD_AUTO_DEFENSES = 2, PROD_AUTO_MIN_TERRAFORM = 4, PROD_AUTO_MAX_TERRAFORM = 5, PROD_AUTO_PACKETS = 6,
+  AUTO_ITEMS = 7, PROD_GENESIS = 13, PROD_SCANNER_FIRST = 18, PROD_SCANNER_LAST = 26, PROD_BEST_SCANNER = 27,
+  PROD_PERCENT_SHIFT = 20, PROD_PERCENT_MASK = 127, /* how far the first piece of an entry is paid */
+  PLANETARY_PART = 32768, PART_DEFENSE = 9, PART_GENESIS = 14 /* DesignSlot.category and .item of what is built on the ground */
 };
-static inline struct ProdItem *pq_at(uint16_t base, uint16_t i) {
-  return FAR_REC(struct ProdItem, MEM_SEL_DGROUP, (uint16_t)(base + (uint16_t)(i << 2)));
+enum { COST_KINDS = 4, COST_RESOURCES = 3 }; /* prices: the three minerals and the resources */
+enum { TUTORIAL = 8 };                       /* g_ui_flags_b_maybe */
+enum { SETTINGS_TO_SAVE = 32 };              /* g_ui_flags_e_maybe */
+enum { UNREAD = 0xffff };                    /* the word that a callee does not read */
+
+static uint16_t entry_percent(uint32_t entry) { return (uint16_t)(entry >> PROD_PERCENT_SHIFT & PROD_PERCENT_MASK); }
+static uint32_t with_quantity(uint32_t entry, uint16_t quantity) { return (entry & ~(uint32_t)PRODITEM_QTY_MASK) | (quantity & PRODITEM_QTY_MASK); }
+static bool is_automatic(uint32_t entry) { return prod_entry_class(entry) == PROD_CLASS_PLANET && prod_entry_item(entry) < AUTO_ITEMS; }
+static bool is_auto_alchemy(uint32_t entry) { return prod_entry_class(entry) == PROD_CLASS_PLANET && prod_entry_item(entry) == PROD_AUTO_ALCHEMY; }
+static bool same_item(uint32_t a, uint32_t b) { return prod_entry_class(a) == prod_entry_class(b) && prod_entry_item(a) == prod_entry_item(b); }
+static uint16_t smaller(uint16_t a, uint16_t b) { return a < b ? a : b; }
+
+static struct ProdQueueHdr *edited_queue(void) { return FAR_AT(struct ProdQueueHdr, g_production_list); }
+static uint32_ua *edited_entry(uint16_t n) { return &PROD_QUEUE_ENTRY(g_production_list, n); }
+static uint16_t available_at(uint16_t n) { return (uint16_t)(g_available_items + n * sizeof(uint32_t)); }
+static uint32_ua *available_item(uint16_t n) { return &NEAR_AT(uint32_ua, available_at(n)); }
+static bool is_used_up(uint16_t n) { return prod_entry_quantity(*available_item(n)) == 0; }
+
+/* The available item that an entry of the queue is one of; the number of items when there is none. */
+static uint16_t find_available(uint32_t entry) {
+  uint16_t n = 0;
+  while ((int16_t)n < (int16_t)g_available_item_count && !same_item(entry, *available_item(n))) n++;
+  return n;
 }
-static inline void pq_set_qty(struct ProdItem *e, uint16_t qty) {
-  e->w0 = (uint16_t)((e->w0 & ~PQ_QTY_MASK) | (qty & PQ_QTY_MASK));
+/* The available item in a line of its list box, which leaves out the items that are used up. */
+static uint16_t available_in_line(uint32_t line) {
+  uint16_t n = 0;
+  for (; (int16_t)n < (int16_t)g_available_item_count; n++) {
+    if (!is_used_up(n) && line-- == 0) break;
+  }
+  return n;
 }
-static inline void pq_set_item(struct ProdItem *e, uint16_t item) {
-  e->w0 = (uint16_t)((e->w0 & ~PQ_ITEM_W0_MASK) | ((uint16_t)(item << 10) & PQ_ITEM_W0_MASK));
-  e->w1 = (uint16_t)((e->w1 & 0xfffe) | ((item >> 6) & 1));
-}
-static inline void pq_set_class(struct ProdItem *e, uint16_t cls) {
-  e->w1 = (uint16_t)((e->w1 & ~PQ_CLASS_MASK) | ((uint16_t)(cls << 1) & PQ_CLASS_MASK));
-}
-/* Appends an entry to the list of available items (DS:0x5a62, count DS:0x6686). */
-static void pq_append(uint16_t base, uint16_t qty, uint16_t item, uint16_t cls) {
-  struct ProdItem *e = pq_at(base, g_entry_list_count_maybe);
-  pq_set_qty(e, qty);
-  pq_set_item(e, item);
-  pq_set_class(e, cls);
-  g_entry_list_count_maybe = (uint16_t)(g_entry_list_count_maybe + 1);
+/* Let more (or, with a negative number, less) of an item be added. */
+static void change_available(uint16_t n, int16_t by) {
+  uint32_ua *item = available_item(n);
+  if (prod_entry_quantity(*item) != NO_LIMIT) *item = with_quantity(*item, (uint16_t)(*item + (uint16_t)by));
 }
 
-/* production_close_queue: 26:0x0810 (Ghidra FUN_10c8_0810, alias fn_26_0810), 210 bytes.
- * PUSH BP; MOV BP,SP (no locals, no register pushes). FAR CDECL, one argument at [BP+6]: nonzero when
- * the dialog was accepted (OK), 0 when it was cancelled. No result.
- * Accepted: the planet's old queue (DS:0x4c3c) is freed, the edited list DS:0xcd2 becomes the planet's
- * queue (freed first when it holds no entry), the planet record is stored with 7:0x0358 (-1 then the
- * planet id, buffer DS:0x4c08) and, unless DS:0x15fe is set, the screen is refreshed (9:0x431c, 9:0x07e0).
- * Cancelled: bit 7 of word DS:0x4c22 (the "contribute only leftover resources to research" check box of
- * the planet) is set from bit 5 of DS:0x0790 and the edited list is freed. Either way DS:0xcd2 is cleared and,
- * when bit 3 of DS:0x0791 is set and the current player is player 0, 31:0x61b0 is called after bit 2
- * of DS:0x53f1 is set. */
+static bool has_starbase(const struct Planet *planet) { return (planet->flags & PLANET_FLAG_HAS_STARBASE) != 0; }
+static uint16_t starbase_design_number(const struct Planet *planet) { return planet->starbase & PLANET_STARBASE_DESIGN_MASK; }
+static bool gives_leftovers_only(void) { return (cursor_planet()->installations_2 & PLANET_LEFTOVER_RESEARCH_ONLY) != 0; }
+static void set_leftovers_only(bool on) {
+  struct Planet *planet = cursor_planet();
+  planet->installations_2 = (planet->installations_2 & ~(uint32_t)PLANET_LEFTOVER_RESEARCH_ONLY) | (on ? PLANET_LEFTOVER_RESEARCH_ONLY : 0);
+}
+static uint16_t race_of(uint16_t player) { return (uint16_t)(DS_PLAYERS + player * sizeof(struct Player)); }
+static uint16_t primary_trait(uint16_t player) { return CALL16(race_attribute, race_of(player), RACE_ATTR_PRIMARY_TRAIT); }
+static bool has_trait(uint16_t player, uint16_t trait) { return CALL16(race_has_trait, race_of(player), trait) != 0; }
+/* Whether the race of the current player has no use for an automatic item. */
+static bool is_useless_item(uint16_t item) {
+  if (item <= PROD_AUTO_DEFENSES && primary_trait(g_current_player) == PRIMARY_TRAIT_ALTERNATE_REALITY) return true;
+  return (item == PROD_AUTO_MIN_TERRAFORM || item == PROD_AUTO_MAX_TERRAFORM) && primary_trait(g_current_player) == PRIMARY_TRAIT_CLAIM_ADJUSTER;
+}
+static void advance_tutorial(void) {
+  if ((g_ui_flags_b_maybe & TUTORIAL) != 0) CALL(next_tutorial_step);
+}
+
+/* ---- the controls of both dialogs ---- */
+enum {
+  ID_HELP = 118, ID_LEFTOVERS = 139 /* the check box "contribute only leftover resources to research" */, ID_AVAILABLE = 1046, ID_QUEUE = 1047, ID_ADD = 1048,
+  ID_REMOVE = 1049, ID_RENAME = 1051, ID_CLEAR = 1069, ID_PREVIOUS = 1070, ID_NEXT = 1071, ID_FIRST_PRESET = 1073, ID_LAST_PRESET = 1076,
+  ID_MOVE_UP = 1081, ID_MOVE_DOWN = 1082,
+  ID_PRESET = 2070, /* the ZIP dialog: store the queue in the preset; the production dialog: load the preset */
+  ID_RESET = 2071
+};
+enum { NOT_MOVED = SWP_NOMOVE | SWP_NOZORDER, HELP_ONE_TOPIC = 1, SAVE_PLACE = 0, USE_PLACE = 1 };
+enum { DS_DIAMOND_PLACE = 19576 /* the rectangle of the blue diamond in the production dialog */ };
+
+static uint32_t send(uint16_t dialog, uint16_t control, uint16_t message, uint16_t wParam) { return SendMessage(GetDlgItem(dialog, control), message, wParam, 0); }
+static uint32_t selected_line(uint16_t dialog, uint16_t list) { return send(dialog, list, LB_GETCURSEL, 0); }
+static void show_leftovers_box(uint16_t dialog) { send(dialog, ID_LEFTOVERS, BM_SETCHECK, gives_leftovers_only()); }
+static void list_available(uint16_t dialog) { CALL(production_fill_item_list, GetDlgItem(dialog, ID_AVAILABLE), UNREAD); }
+static void list_queue(uint16_t dialog) { CALL(fill_production_list, GetDlgItem(dialog, ID_QUEUE), ARG32(g_production_list), 0, 0); }
+
+enum { LEFTOVERS_ONLY_BEFORE = 32 }; /* g_ui_flags_a_maybe */
+
+/* production_close_queue: take the edited queue over into the planet, or throw it away.
+ * Tag: 26:0x0810 FUN_10c8_0810, FAR CDECL (accepted: not 0 = OK); no result.
+ * A cancelled dialog also gets the research check box back from g_ui_flags_a_maybe, where production_open_queue noted it. */
 DECOMP(26, 0x0810, production_close_queue, FAR_CDECL)
 void production_close_queue(int16_t accepted)
 {
+  enum { WRITE_BACK = 0xffff, TUTORIAL_PRODUCTION = 4 };
   FRAME_ENTER(0);
+  struct Planet *planet = cursor_planet();
   if (accepted != 0) {
-    free_typed_array(g_list_data_ptr_maybe);
-    if (g_production_list != 0 && rd8(FP_SEG(g_production_list), (uint16_t)(FP_OFF(g_production_list) + 3)) == 0) {
-      free_typed_array(g_production_list);
+    CALL(typed_array_free, ARG32(planet->queue));
+    if (g_production_list != 0 && edited_queue()->count == 0) {
+      CALL(typed_array_free, ARG32(g_production_list));
       g_production_list = 0;
     }
-    g_list_data_ptr_maybe = g_production_list;
+    planet->queue = g_production_list;
     g_production_list = 0;
-    const uint16_t a1[2] = {0xffff, CURSOR_PLANET};
-    (void)CALL(planet_record_io, a1[0], a1[1]);
-    (void)CALL(planet_record_io, drd16(CURSOR_PLANET), CURSOR_PLANET);
+    CALL(planet_record_io, WRITE_BACK, DS_CURSOR_PLANET);
+    CALL(planet_record_io, planet->id, DS_CURSOR_PLANET);
     if (g_busy_flag_maybe == 0) {
       CALL(fill_production_list, 0, 0, 0, 0, 0);
-      CALL(draw_pane, 0, 0x0040);
+      CALL(draw_pane, 0, PART_PRODUCTION);
     }
   } else {
-    /* DS:0x4c22 bit 7 = DS:0x0790 bit 5 (the word at 0x4c20 is rewritten with its own value) */
-    uint16_t bit = (uint16_t)(((drd8(0x0790) & 0x20) >> 5) << 7);
-    dwr16(0x4c22, (uint16_t)(drd16(0x4c22) ^ ((bit ^ drd16(0x4c22)) & 0x80)));
-    free_typed_array(g_production_list);
+    set_leftovers_only((g_ui_flags_a_maybe & LEFTOVERS_ONLY_BEFORE) != 0);
+    CALL(typed_array_free, ARG32(g_production_list));
   }
   g_production_list = 0;
-  if ((g_ui_flags_b_maybe & 8) != 0 && g_current_player == 0) {
-    g_tutorial_flags_high = (uint8_t)(g_tutorial_flags_high | 4);
+  if ((g_ui_flags_b_maybe & TUTORIAL) != 0 && g_current_player == 0) {
+    g_tutorial_flags_high |= TUTORIAL_PRODUCTION;
     CALL(next_tutorial_step);
   }
   FRAME_LEAVE();
 }
 
-/* production_open_queue: 26:0x0100 (Ghidra FUN_10c8_0100, alias fn_26_0100), 1808 bytes.
- * ENTER 0x14,0; PUSH DI; PUSH SI. FAR CDECL, one argument at [BP+6]: the near address of a 0x100-byte
- * buffer for the list of available items (0 = reuse the buffer of DS:0x5a62). No result.
- * Opens the production queue of the selected planet (the record copy DS:0x4c08):
- *  1. bit 5 of DS:0x0790 is set from bit 7 of word DS:0x4c22 (the research check box state);
- *  2. DS:0xcd2 gets a new typed array (12:0x0568, element size 4, heap 0) holding a copy of the
- *     planet's queue DS:0x4c3c (its header byte +3 is the entry count; 2 entries of room when the
- *     planet has no queue);
- *  3. the buffer is cleared and DS:0x5a62 / DS:0x6686 (entry count) describe it; then the available
- *     items are appended: (a) when the planet has a starbase (bit 1 of flags DS:0x4c0d) whose hull
- *     (2:0x507c) has a ship capacity (+0x34), each of the 16 default designs DS:0x417a (stride 0x8d,
- *     flags byte +0x7c without bits 1 and 7) whose size (+0x28) fits, as class 2 items 0 to 15 with
- *     no limit; (b) each of the 10 designs of the player's starbase array (DS:0x10c + 4 * player),
- *     not hidden (+0x7c bits 1 and 7) and not the planet's current starbase design, as class 2 items
- *     0x10 + n, quantity 1; (c) class 1 item 0xd, quantity 1, when 2:0x50f8 accepts the item (0x8000,
- *     0xe); (d) class 1 items 0xe to 0x11 when 9:0x4f76 gives a positive mass driver level;
- *     (e) class 1 items 7, 8 and 9 with the quantity the planet may still add (9:0x4bec, 9:0x49ea,
- *     9:0x4d0e minus the 12-bit counts held in the planet copy); (f) class 1 item 0xb with no limit;
- *     (g) class 1 item 0x1b, quantity 1, when the planet copy's 5-bit field at DS:0x4c20 bits 12 to 16
- *     is full and the player's race value 14 (28:0x21ee) is not 8; (h) class 1 item 0xc with the count
- *     9:0x51bc; (i) class 1 items 0 to 6 with no limit, except items 0 to 2 for race value 8 and
- *     items 4 and 5 for race value 3;
- *  4. every entry of the planet's queue copy is matched with the available item of the same class
- *     and item index: its quantity is cut down to what is available and taken off the available
- *     quantity (unless that is unlimited); an entry with no match becomes an empty item 0xb of class 1;
- *  5. 31:0x61b0 is called when bit 3 of DS:0x0791 is set and the current player is player 0.
- * The request record for 2:0x50f8 lives at BP-0xe (kind word 0x8000, item byte 0xe, the table pointer
- * is written back by the callee at BP-0xa). */
+/* ---- opening the queue ---- */
+static void offer(uint16_t item, uint16_t quantity, uint16_t item_class) {
+  *available_item(g_available_item_count) = prod_entry(item, quantity, item_class);
+  g_available_item_count++;
+}
+static bool design_is_usable(const struct ShipDesign *design) {
+  enum { FOREIGN_HULL = 128 };
+  return (design->flags & (DESIGN_FLAG_FREE | FOREIGN_HULL)) == 0;
+}
+/* The greatest mass that the dock of the planet's starbase builds, 0 = it has no dock. */
+static uint16_t dock_capacity(const struct Planet *planet) {
+  return FAR_AT(struct HullRecord, CALL(hull_by_number, own_starbase_design(starbase_design_number(planet))->hull))->hold;
+}
+static void offer_designs(const struct Planet *planet) {
+  if (has_starbase(planet) && dock_capacity(planet) != 0) {
+    for (uint16_t n = 0; n < SHIP_DESIGNS_PER_PLAYER; n++) {
+      const struct ShipDesign *design = own_ship_design(n);
+      if (design_is_usable(design) && dock_capacity(planet) >= design->mass) offer(n, NO_LIMIT, PROD_CLASS_SHIP);
+    }
+  }
+  for (uint16_t n = 0; n < STARBASE_DESIGNS_PER_PLAYER; n++) {
+    bool built = has_starbase(planet) && starbase_design_number(planet) == n;
+    if (design_is_usable(own_starbase_design(n)) && !built) offer((uint16_t)(STARBASE_DESIGN_BASE + n), 1, PROD_CLASS_STARBASE);
+  }
+}
+/* What the planet can build on the ground; the query of a part is in the frame at query_at. */
+static void offer_planet_items(const struct Planet *planet, int16_t query_at) {
+  enum { PACKETS = 4, NO_SCANNER = 126976 /* installations_2 */, CAN_BE_BUILT = 1 };
+  struct PartQuery *query = &BP_LOCAL(struct PartQuery, query_at);
+  query->part.category = PLANETARY_PART;
+  query->part.item = PART_GENESIS;
+  if (CALL16(check_item_usable, bp_near(query_at)) == CAN_BE_BUILT) offer(PROD_GENESIS, 1, PROD_CLASS_PLANET);
+  if (CALLS(planet_mass_driver_warp, ARG32(ds_far(DS_CURSOR_PLANET)), 0) > 0) {
+    for (uint16_t n = 0; n < PACKETS; n++) offer((uint16_t)(PROD_PACKET_IRONIUM + n), NO_LIMIT, PROD_CLASS_PLANET);
+  }
+  uint16_t factories = (uint16_t)(planet->installations >> PLANET_FACTORIES_SHIFT);
+  int16_t room = diff16(CALL16(planet_full_factories, ARG32(ds_far(DS_CURSOR_PLANET)), g_current_player), factories);
+  if (room > 0) offer(PROD_FACTORY, smaller((uint16_t)room, MOST_OF_AN_ITEM), PROD_CLASS_PLANET);
+  uint16_t mines = (uint16_t)((planet->installations & PLANET_MINES_MASK) >> PLANET_MINES_SHIFT);
+  room = diff16(CALL16(planet_full_mines, ARG32(ds_far(DS_CURSOR_PLANET)), g_current_player), mines);
+  if (room > 0) offer(PROD_MINE, smaller((uint16_t)room, MOST_OF_AN_ITEM), PROD_CLASS_PLANET);
+  uint16_t defenses = (uint16_t)(planet->installations_2 & PLANET_DEFENSES_MASK);
+  room = diff16(CALL16(planet_full_defenses, ARG32(ds_far(DS_CURSOR_PLANET)), g_current_player), defenses);
+  if (room > 0) offer(PROD_DEFENSE, (uint16_t)room, PROD_CLASS_PLANET);
+  offer(PROD_ALCHEMY, NO_LIMIT, PROD_CLASS_PLANET);
+  if ((planet->installations_2 & NO_SCANNER) == NO_SCANNER && primary_trait(g_current_player) != PRIMARY_TRAIT_ALTERNATE_REALITY)
+    offer(PROD_BEST_SCANNER, 1, PROD_CLASS_PLANET);
+  int16_t steps = CALLS(terraform_steps_left, ARG32(ds_far(DS_CURSOR_PLANET)));
+  if (steps > 0) offer(PROD_TERRAFORM, (uint16_t)steps, PROD_CLASS_PLANET);
+  for (uint16_t item = 0; item < AUTO_ITEMS; item++) {
+    if (!is_useless_item(item)) offer(item, NO_LIMIT, PROD_CLASS_PLANET);
+  }
+}
+/* Take what is in the queue off what can be added. What cannot be built any more becomes an empty entry of alchemy. */
+static void take_queue_off_available(void) {
+  const uint32_t replaced = PRODITEM_ITEM_DWORD_MASK | PRODITEM_QTY_MASK | (uint32_t)PROD_CLASS_MASK << PROD_CLASS_DWORD_SHIFT;
+  for (uint16_t k = 0; k < edited_queue()->count; k++) {
+    uint32_ua *entry = edited_entry(k);
+    uint16_t n = find_available(*entry);
+    if ((int16_t)n < (int16_t)g_available_item_count) {
+      *entry = with_quantity(*entry, smaller(prod_entry_quantity(*entry), prod_entry_quantity(*available_item(n))));
+      change_available(n, (int16_t)-prod_entry_quantity(*entry));
+    } else {
+      *entry = (*entry & ~replaced) | prod_entry(PROD_ALCHEMY, 0, PROD_CLASS_PLANET);
+    }
+  }
+}
+
+/* production_open_queue: copy the queue of the selected planet for the dialog and list what can be added to it.
+ * Tag: 26:0x0100 FUN_10c8_0100, FAR CDECL (items: near pointer to 256 bytes for the list, 0 = the list that is there already); no result. */
 DECOMP(26, 0x0100, production_open_queue, FAR_CDECL)
 void production_open_queue(uint16_t items)
 {
-  FRAME_ENTER_REGS(0x14, 2);
-  /* bit 5 of DS:0x0790 := bit 7 of the word DS:0x4c22 (a word xor: the high byte is rewritten as read) */
-  {
-    uint16_t w = drd16(0x0790);
-    uint16_t bit = (uint16_t)(((drd16(0x4c22) >> 7) & 1) << 5);
-    dwr16(0x0790, (uint16_t)(w ^ ((bit ^ (uint8_t)w) & 0x20)));
-  }
-  if (items == 0) items = g_entry_list_ptr_maybe;
-  uint32_t queue = g_list_data_ptr_maybe;
-  uint16_t room = (queue != 0) ? rd8(FP_SEG(queue), (uint16_t)(FP_OFF(queue) + 3)) : 2;
-  {
-    const uint16_t a[3] = {4, room, 0};
-    g_production_list = (uint32_t)far_call(12, 0x0568, a, 3);
-  }
-  uint8_t count = 0;
-  if (queue != 0) {
-    uint16_t dst_seg = FP_SEG(g_production_list), dst = (uint16_t)(FP_OFF(g_production_list) + 4);
-    uint16_t src_seg = FP_SEG(queue), src = (uint16_t)(FP_OFF(queue) + 4);
-    for (uint16_t k = 0; k < (uint16_t)(room * 2); k++) {
-      wr16(dst_seg, (uint16_t)(dst + 2 * k), rd16(src_seg, (uint16_t)(src + 2 * k)));
-    }
-    count = (uint8_t)room;
-  }
-  wr8(FP_SEG(g_production_list), (uint16_t)(FP_OFF(g_production_list) + 3), count);
-  g_entry_list_count_maybe = 0;
-  g_entry_list_ptr_maybe = items;
-  for (uint16_t k = 0; k < 0x40; k++) dwr32((uint16_t)(items + 4 * k), 0);
-
-  /* (a) the default designs a starbase of this planet can build */
-  if ((drd8(0x4c0d) & 2) != 0) {
-    uint32_t sb_designs = drd32((uint16_t)(g_current_player * 4 + 0x10c));
-    uint16_t a1[1] = {rd16(FP_SEG(sb_designs), (uint16_t)(FP_OFF(sb_designs) + (uint16_t)((drd8(0x4c34) & 0xf) * 0x8d)))};
-    uint32_t hull = far_call(2, 0x507c, a1, 1);
-    if (rd16(FP_SEG(hull), (uint16_t)(FP_OFF(hull) + 0x34)) != 0) {
-      uint16_t design_no = 0;
-      for (uint16_t rec = 0x41f5; rec < 0x4ac5; rec = (uint16_t)(rec + 0x8d), design_no++) {
-        if ((drd8((uint16_t)(rec + 1)) & 0x82) != 0) continue;
-        uint32_t own = drd32((uint16_t)(g_current_player * 4 + 0x10c));
-        uint16_t a2[1] = {rd16(FP_SEG(own), (uint16_t)(FP_OFF(own) + (uint16_t)((drd8(0x4c34) & 0xf) * 0x8d)))};
-        uint32_t hull2 = far_call(2, 0x507c, a2, 1);
-        if (rd16(FP_SEG(hull2), (uint16_t)(FP_OFF(hull2) + 0x34)) < drd16((uint16_t)(rec - 0x53))) continue;
-        pq_append(items, PQ_QTY_ANY, design_no, PQ_CLASS_DESIGN);
-      }
-    }
-  }
-  /* (b) the player's own starbase designs */
-  for (uint16_t rec = 0, n = 0; (int16_t)rec < 0x582; rec = (uint16_t)(rec + 0x8d), n++) {
-    uint32_t arr = drd32((uint16_t)(g_current_player * 4 + 0x10c));
-    uint16_t flags = rd16(FP_SEG(arr), (uint16_t)(FP_OFF(arr) + rec + 0x7b));
-    if ((flags & 0x0200) != 0 || (flags & 0x8000) != 0) continue;
-    if ((drd8(0x4c34) & 0xf) == n && (drd8(0x4c0d) & 2) != 0) continue;
-    pq_append(items, 1, (uint16_t)(n + 0x10), PQ_CLASS_DESIGN);
-  }
-  /* (c) the item 0xe of kind 0x8000 */
-  L16(-0xe) = 0x8000;
-  L16(-0xc) = (uint16_t)((L16(-0xc) & 0xff00) | 0x0e);
-  {
-    const uint16_t a[1] = {bpoff(-0xe)};
-    if ((uint16_t)far_call(2, 0x50f8, a, 1) == 1) pq_append(items, 1, 0x0d, PQ_CLASS_ITEM);
-  }
-  /* (d) four items per mass driver level */
-  if (CALLS(planet_mass_driver_warp, CURSOR_PLANET, MEM_SEL_DGROUP, 0) > 0) {
-    for (uint16_t n = 0; (int16_t)n < 4; n++) pq_append(items, PQ_QTY_ANY, (uint16_t)(n + 0x0e), PQ_CLASS_ITEM);
-  }
-  /* (e) items 7, 8 and 9: what the planet may still add */
-  {
-    int16_t room7 = (int16_t)(CALL16(planet_full_factories, CURSOR_PLANET, MEM_SEL_DGROUP, g_current_player) -
-                              (uint16_t)((drd16(0x4c1e) >> 4) & 0x0fff));
-    if (room7 > 0) pq_append(items, (uint16_t)((uint16_t)room7 < 0x3fc ? (uint16_t)room7 : 0x3fc), 7, PQ_CLASS_ITEM);
-    uint32_t d1c = drd32(0x4c1c);
-    int16_t room8 = (int16_t)(CALL16(planet_full_mines, CURSOR_PLANET, MEM_SEL_DGROUP, g_current_player) -
-                              (uint16_t)((d1c >> 8) & 0x0fff));
-    if (room8 > 0) pq_append(items, (uint16_t)((uint16_t)room8 < 0x3fc ? (uint16_t)room8 : 0x3fc), 8, PQ_CLASS_ITEM);
-    int16_t room9 = (int16_t)(CALL16(planet_full_defenses, CURSOR_PLANET, MEM_SEL_DGROUP, g_current_player) -
-                              (uint16_t)(drd16(0x4c20) & 0x0fff));
-    if (room9 > 0) pq_append(items, (uint16_t)room9, 9, PQ_CLASS_ITEM);
-  }
-  /* (f) item 0xb is always offered */
-  pq_append(items, PQ_QTY_ANY, 0x0b, PQ_CLASS_ITEM);
-  /* (g) item 0x1b */
-  if ((drd32(0x4c20) & 0x1f000) == 0x1f000) {
-    uint16_t row = (uint16_t)(g_current_player * 0xc0 + 0x5a64);
-    if (CALL16(race_attribute, row, 0x0e) != 8) pq_append(items, 1, 0x1b, PQ_CLASS_ITEM);
-  }
-  /* (h) item 0xc */
-  {
-    uint16_t cnt = CALL16(terraform_steps_left, CURSOR_PLANET, MEM_SEL_DGROUP);
-    if ((int16_t)cnt > 0) pq_append(items, cnt, 0x0c, PQ_CLASS_ITEM);
-  }
-  /* (i) items 0 to 6, some withheld by the race value */
-  for (uint16_t n = 0; (int16_t)n < 7; n++) {
-    uint16_t row = (uint16_t)(g_current_player * 0xc0 + 0x5a64);
-    uint16_t race = CALL16(race_attribute, row, 0x0e);
-    if (race == 8 && (n == 0 || n == 1 || n == 2)) continue;
-    race = CALL16(race_attribute, row, 0x0e);
-    if (race == 3 && (n == 4 || n == 5)) continue;
-    pq_append(items, PQ_QTY_ANY, n, PQ_CLASS_ITEM);
-  }
-
-  /* 4. match the queue copy against the available items */
-  {
-    uint16_t list_seg = FP_SEG(g_production_list);
-    uint16_t ent = (uint16_t)(FP_OFF(g_production_list) + 4);
-    for (int16_t k = 0; (int16_t)rd8(FP_SEG(g_production_list), (uint16_t)(FP_OFF(g_production_list) + 3)) > k;
-         k++, ent = (uint16_t)(ent + 4)) {
-      struct ProdItem *e = FAR_REC(struct ProdItem, list_seg, ent);
-      int16_t j = 0;
-      for (; j < (int16_t)g_entry_list_count_maybe; j++) {
-        const struct ProdItem *a = pq_at(g_entry_list_ptr_maybe, (uint16_t)j);
-        uint32_t same = (((uint32_t)e->w1 << 16) | e->w0) ^ (((uint32_t)a->w1 << 16) | a->w0);
-        if (((e->w1 ^ a->w1) & PQ_CLASS_MASK) == 0 && (same & PRODITEM_ITEM_DWORD_MASK) == 0) break;
-      }
-      if (j < (int16_t)g_entry_list_count_maybe) {
-        struct ProdItem *a = pq_at(g_entry_list_ptr_maybe, (uint16_t)j);
-        if ((a->w0 & PQ_QTY_MASK) < (e->w0 & PQ_QTY_MASK)) pq_set_qty(e, a->w0);
-        a = pq_at(g_entry_list_ptr_maybe, (uint16_t)j);
-        if ((a->w0 & PQ_QTY_MASK) != PQ_QTY_ANY) {
-          if ((a->w0 & PQ_QTY_MASK) < (e->w0 & PQ_QTY_MASK)) {
-            a->w0 = (uint16_t)(a->w0 & PQ_ITEM_W0_MASK);
-          } else {
-            pq_set_qty(a, (uint16_t)(a->w0 - e->w0));
-          }
-        }
-      } else {
-        pq_set_class(e, PQ_CLASS_ITEM);
-        pq_set_item(e, 0x0b);
-        pq_set_qty(e, 0);
-      }
-    }
-  }
-  if ((g_ui_flags_b_maybe & 8) != 0 && g_current_player == 0) CALL(next_tutorial_step);
+  enum { FRAME = 20, QUERY_AT = -14, ITEMS_SIZE = 256, ROOM_FOR_FIRST = 2 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  const struct Planet *planet = cursor_planet();
+  g_ui_flags_a_maybe = (uint8_t)((g_ui_flags_a_maybe & ~LEFTOVERS_ONLY_BEFORE) | (gives_leftovers_only() ? LEFTOVERS_ONLY_BEFORE : 0));
+  if (items == 0) items = g_available_items;
+  uint32_t queue = planet->queue;
+  uint16_t count = queue != 0 ? FAR_AT(struct ProdQueueHdr, queue)->count : 0;
+  g_production_list = CALL(typed_array_alloc, sizeof(uint32_t), queue != 0 ? count : ROOM_FOR_FIRST, QUEUE_HEAP);
+  for (uint16_t n = 0; n < count; n++) *edited_entry(n) = PROD_QUEUE_ENTRY(queue, n);
+  edited_queue()->count = (uint8_t)count;
+  g_available_item_count = 0;
+  g_available_items = items;
+  memset(LINN(items), 0, ITEMS_SIZE);
+  offer_designs(planet);
+  offer_planet_items(planet, QUERY_AT);
+  take_queue_off_available();
+  if (g_current_player == 0) advance_tutorial();
   FRAME_LEAVE();
 }
 
-/* production_dialog: 26:0x0000 (Ghidra FUN_10c8_0000, alias fn_26_0000), 256 bytes.
- * ENTER 0x11a,0; PUSH SI. FAR CDECL, one argument at [BP+6]: nonzero skips the dialog and accepts.
- * Returns 0 when a throw back to its catch point happened, else 1 (AX only).
- * Registers a catch buffer (BP-0x1a, 18 bytes) in DS:0x006e with 34:0x0800 (a setjmp) and keeps the
- * previous DS:0x006e at BP-8. Landing there again (the error paths of the file functions throw back)
- * frees the edited list DS:0xcd2, ends the dialog window DS:0xcd6 and shows message 0x20/0x10
- * (8:0x8d94) and returns 0. Otherwise: unless skipped, the queue is opened with 26:0x0100 (buffer
- * at BP-0x11a, 256 bytes), the dialog template 0x5d runs with the procedure 26:0x08e2 (through
- * MakeProcInstance, instance DS:0x54f4, parent window DS:0x2806, DS:0xcd8 = 1 while it runs) and
- * its result (1 = OK) is handed to 26:0x0810 to commit or discard the queue; when that result is
- * non-zero and the selected object kind DS:0x4b74 is 1, 9:0x07e0 refreshes the screen. The old
- * catch point is restored on every path. */
+/* production_dialog: let the player edit the production queue of the selected planet.
+ * Tag: 26:0x0000 FUN_10c8_0000, FAR CDECL (skip_dialog: not 0 = only take the open queue over); AX = 0 when an error came up, else 1.
+ * The catch point is for the errors of the file functions: they end the dialog with the message that memory is short. */
 DECOMP(26, 0x0000, production_dialog, FAR_CDECL)
 uint16_t production_dialog(int16_t skip_dialog)
 {
-  FRAME_ENTER_REGS(0x11a, 1);
-  uint16_t saved_catch = g_catch_buffer;
-  g_catch_buffer = bpoff(-0x1a);
-  L16(-8) = saved_catch;
-  if (CATCH_ERRORS(bpoff(-0x1a))) {
-    if (g_production_list != 0) free_typed_array(g_production_list);
+  enum { FRAME = 282, CATCH_AT = -26, ITEMS_AT = -282, TEMPLATE = 93, NO_MEMORY_FOR_DIALOG = 32 };
+  FRAME_ENTER_REGS(FRAME, 1);
+  const uint16_t saved_catch = g_catch_buffer;
+  g_catch_buffer = bp_near(CATCH_AT);
+  if (CATCH_ERRORS(bp_near(CATCH_AT))) {
+    if (g_production_list != 0) CALL(typed_array_free, ARG32(g_production_list));
     g_production_list = 0;
-    if (production_dialog_hwnd != 0) (void)EndDialog(production_dialog_hwnd, 0);
-    production_dialog_hwnd = 0;
-    production_dialog_running = 0;
-    CALL(show_message, 0x20, 0x10);
-    g_catch_buffer = L16(-8);
+    if (g_production_dialog != 0) EndDialog(g_production_dialog, 0);
+    g_production_dialog = 0;
+    g_production_dialog_running = 0;
+    CALL(show_message, NO_MEMORY_FOR_DIALOG, MB_ICONHAND);
+    g_catch_buffer = saved_catch;
     FRAME_LEAVE();
     return 0;
   }
-  uint16_t result;
-  if (skip_dialog != 0) {
-    result = 1;
-  } else {
-    const uint16_t a[1] = {bpoff(-0x11a)};
-    (void)call26(0x0100, a, 1);
-    production_dialog_running = 1;
-    uint32_t proc = MakeProcInstance((uint32_t)FN_production_dialog_proc, g_app_instance);
-    L16(-4) = (uint16_t)proc;
-    L16(-2) = (uint16_t)(proc >> 16);
-    L16(-6) = (uint16_t)DialogBox(g_app_instance, 0x0000005d, g_main_window, proc);
-    FreeProcInstance(L32(-4));
-    production_dialog_hwnd = 0;
-    production_dialog_running = 0;
-    result = L16(-6);
+  uint16_t accepted = 1;
+  if (skip_dialog == 0) {
+    CALL(production_open_queue, bp_near(ITEMS_AT));
+    g_production_dialog_running = 1;
+    uint32_t procedure = MakeProcInstance((uint32_t)FN_production_dialog_proc, g_app_instance);
+    accepted = (uint16_t)DialogBox(g_app_instance, TEMPLATE, g_main_window, procedure);
+    FreeProcInstance(procedure);
+    g_production_dialog = 0;
+    g_production_dialog_running = 0;
   }
-  {
-    const uint16_t a[1] = {result};
-    (void)call26(0x0810, a, 1);
-  }
-  if (result != 0) {
-    L16(-6) = result;
-    if (g_selection_kind_maybe == 1) CALL(draw_pane, 0, 8);
-  }
-  g_catch_buffer = L16(-8);
+  CALL(production_close_queue, accepted);
+  if (accepted != 0 && g_selection_kind_maybe == KIND_PLANET) CALL(draw_pane, 0, PART_STATUS);
+  g_catch_buffer = saved_catch;
   FRAME_LEAVE();
   return 1;
 }
 
-/* strcpy of the NUL-terminated string at sseg:soff to dseg:doff, NUL included (REPNE SCASB for the
- * length, then REP MOVSW and REP MOVSB). Offsets wrap in 16 bits. */
-static void copy_string(uint16_t dseg, uint16_t doff, uint16_t sseg, uint16_t soff) {
-  uint16_t n = 0;
-  while (rd8(sseg, (uint16_t)(soff + n)) != 0) n++;
-  for (uint16_t k = 0; k <= n; k++) wr8(dseg, (uint16_t)(doff + k), rd8(sseg, (uint16_t)(soff + k)));
-}
-/* strcat: appends the string at sseg:soff to the one at dseg:doff. */
-static void append_string(uint16_t dseg, uint16_t doff, uint16_t sseg, uint16_t soff) {
-  uint16_t end = doff;
-  while (rd8(dseg, end) != 0) end++;
-  copy_string(dseg, end, sseg, soff);
+/* ---- names and lists -------------------------------------------------------------------------------------------------------------- */
+enum { FIRST_ITEM_NAME = 126 }; /* the strings of the planet items */
+
+static void copy_design_name(const struct ShipDesign *design) {
+  if ((design->flags & DESIGN_FLAG_FREE) != 0) NEAR_AT(uint8_t, DS_TEXT_BUFFER) = 0;
+  else strcpy(LINN(DS_TEXT_BUFFER), (const void *)design->name);
 }
 
-/* The text buffer the item names are built in (DS:0x5866, shared with the other dialogs of the game). */
-#define NAME_BUF 0x5866
-
-/* production_item_name: 26:0x2058 (Ghidra FUN_10c8_2058, alias fn_26_2058), 396 bytes.
- * ENTER 0xa,0; PUSH DI; PUSH SI. FAR CDECL, a far pointer to a ProdItem at [BP+6]. Returns AX = 0x5866,
- * the near address of the name it builds in DS:0x5866. The item index is bits 10 to 16 of the entry,
- * the class bits 1 to 3 of its second word.
- * Class 2 (ship designs): index 0 to 15 is a default design (DS:0x417a + 0x8d * n, name at +8; an
- * empty name when bit 1 of its flags byte +0x7c is set); index 16 up is the player's starbase design
- * n - 16 (array DS:0x10c + 4 * player; empty name when bit 1 of +0x7c is set) and, when the planet has
- * a starbase (bit 1 of DS:0x4c0d), " downgrade" (DS:0xcec) or " upgrade" (DS:0xcf9) is appended
- * according to the sign of the planet's current starbase design hull word minus that design's.
- * Other classes: index 0x12 to 0x1a name the records of 2:0x50ca (name at +8); the rest are strings of
- * the table 8:0x8dc0 (index + 0x7e, and 0x50c for index 0x1b). */
+/* production_item_name: the name of an entry of a queue. A starbase is an upgrade or a downgrade of the one the planet has, by their hulls.
+ * Tag: 26:0x2058 FUN_10c8_2058, FAR CDECL (item: far pointer to the entry); AX = the game's text buffer with the name. */
 DECOMP(26, 0x2058, production_item_name, FAR_CDECL)
-uint16_t production_item_name(uint32_t item_ptr)
+uint16_t production_item_name(uint32_t item_at)
 {
-  FRAME_ENTER_REGS(0xa, 2);
-  const struct ProdItem *it = FAR_REC(struct ProdItem, FP_SEG(item_ptr), FP_OFF(item_ptr));
-  uint16_t w1 = it->w1;
-  uint16_t item = prod_item_index(it);
-  if ((w1 & PQ_CLASS_MASK) == (PQ_CLASS_DESIGN << 1)) {
-    if (item < 0x10) {
-      uint16_t rec = (uint16_t)(item * 0x8d);
-      if ((drd8((uint16_t)(rec + 0x41f6)) & 2) != 0) {
-        dwr8(NAME_BUF, 0);
-      } else {
-        copy_string(MEM_SEL_DGROUP, NAME_BUF, MEM_SEL_DGROUP, (uint16_t)(rec + 0x4182));
-      }
+  enum { FRAME = 10, SCANNER_NAME = 1292 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  const uint32_t entry = *FAR_AT(uint32_ua, item_at);
+  const uint16_t item = prod_entry_item(entry);
+  if (prod_entry_class(entry) == PROD_CLASS_SHIP && item < STARBASE_DESIGN_BASE) {
+    copy_design_name(own_ship_design(item));
+  } else if (prod_entry_class(entry) == PROD_CLASS_STARBASE) {
+    const struct ShipDesign *design = own_starbase_design((uint16_t)(item - STARBASE_DESIGN_BASE));
+    copy_design_name(design);
+    if ((design->flags & DESIGN_FLAG_FREE) == 0 && has_starbase(cursor_planet())) {
+      int16_t change = diff16(design->hull, own_starbase_design(starbase_design_number(cursor_planet()))->hull);
+      if (change < 0) strcat(LINN(DS_TEXT_BUFFER), (const void *)g_s__downgrade__1110_0cec);
+      else if (change > 0) strcat(LINN(DS_TEXT_BUFFER), (const void *)g_s__upgrade__1110_0cf9);
+    }
+  } else if (item >= PROD_SCANNER_FIRST && item <= PROD_SCANNER_LAST) {
+    copy_value(CALL(planetary_part_by_number, (uint16_t)(item - PROD_SCANNER_FIRST)) + offsetof(struct HullRecord, name));
+  } else {
+    load_value(item == PROD_BEST_SCANNER ? SCANNER_NAME : (uint16_t)(FIRST_ITEM_NAME + item));
+  }
+  FRAME_LEAVE();
+  return DS_TEXT_BUFFER;
+}
+
+/* production_fill_item_list: show what can be added in a list box. The first of six characters tells the kind of the item, for the owner draw.
+ * Tag: 26:0x1f42 FUN_10c8_1f42, FAR CDECL (list: window); no result. */
+DECOMP(26, 0x1f42, production_fill_item_list, FAR_CDECL)
+void production_fill_item_list(uint16_t list)
+{
+  enum { FRAME = 90, LINE_AT = -86, MARGIN = 6 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  uint8_t *line = &BP_LOCAL(uint8_t, LINE_AT);
+  memset(line, ' ', MARGIN);
+  SendMessage(list, LB_RESETCONTENT, 0, 0);
+  for (int16_t n = 0; n < (int16_t)g_available_item_count; n++) {
+    if (is_used_up((uint16_t)n)) continue;
+    uint16_t name = CALL16(production_item_name, ARG32(ds_far(available_at((uint16_t)n))));
+    strcpy((void *)(line + MARGIN), LINN(name));
+    const uint32_t item = *available_item((uint16_t)n);
+    if (prod_entry_class(item) == PROD_CLASS_SHIP) {
+      line[0] = prod_entry_item(item) < STARBASE_DESIGN_BASE ? '*' : '#';
+    } else if (prod_entry_item(item) < AUTO_ITEMS) {
+      line[0] = 'I';
+      strcat((void *)(line + MARGIN), (const void *)g_s__Auto_Build__1110_0cde);
     } else {
-      uint16_t rec = (uint16_t)((uint16_t)(item - 0x10) * 0x8d);
-      uint32_t arr = drd32((uint16_t)(g_current_player * 4 + 0x10c));
-      uint16_t aseg = FP_SEG(arr), aoff = FP_OFF(arr);
-      if ((rd8(aseg, (uint16_t)(aoff + rec + 0x7c)) & 2) != 0) {
-        dwr8(NAME_BUF, 0);
+      line[0] = ' ';
+    }
+    SendMessage(list, LB_ADDSTRING, 0, bp_far(LINE_AT));
+  }
+  FRAME_LEAVE();
+}
+
+/* production_init_lists: the title, both lists and the research check box of the production dialog.
+ * Tag: 26:0x1a40 FUN_10c8_1a40, FAR CDECL (dialog); no result. The entry behind the last one that is not automatic gets selected. */
+DECOMP(26, 0x1a40, production_init_lists, FAR_CDECL)
+void production_init_lists(uint16_t dialog)
+{
+  enum { FRAME = 94, TITLE_AT = -92, QUEUE_TITLE = 813 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  uint16_t name = CALL16(table_string_text, cursor_planet()->id);
+  uint16_t format = game_text(QUEUE_TITLE);
+  push32(ds_far(name));
+  _wsprintf(bp_far(TITLE_AT), ds_far(format), MK_FP(rt_ss, rt_sp));
+  drop_words(2);
+  SetWindowText(dialog, bp_far(TITLE_AT));
+  list_available(dialog);
+  send(dialog, ID_AVAILABLE, LB_SETCURSEL, 0);
+  uint16_t line = 0; /* the first one is "top of the queue" */
+  for (uint16_t n = 0; n < edited_queue()->count; n++) {
+    if (!is_automatic(*edited_entry(n))) line = (uint16_t)(n + 1);
+  }
+  list_queue(dialog);
+  send(dialog, ID_QUEUE, LB_SETCURSEL, line);
+  show_leftovers_box(dialog);
+  FRAME_LEAVE();
+}
+
+/* ---- the time and the price of an item --------------------------------------------------------------------------------------------- */
+enum {
+  SIMULATION_FRAME = 108, PLANET_COPY_AT = -108, STOCK_AT = -52, MINED_AT = -36, REMAINDER_AT = -24, OUTCOME_AT = -20, THE_REMAINDER = -1
+};
+/* What work_on_production_entry (23:0x0756) reports. */
+enum { ALL_BUILT = 0, AUTO_BUILT = 1, AUTO_HAD_NOTHING = 2, STOPPED = 5 /* from here on there is nothing left for later entries */ };
+
+/* Count new mines or factories on the copy of the planet. */
+static void add_installations(struct Planet *planet, uint32_t entry, int16_t built) {
+  if (prod_entry_class(entry) != PROD_CLASS_PLANET) return;
+  uint32_t before = planet->installations;
+  switch (prod_entry_item(entry)) {
+    case PROD_MINE:
+    case PROD_AUTO_MINES: {
+      uint32_t after = before + ((uint32_t)(int32_t)built << PLANET_MINES_SHIFT);
+      planet->installations = (before & ~(uint32_t)PLANET_MINES_MASK) | (after & PLANET_MINES_MASK);
+      break;
+    }
+    case PROD_FACTORY:
+    case PROD_AUTO_FACTORIES:
+      planet->installations = before + ((uint32_t)(int32_t)built << PLANET_FACTORIES_SHIFT);
+      break;
+    default:
+      break;
+  }
+}
+/* One year of the simulation: spend the stock on the queue. True when the entry `target` got its answer. */
+static bool work_on_queue(struct Planet *planet, int16_t target, int16_t year, uint16_ua *first_year, uint16_ua *last_year) {
+  const int16_t count = FAR_AT(struct ProdQueueHdr, planet->queue)->count;
+  uint16_t with_alchemy = 0;
+  for (int16_t n = THE_REMAINDER; n < count; n++) {
+    uint32_t entry_at = n == THE_REMAINDER ? bp_far(REMAINDER_AT) : MK_FP(FP_SEG(planet->queue), (uint16_t)(FP_OFF(planet->queue) + sizeof(struct ProdQueueHdr) + n * sizeof(uint32_t)));
+    uint32_ua *entry = FAR_AT(uint32_ua, entry_at);
+    if (prod_entry_quantity(*entry) == 0) continue;
+    if (is_auto_alchemy(*entry)) {
+      if (n == count - 1) {
+        *entry = with_quantity(*entry, MOST_OF_AN_ITEM);
+      } else if (n == target) {
+        *first_year = *last_year = 0xffff;
+        return true;
       } else {
-        copy_string(MEM_SEL_DGROUP, NAME_BUF, aseg, (uint16_t)(aoff + rec + 8));
-        if ((drd8(0x4c0d) & 2) != 0) {
-          uint32_t own = drd32((uint16_t)(g_current_player * 4 + 0x10c));
-          uint16_t cur_hull = rd16(FP_SEG(own), (uint16_t)(FP_OFF(own) + (uint16_t)((drd8(0x4c34) & 0xf) * 0x8d)));
-          int16_t diff = (int16_t)(cur_hull - rd16(FP_SEG(own), (uint16_t)(rec + FP_OFF(own))));
-          if (diff > 0) append_string(MEM_SEL_DGROUP, NAME_BUF, MEM_SEL_DGROUP, 0x0cec); /* " downgrade" */
-          else if (diff < 0) append_string(MEM_SEL_DGROUP, NAME_BUF, MEM_SEL_DGROUP, 0x0cf9); /* " upgrade" */
-        }
+        with_alchemy = 1; /* for the next entry */
+        continue;
       }
     }
-  } else if (item >= 0x12 && item <= 0x1a) {
-    const uint16_t a[1] = {(uint16_t)(item - 0x12)};
-    uint32_t r = far_call(2, 0x50ca, a, 1);
-    copy_string(MEM_SEL_DGROUP, NAME_BUF, FP_SEG(r), (uint16_t)(FP_OFF(r) + 8));
-  } else {
-    (void)CALL(load_string_near, (item == 0x1b) ? 0x050c : (uint16_t)(item + 0x7e), NAME_BUF);
-  }
-  FRAME_LEAVE();
-  return NAME_BUF;
-}
-
-/* production_fill_item_list: 26:0x1f42 (Ghidra FUN_10c8_1f42, alias fn_26_1f42), 278 bytes.
- * ENTER 0x5a,0; PUSH DI; PUSH SI. FAR CDECL, the list box window at [BP+6]. No result.
- * Empties the list box (message 0x405) and adds a line (message 0x401) for every entry of the list of
- * available items (DS:0x5a62, count DS:0x6686) whose quantity is not 0. A line is six characters of
- * marker and blanks followed by the name from 26:0x2058: the marker is '*' for the default designs
- * (class 2, index below 16), '#' for the starbase designs, 'I' for the automatic items (class 1, index
- * 0 to 6, with the text DS:0xcde appended to the name) and ' ' for the other items. */
-DECOMP(26, 0x1f42, production_fill_item_list, FAR_CDECL)
-void production_fill_item_list(uint16_t list_hwnd)
-{
-  FRAME_ENTER_REGS(0x5a, 2);
-  for (uint16_t k = 0; k < 3; k++) wr16(rt_ss, bpoff((int16_t)(-0x56 + 2 * k)), 0x2020);
-  (void)SendMessage(list_hwnd, 0x0405, 0, 0);
-  int16_t counter = 0;
-  if ((int16_t)g_entry_list_count_maybe > 0) {
-    uint16_t at = 0;
-    do {
-      const struct ProdItem *e = pq_at(g_entry_list_ptr_maybe, (uint16_t)(at >> 2));
-      if ((e->w0 & PQ_QTY_MASK) != 0) {
-        const uint16_t a[2] = {(uint16_t)(g_entry_list_ptr_maybe + at), MEM_SEL_DGROUP};
-        uint16_t name = (uint16_t)far_call(26, 0x2058, a, 2);
-        copy_string(rt_ss, bpoff(-0x50), MEM_SEL_DGROUP, name);
-        e = pq_at(g_entry_list_ptr_maybe, (uint16_t)(at >> 2));
-        uint16_t w0 = e->w0, w1 = e->w1;
-        uint8_t marker;
-        if ((w1 & PQ_CLASS_MASK) == (PQ_CLASS_DESIGN << 1)) {
-          marker = ((w1 & 1) == 0 && (uint16_t)(w0 & PQ_ITEM_W0_MASK) < 0x4000) ? '*' : '#';
-        } else if ((w1 & 1) == 0 && (uint16_t)(w0 & PQ_ITEM_W0_MASK) < 0x1c00) {
-          marker = 'I';
-          append_string(rt_ss, bpoff(-0x50), MEM_SEL_DGROUP, 0x0cde); /* "Auto Build" */
-        } else {
-          marker = ' ';
-        }
-        wr8(rt_ss, bpoff(-0x56), marker);
-        (void)SendMessage(list_hwnd, 0x0401, 0, bpfp(-0x56));
+    int16_t built = CALLS(work_on_production_entry, ARG32(bp_far(PLANET_COPY_AT)), ARG32(entry_at), n == THE_REMAINDER ? 0 : bp_near(REMAINDER_AT),
+                          bp_near(STOCK_AT), with_alchemy, bp_near(OUTCOME_AT), 0);
+    const int16_t outcome = BP_LOCAL(int16_ua, OUTCOME_AT);
+    if (n == target) {
+      if (built > 0 && *first_year == 0) *first_year = (uint16_t)year;
+      if (outcome == AUTO_HAD_NOTHING) {
+        if (*first_year != 0) *last_year = (uint16_t)(year - 1);
+        return true;
       }
-      at = (uint16_t)(at + 4);
-      counter++;
-    } while (counter < (int16_t)g_entry_list_count_maybe);
+      if (outcome == ALL_BUILT || outcome == AUTO_BUILT) {
+        *last_year = (uint16_t)year;
+        return true;
+      }
+    }
+    with_alchemy = 0;
+    add_installations(planet, *entry, built);
+    if (outcome >= STOPPED) break;
+  }
+  return false;
+}
+
+/* production_simulate_queue: in which years an entry of a production queue gets built, found by playing the years on a copy of the planet.
+ * Tag: 26:0x29da FUN_10c8_29da, FAR CDECL (planet: far, queue: far, 0 = that of the planet, target: number of the entry, first_year and last_year:
+ * near pointers to words); no result.
+ * After 99 years the answer is 100. An automatic alchemy that is not the last entry gives -1 and -1: it only makes minerals for the next entry.
+ * With target -2 first_year gets the resources that the queue leaves over in the first year, with -1 those and the share of research. */
+DECOMP(26, 0x29da, production_simulate_queue, FAR_CDECL)
+void production_simulate_queue(uint32_t planet_at, uint32_t queue, int16_t target, uint16_t first_year_at, uint16_t last_year_at)
+{
+  enum { FRAME = SIMULATION_FRAME, NO_PLANET_INFO = 0xffff, PERCENT = 100, NEVER = 100, WITH_RESEARCH = -1 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  struct Planet *planet = &BP_LOCAL(struct Planet, PLANET_COPY_AT);
+  int32_ua *stock = &BP_LOCAL(int32_ua, STOCK_AT);
+  uint16_ua *first_year = &NEAR_AT(uint16_ua, first_year_at), *last_year = &NEAR_AT(uint16_ua, last_year_at);
+  *planet = *FAR_AT(struct Planet, planet_at);
+  if (queue == 0) queue = planet->queue;
+  const struct ProdQueueHdr *original = FAR_AT(struct ProdQueueHdr, queue);
+  planet->queue = CALL(typed_array_alloc, sizeof(uint32_t), original->capacity, QUEUE_HEAP);
+  struct ProdQueueHdr *copy = FAR_AT(struct ProdQueueHdr, planet->queue);
+  memcpy(copy + 1, original + 1, original->count * sizeof(uint32_t));
+  copy->count = original->count;
+  BP_LOCAL(uint32_ua, REMAINDER_AT) = with_quantity(BP_LOCAL(uint32_ua, REMAINDER_AT), 0);
+  *last_year = 0;
+  *first_year = 0;
+
+  for (int16_t year = 1;; year++) {
+    if (year == NEVER) {
+      if (*first_year == 0) *first_year = NEVER;
+      *last_year = NEVER;
+      break;
+    }
+    CALL(planet_mineral_output, ARG32(bp_far(PLANET_COPY_AT)), bp_near(MINED_AT), NO_PLANET_INFO, NO_PLANET_INFO, 1);
+    for (uint16_t k = 0; k < MINERAL_COUNT; k++) stock[k] = (int32_t)planet->surface_cargo[k];
+    const uint16_t owner = FAR_AT(struct Planet, planet_at)->owner;
+    const int32_t resources = CALLS(planet_resources_per_year, ARG32(bp_far(PLANET_COPY_AT)), owner);
+    int32_t research = 0;
+    if ((planet->installations_2 & PLANET_LEFTOVER_RESEARCH_ONLY) == 0) research = mul32(player_row(owner)->research_percent, resources) / PERCENT;
+    stock[COST_RESOURCES] = resources - research;
+    if (work_on_queue(planet, target, year, first_year, last_year)) break;
+    if (target < 0) {
+      *first_year = (uint16_t)stock[COST_RESOURCES];
+      if (target == WITH_RESEARCH) *first_year = (uint16_t)(*first_year + research);
+      break;
+    }
+    for (uint16_t k = 0; k < MINERAL_COUNT; k++) planet->surface_cargo[k] = (uint32_t)stock[k];
+    CALL(planet_population_change, ARG32(bp_far(PLANET_COPY_AT)), 1);
+  }
+  if (planet->queue != 0) CALL(typed_array_free, ARG32(planet->queue));
+  FRAME_LEAVE();
+}
+
+/* The locals of production_item_cost: prices as four words, and the part whose price is asked. */
+enum { COST_FRAME = 86, OLD_DESIGN_COST_AT = -66, OLD_PART_COST_AT = -58, COST_AT = -50, PART_AT = -42, NEW_PART_COST_AT = -34 };
+static uint16_ua *price_at(int16_t at) { return &BP_LOCAL(uint16_ua, at); }
+static struct PartQuery *priced_part(void) { return &BP_LOCAL(struct PartQuery, PART_AT); }
+
+/* Of a slot whose part is replaced by another one: a percentage of the old price is taken off, down to a lowest price. */
+static uint16_t exchange_price(uint16_t old, uint16_t new, bool same_category) {
+  enum { TENTHS = 10, BACK_SAME_CATEGORY = 8, BACK_OTHER = 7 };
+  const uint16_t back = same_category ? BACK_SAME_CATEGORY : BACK_OTHER;
+  int16_t reduced = (int16_t)(uint16_t)((int16_t)(uint16_t)(old * back) / -TENTHS + new);
+  int16_t lowest = (int16_t)(uint16_t)(new * (TENTHS - back)) / TENTHS;
+  return (uint16_t)(reduced > lowest ? reduced : lowest);
+}
+static void price_slot_part(uint16_t player, struct DesignSlot slot, int16_t price_to) {
+  priced_part()->part = slot;
+  CALL(check_item_usable, bp_near(PART_AT));
+  CALL(part_cost, player, bp_near(PART_AT), bp_near(price_to));
+}
+/* A starbase that stands already is rebuilt: what it has comes off the price at COST_AT. */
+static void take_off_old_starbase(uint16_t player, const struct ShipDesign *design, uint16_t old_number) {
+  const uint32_t designs = NEAR_AT(uint32_ua, DS_SB_DESIGNS + player * sizeof(FARPTR));
+  const uint32_t old_at = MK_FP(FP_SEG(designs), (uint16_t)(FP_OFF(designs) + old_number * sizeof(struct ShipDesign)));
+  const struct ShipDesign *old = FAR_AT(struct ShipDesign, old_at);
+  uint16_ua *cost = price_at(COST_AT);
+  CALL(design_cost_words_maybe, player, ARG32(old_at), bp_near(OLD_DESIGN_COST_AT));
+  if (design->hull != old->hull) {
+    for (uint16_t k = 0; k < COST_KINDS; k++) {
+      int16_t half = (int16_t)(cost[k] >> 1);
+      int16_t less = (int16_t)(uint16_t)(cost[k] - (int16_t)price_at(OLD_DESIGN_COST_AT)[k] / 2);
+      cost[k] = (uint16_t)(less > half ? less : half);
+    }
+    return;
+  }
+  priced_part()->part.category = 0;
+  priced_part()->record = CALL(hull_by_number, old->hull);
+  CALL(part_cost, player, bp_near(PART_AT), bp_near(OLD_PART_COST_AT));
+  for (uint16_t k = 0; k < COST_KINDS; k++) cost[k] = (uint16_t)(cost[k] - price_at(OLD_PART_COST_AT)[k]);
+  for (int16_t n = 0; n < old->slot_count; n++) {
+    const struct DesignSlot before = old->slots[n], after = design->slots[n];
+    if (before.count == 0 || after.count == 0) continue;
+    price_slot_part(player, before, OLD_PART_COST_AT);
+    price_slot_part(player, after, NEW_PART_COST_AT);
+    const bool same_category = before.category == after.category, same_part = same_category && before.item == after.item;
+    for (uint16_t k = 0; k < COST_KINDS; k++) {
+      uint16_t old_price = (uint16_t)(before.count * price_at(OLD_PART_COST_AT)[k]), new_price = (uint16_t)(after.count * price_at(NEW_PART_COST_AT)[k]);
+      int16_t more = diff16(new_price, old_price);
+      uint16_t to_pay = !same_part ? exchange_price(old_price, new_price, same_category) : more > 0 ? (uint16_t)more : 0;
+      cost[k] = (uint16_t)(cost[k] - smaller((uint16_t)(new_price - to_pay), cost[k]));
+    }
+  }
+}
+/* The price of a ship or starbase. False when the design is gone. */
+static bool price_design(const struct Planet *planet, uint16_t number, uint16_t player, uint32_ua *out) {
+  enum { CHEAPER_BY = 5 /* a fifth */, IMPROVED_STARBASES = 3 /* a lesser trait */ };
+  const bool starbase = number >= STARBASE_DESIGN_BASE;
+  if (starbase) number = (uint16_t)(number - STARBASE_DESIGN_BASE);
+  const uint32_t designs = NEAR_AT(uint32_ua, (starbase ? DS_SB_DESIGNS : DS_SHIP_DESIGNS) + player * sizeof(FARPTR));
+  const uint32_t design_at = MK_FP(FP_SEG(designs), (uint16_t)(FP_OFF(designs) + number * sizeof(struct ShipDesign)));
+  const struct ShipDesign *design = FAR_AT(struct ShipDesign, design_at);
+  if ((design->flags & DESIGN_FLAG_FREE) != 0) {
+    for (uint16_t k = 0; k < COST_KINDS; k++) out[k] = 0;
+    return false;
+  }
+  uint16_ua *cost = price_at(COST_AT);
+  CALL(design_cost_words_maybe, player, ARG32(design_at), bp_near(COST_AT));
+  if (starbase) {
+    if (has_starbase(planet)) take_off_old_starbase(player, design, starbase_design_number(planet));
+    const bool cheaper = has_trait(player, IMPROVED_STARBASES) || primary_trait(player) == PRIMARY_TRAIT_ALTERNATE_REALITY;
+    for (uint16_t k = 0; k < COST_KINDS; k++) {
+      if (cheaper) cost[k] = (uint16_t)(cost[k] - cost[k] / CHEAPER_BY);
+      cost[k] = (uint16_t)(cost[k] + 1) >> 1;
+    }
+  }
+  for (uint16_t k = 0; k < COST_KINDS; k++) out[k] = cost[k];
+  return true;
+}
+static void set_price(uint32_ua *out, int16_t each_mineral, int16_t resources) {
+  for (uint16_t k = 0; k < MINERAL_COUNT; k++) out[k] = (uint32_t)(int32_t)each_mineral;
+  out[COST_RESOURCES] = (uint32_t)(int32_t)resources;
+}
+/* The price of a part that is built on the ground; its record stays in priced_part. */
+static void query_planetary_part(uint8_t number) {
+  priced_part()->part.category = PLANETARY_PART;
+  priced_part()->part.item = number;
+  CALL(check_item_usable, bp_near(PART_AT));
+}
+static void price_planetary_part(uint8_t number, uint16_t player, uint32_ua *out) {
+  query_planetary_part(number);
+  CALL(part_cost, player, bp_near(PART_AT), bp_near(COST_AT));
+  for (uint16_t k = 0; k < COST_KINDS; k++) out[k] = price_at(COST_AT)[k];
+}
+static void price_defense(uint16_t player, uint32_ua *out) {
+  enum { INNER_STRENGTH_PAYS = 3, OF = 5 };
+  query_planetary_part(PART_DEFENSE);
+  const struct HullRecord *record = FAR_AT(struct HullRecord, priced_part()->record);
+  for (uint16_t k = 0; k < MINERAL_COUNT; k++) out[k] = (uint32_t)(int32_t)(int16_t)record->minerals[k];
+  out[COST_RESOURCES] = record->resources;
+  if (primary_trait(player) != PRIMARY_TRAIT_INNER_STRENGTH) return;
+  for (uint16_t k = 0; k < COST_KINDS; k++) out[k] = out[k] * INNER_STRENGTH_PAYS / OF;
+}
+/* The price of a thing on the ground. owner_trait is the primary trait of the owner of the planet. */
+static void price_planet_item(uint16_t item, uint16_t player, uint16_t owner_trait, uint32_ua *out) {
+  enum {
+    TUTORIAL_FACTORY_MINERALS = 2, FACTORY_GERMANIUM = 4, MINERAL_ALCHEMY = 6 /* a lesser trait */, CHEAP_ALCHEMY = 25, ALCHEMY = 100, CHEAP_TERRAFORMING = 70,
+    TERRAFORMING = 100, PACKET_RESOURCES = 10, CHEAP_PACKET_RESOURCES = 5, MIXED_PACKET = 44, CHEAP_MIXED_PACKET = 25, DEAR_MIXED_PACKET = 48, PACKET = 110,
+    CHEAP_PACKET = 70, DEAR_PACKET = 120
+  };
+  const bool physics = owner_trait == PRIMARY_TRAIT_PACKET_PHYSICS, traveler = owner_trait == PRIMARY_TRAIT_INTERSTELLAR_TRAVELER;
+  const int16_t packet_resources = physics ? CHEAP_PACKET_RESOURCES : PACKET_RESOURCES;
+  switch (item) {
+    case PROD_AUTO_MINES:
+    case PROD_MINE:
+      set_price(out, 0, CALLS(race_attribute, race_of(player), RACE_ATTR_MINE_COST));
+      break;
+    case PROD_AUTO_FACTORIES:
+    case PROD_FACTORY: {
+      const int16_t light = has_trait(player, RACE_TRAIT_LIGHT_FACTORIES), resources = CALLS(race_attribute, race_of(player), RACE_ATTR_FACTORY_COST);
+      if ((g_ui_flags_b_maybe & TUTORIAL) != 0) {
+        set_price(out, (int16_t)(TUTORIAL_FACTORY_MINERALS - light), resources);
+      } else {
+        set_price(out, 0, resources);
+        out[CARGO_GERMANIUM] = (uint32_t)(FACTORY_GERMANIUM - light);
+      }
+      break;
+    }
+    case PROD_AUTO_DEFENSES:
+    case PROD_DEFENSE:
+      price_defense(player, out);
+      break;
+    case PROD_AUTO_ALCHEMY:
+    case PROD_ALCHEMY:
+      set_price(out, 0, has_trait(player, MINERAL_ALCHEMY) ? CHEAP_ALCHEMY : ALCHEMY);
+      break;
+    case PROD_AUTO_MIN_TERRAFORM:
+    case PROD_AUTO_MAX_TERRAFORM:
+    case PROD_TERRAFORM:
+      set_price(out, 0, has_trait(player, RACE_TRAIT_TOTAL_TERRAFORMING) ? CHEAP_TERRAFORMING : TERRAFORMING);
+      if (owner_trait == PRIMARY_TRAIT_CLAIM_ADJUSTER) out[COST_RESOURCES] /= 2;
+      break;
+    case PROD_AUTO_PACKETS:
+    case PROD_PACKET_MIXED:
+      set_price(out, physics ? CHEAP_MIXED_PACKET : traveler ? DEAR_MIXED_PACKET : MIXED_PACKET, packet_resources);
+      break;
+    case PROD_PACKET_IRONIUM + CARGO_IRONIUM:
+    case PROD_PACKET_IRONIUM + CARGO_BORANIUM:
+    case PROD_PACKET_IRONIUM + CARGO_GERMANIUM:
+      set_price(out, 0, packet_resources);
+      out[item - PROD_PACKET_IRONIUM] = physics ? CHEAP_PACKET : traveler ? DEAR_PACKET : PACKET;
+      break;
+    case PROD_GENESIS:
+      price_planetary_part(PART_GENESIS, player, out);
+      break;
+    default:
+      if (item >= PROD_SCANNER_FIRST && item <= PROD_BEST_SCANNER)
+        price_planetary_part((uint8_t)(item == PROD_BEST_SCANNER ? 0 : item - PROD_SCANNER_FIRST), player, out);
+      break;
+  }
+}
+
+/* production_item_cost: what an entry of a production queue costs a player.
+ * Tag: 26:0x21e4 FUN_10c8_21e4, FAR CDECL (planet: far, item: far pointer to the entry, out: near pointer to four longs, player, one_unit: 0 = the price
+ * of the whole quantity); no result. The jump table at 26:0x2650 and its cases, up to 26:0x29d9, belong to it. */
+DECOMP(26, 0x21e4, production_item_cost, FAR_CDECL)
+void production_item_cost(uint32_t planet_at, uint32_t item_at, uint16_t out_at, int16_t player, int16_t one_unit)
+{
+  enum { FRAME = COST_FRAME };
+  FRAME_ENTER_REGS(FRAME, 2);
+  const struct Planet *planet = FAR_AT(struct Planet, planet_at);
+  const uint32_t entry = *FAR_AT(uint32_ua, item_at);
+  uint32_ua *out = &NEAR_AT(uint32_ua, out_at);
+  const uint16_t owner_trait = primary_trait(planet->owner);
+  bool priced = true;
+  if (prod_entry_class(entry) == PROD_CLASS_SHIP) priced = price_design(planet, prod_entry_item(entry), (uint16_t)player, out);
+  else price_planet_item(prod_entry_item(entry), (uint16_t)player, owner_trait, out);
+  if (priced && one_unit == 0) {
+    for (uint16_t k = 0; k < COST_KINDS; k++) out[k] *= prod_entry_quantity(entry);
   }
   FRAME_LEAVE();
 }
 
-/* production_zip_enable_buttons: 26:0x33e4 (Ghidra FUN_10c8_33e4, alias fn_26_33e4), 67 bytes.
- * PUSH BP; MOV BP,SP; PUSH SI. FAR CDECL (dialog window [BP+6], preset number [BP+8]). Enables the
- * buttons 0x817 and 0x41b of the ZIP production dialog when the preset is in use (DS:0x2583 + 0x28 * n)
- * and is not preset 0, else disables them. AX = the result of the last EnableWindow. */
+/* ---- the production dialog --------------------------------------------------------------------------------------------------------- */
+enum { PANEL_FRAME = 146, PANEL_TEXT_AT = -144, PANEL_COST_AT = -44, PANEL_PLACE_AT = -28, PANEL_ENTRY_AT = -20 };
+
+/* The price of an entry under its list. The rectangle holds the left and right edge; its bottom is the line that is written, and moves down. */
+static void draw_cost(uint16_t dc, RectUA *place, uint16_t unit_width) {
+  enum { INDENT = 20, HEADING = 814, HEADING_LENGTH = 18, KT = 749, KT_LENGTH = 2, RESOURCES_ROW = 5, GAP = 2 };
+  use_bold(dc);
+  text_at(dc, place->left, place->bottom, HEADING, HEADING_LENGTH);
+  place->left += INDENT;
+  place->right -= INDENT;
+  for (uint16_t k = 0; k < COST_KINDS; k++) {
+    const uint16_t row = k == COST_RESOURCES ? RESOURCES_ROW : k;
+    place->bottom = (int16_t)(place->bottom + g_text_line_height);
+    use_bold(dc);
+    SetTextColor(dc, g_cargo_colors[row]);
+    const uint32_t label = ds_far(g_cargo_names[row]);
+    TextOut(dc, place->left, place->bottom, label, (int16_t)lstrlen(label));
+    use_plain(dc);
+    SetTextColor(dc, g_color_windowtext);
+    uint16_t length = (uint16_t)print_long(ds_far(DS_TEXT_BUFFER), g_fmt_long, (&BP_LOCAL(uint32_ua, PANEL_COST_AT))[k]);
+    CALL(draw_text_right, dc, (uint16_t)(place->right - unit_width - GAP), place->bottom, DS_TEXT_BUFFER, length, g_text_width_8_chars);
+    if (k < MINERAL_COUNT) text_at(dc, (int16_t)(place->right - unit_width), place->bottom, KT, KT_LENGTH);
+  }
+  place->left -= INDENT;
+}
+/* How much of an entry of the queue is done and when the rest will be. */
+static void draw_done_part(uint16_t dc, RectUA *place, uint32_t entry, uint16_t number) {
+  enum { PERCENT_DONE = 815 };
+  place->bottom = (int16_t)(place->bottom + (int16_t)(uint16_t)(3 * g_text_line_height) / 2);
+  use_bold(dc);
+  int16_t length = print_int(bp_far(PANEL_TEXT_AT), game_text(PERCENT_DONE), entry_percent(entry));
+  CALL(production_item_finish_turns, ARG32(ds_far(DS_CURSOR_PLANET)), ARG32(g_production_list), number, 0, 0);
+  const void *text = &BP_LOCAL(uint8_t, PANEL_TEXT_AT);
+  strcpy(LIN(bp_far((int16_t)(PANEL_TEXT_AT + length))), LINN(DS_TEXT_BUFFER));
+  TextOut(dc, place->left, place->bottom, bp_far(PANEL_TEXT_AT), (int16_t)strlen(text));
+  use_plain(dc);
+}
+
+/* production_paint_cost_panel: under the lists, what the selected item of each costs and when the one in the queue will be ready; and the blue diamond.
+ * Tag: 26:0x1b5a FUN_10c8_1b5a, FAR CDECL (dialog, dc: 0 = get one); no result. */
+DECOMP(26, 0x1b5a, production_paint_cost_panel, FAR_CDECL)
+void production_paint_cost_panel(uint16_t dialog, uint16_t dc)
+{
+  enum { FRAME = PANEL_FRAME, KT = 749, KT_LENGTH = 2, MARGIN = 4, LEFT = 6, BELOW_DIAMOND = 12, TEMPLATE_HINT = 206 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  const bool own_dc = dc == 0;
+  if (own_dc) dc = GetDC(dialog);
+  RectUA *place = &BP_LOCAL(RectUA, PANEL_PLACE_AT);
+  use_plain(dc);
+  const uint16_t unit_width = (uint16_t)text_width(dc, game_text(KT), KT_LENGTH);
+  use_bold(dc);
+  SetBkColor(dc, g_color_btnface);
+  for (uint16_t list = ID_AVAILABLE; list <= ID_QUEUE; list++) {
+    GetWindowRect(GetDlgItem(dialog, list), bp_far(PANEL_PLACE_AT));
+    ScreenToClient(dialog, bp_far(PANEL_PLACE_AT));
+    ScreenToClient(dialog, bp_far(PANEL_PLACE_AT + (int16_t)offsetof(RectUA, right)));
+    const uint32_t line = selected_line(dialog, list);
+    if ((int32_t)line < 0 || (list == ID_QUEUE && line == 0)) continue;
+    const uint16_t in_queue = (uint16_t)(line - 1);
+    const uint32_t entry = list == ID_QUEUE ? *edited_entry(in_queue) : with_quantity(*available_item(available_in_line(line)), 1);
+    BP_LOCAL(uint32_ua, PANEL_ENTRY_AT) = entry;
+    CALL(production_item_cost, ARG32(ds_far(DS_CURSOR_PLANET)), ARG32(bp_far(PANEL_ENTRY_AT)), bp_near(PANEL_COST_AT), g_current_player, 0);
+    place->bottom = (int16_t)(g_dialog_list_y + MARGIN);
+    draw_cost(dc, place, unit_width);
+    if (list == ID_QUEUE) draw_done_part(dc, place, entry, in_queue);
+  }
+  GetClientRect(dialog, bp_far(PANEL_PLACE_AT));
+  const uint16_t size = g_text_line_height;
+  place->top = (int16_t)(place->bottom - (int16_t)(uint16_t)(5 * size) / 2 - BELOW_DIAMOND);
+  place->bottom = (int16_t)(place->top + (size | 1));
+  place->left = LEFT;
+  place->right = (int16_t)(LEFT + size);
+  CALL(draw_diamond_marker, dc, bp_near(PANEL_PLACE_AT), g_brush_blue);
+  NEAR_AT(RectUA, DS_DIAMOND_PLACE) = *place;
+  use_bold(dc);
+  const uint16_t length = load_value(TEMPLATE_HINT);
+  TextOut(dc, (int16_t)(place->right + MARGIN), place->top, ds_far(DS_TEXT_BUFFER), (int16_t)length);
+  if (own_dc) ReleaseDC(dialog, dc);
+  FRAME_LEAVE();
+}
+
+static void place_control(uint16_t dialog, uint16_t id, int16_t x, int16_t y, int16_t width, int16_t height) {
+  SetWindowPos(GetDlgItem(dialog, id), 0, x, y, width, height, SWP_NOZORDER);
+}
+/* The display classes in the top bits of g_ui_flags_b_maybe. */
+enum { DISPLAY_CLASS_MASK = 192, MEDIUM_DISPLAY = 64 };
+enum { DIALOG_FRAME = 240, PRESETS_COPY_AT = -240, PAINT_AT = -80, LABELS_AT = -32, LIST_PLACE_AT = -28, CLIENT_AT = -20, SEPARATOR_AT = -8, MOUSE_AT = -4 };
+
+/* Size the production dialog and lay its controls out: the lists left and right, six buttons between them, four buttons and the check box below. */
+static void lay_out_production_dialog(uint16_t dialog) {
+  static const uint16_t below[] = {ID_PREVIOUS, ID_NEXT, IDOK, IDCANCEL}, between[] = {ID_ADD, ID_REMOVE, ID_MOVE_UP, ID_MOVE_DOWN, ID_CLEAR, ID_HELP};
+  enum {
+    BELOW = sizeof below / sizeof below[0], BETWEEN = sizeof between / sizeof between[0], WIDE = 760, HIGH = 580, NARROW = 610, LINES = 24, GAP = 6,
+    MOST_STEP = 50, LINES_HALVED = 17 /* that the panel under the lists takes, in half lines */, PANEL_MARGIN = 24, WIDER = 24, LEFT_ELEVEN = 11, OF_TWENTY = 20,
+    MIDDLE_GAP = 16, BUTTON_LINES = 9, STEPS = 5, TOP = 8
+  };
+  if ((int16_t)player_row(g_current_player)->planet_count <= 1) {
+    EnableWindow(GetDlgItem(dialog, ID_NEXT), 0);
+    EnableWindow(GetDlgItem(dialog, ID_PREVIOUS), 0);
+  }
+  const int16_t line = (int16_t)g_text_line_height;
+  const bool large = (g_ui_flags_b_maybe & DISPLAY_CLASS_MASK) >= MEDIUM_DISPLAY;
+  SetWindowPos(dialog, 0, 0, 0, large ? WIDE : NARROW, large ? HIGH : (int16_t)((line + 1) * LINES), NOT_MOVED);
+  GetClientRect(dialog, bp_far(CLIENT_AT));
+  const RectUA client = BP_LOCAL(RectUA, CLIENT_AT);
+  const int16_t list_height = (int16_t)((int16_t)(line * -LINES_HALVED) / 2 + client.bottom - PANEL_MARGIN);
+  const int16_t button_height = (int16_t)(line * 3) / 2;
+
+  int16_t x = (int16_t)((int16_t)(client.right * LEFT_ELEVEN) / OF_TWENTY + MIDDLE_GAP);
+  const int16_t width = (int16_t)((int16_t)(client.right - x) / BELOW);
+  int16_t y = (int16_t)(client.bottom - (button_height + GAP));
+  place_control(dialog, ID_LEFTOVERS, GAP, y, (int16_t)(x - 2 * GAP), button_height);
+  for (uint16_t n = 0; n < BELOW; n++, x = (int16_t)(x + width)) place_control(dialog, below[n], x, y, (int16_t)(width - GAP), button_height);
+
+  const int16_t column = (int16_t)(width + WIDER);
+  x = (int16_t)((client.right >> 1) - ((int16_t)(column - GAP) >> 1));
+  int16_t step = (int16_t)((int16_t)(list_height - (int16_t)(line * BUTTON_LINES)) / STEPS + button_height - GAP / 2);
+  y = TOP;
+  if (step > MOST_STEP) {
+    y = (int16_t)((int16_t)((step - MOST_STEP) * STEPS) / 2 + TOP);
+    step = MOST_STEP;
+  }
+  for (uint16_t n = 0; n < BETWEEN; n++, y = (int16_t)(y + step)) place_control(dialog, between[n], x, y, (int16_t)(column - GAP), button_height);
+
+  place_control(dialog, ID_AVAILABLE, GAP, GAP, (int16_t)(x - 2 * GAP), list_height);
+  GetWindowRect(GetDlgItem(dialog, ID_AVAILABLE), bp_far(LIST_PLACE_AT)); /* a list box rounds its height down to whole lines */
+  const RectUA *list = &BP_LOCAL(RectUA, LIST_PLACE_AT);
+  place_control(dialog, ID_QUEUE, (int16_t)(column + x), GAP, (int16_t)(x - 2 * GAP), (int16_t)(list->bottom - list->top));
+  ScreenToClient(dialog, bp_far(LIST_PLACE_AT + (int16_t)offsetof(RectUA, right)));
+  g_dialog_list_y = (uint16_t)list->bottom;
+}
+
+/* ---- production templates ---- */
+enum { ZIP_PRESETS = 4, ZIP_ITEMS = 12, ZIP_ITEM_MASK = 63, ZIP_QUANTITY_SHIFT = 6 }; /* ZipPreset.items: quantity and item */
+static uint16_t zip_preset_at(uint16_t n) { return (uint16_t)(DS_ZIP_PRESETS + n * sizeof(struct ZipPreset)); }
+static struct ZipPreset *zip_preset(uint16_t n) { return &NEAR_AT(struct ZipPreset, zip_preset_at(n)); }
+
+/* Let the player change the production templates; a cancelled dialog changes nothing. */
+static void customize_presets(uint16_t dialog) {
+  enum { TEMPLATE = 89 };
+  memcpy(LIN(bp_far(PRESETS_COPY_AT)), LINN(zip_preset_at(0)), ZIP_PRESETS * sizeof(struct ZipPreset));
+  uint32_t procedure = MakeProcInstance((uint32_t)FN_ZIPPRODDLG, g_app_instance);
+  uint16_t accepted = (uint16_t)DialogBox(g_app_instance, TEMPLATE, dialog, procedure);
+  FreeProcInstance(procedure);
+  if (accepted == 0) memcpy(LINN(zip_preset_at(0)), LIN(bp_far(PRESETS_COPY_AT)), ZIP_PRESETS * sizeof(struct ZipPreset));
+}
+/* The menu of the blue diamond: the templates in use and "customize". */
+static void choose_preset(uint16_t dialog, uint32_t mouse) {
+  enum { CUSTOMIZE = 1199, SEPARATOR = 255 /* a text of this character */, NO_CHECK = 0xffff };
+  uint16_ua *labels = &BP_LOCAL(uint16_ua, LABELS_AT);
+  uint16_t used[ZIP_PRESETS];
+  int16_t count = 0;
+  BP_LOCAL(uint16_ua, SEPARATOR_AT) = SEPARATOR;
+  for (uint16_t n = 0; n < ZIP_PRESETS; n++) {
+    if (zip_preset(n)->in_use == 0) continue;
+    used[count] = n;
+    labels[count++] = zip_preset_at(n);
+  }
+  const int16_t customize = (int16_t)(count + 1);
+  labels[count] = bp_near(SEPARATOR_AT);
+  labels[customize] = game_text(CUSTOMIZE);
+  const int16_t chosen = CALLS(popup_menu_choose, dialog, ARG32(mouse), customize + 1, 0, bp_near(LABELS_AT), NO_CHECK, 1);
+  if (chosen == customize) customize_presets(dialog);
+  else if (chosen >= 0) CALL(production_dialog_command, dialog, ID_PRESET, chosen < count ? used[chosen] : ZIP_PRESETS, 0);
+}
+
+/* production_dialog_proc: the dialog procedure of the production queue dialog.
+ * Tag: 26:0x08e2 FUN_10c8_08e2, FAR PASCAL (window, message, wParam, lParam); AX = not 0 when the message is done with. */
+DECOMP(26, 0x08e2, production_dialog_proc, FAR_PASCAL)
+uint16_t production_dialog_proc(uint16_t dialog, uint16_t message, uint16_t wParam, uint32_t lParam)
+{
+  enum {
+    FRAME = DIALOG_FRAME, NO_ITEM = 0xffff, FOCUS_OF_NOTHING = -2, LINE_INSET = 4, LINE_GAP = 2, DS_PLACE = 3290, NOT_PLACED = -1, DS_LONG_TEXT = 19590,
+    TEMPLATE_HELP = 207, HELP_WIDTH = 180
+  };
+  FRAME_ENTER_REGS(FRAME, 2);
+  uint16_t result = 0;
+  switch (message) {
+    case WM_DRAWITEM: {
+      const DRAWITEMSTRUCT16 *item = FAR_AT(DRAWITEMSTRUCT16, lParam);
+      if (item->itemID == NO_ITEM) CALL(draw_item_focus, ARG32(lParam), FOCUS_OF_NOTHING);
+      else if (item->itemAction == ODA_DRAWENTIRE || item->itemAction == ODA_SELECT || item->itemAction == ODA_FOCUS) CALL(draw_list_item, ARG32(lParam), LINE_INSET);
+      result = 1;
+      break;
+    }
+    case WM_MEASUREITEM:
+      FAR_AT(MEASUREITEMSTRUCT16, lParam)->itemHeight = (uint16_t)(g_text_line_height + LINE_GAP);
+      result = 1;
+      break;
+    case WM_PAINT: {
+      uint16_t dc = BeginPaint(dialog, bp_far(PAINT_AT));
+      GetClientRect(dialog, bp_far(CLIENT_AT));
+      CALL(production_paint_cost_panel, dialog, dc, bp_near(CLIENT_AT), UNREAD);
+      EndPaint(dialog, bp_far(PAINT_AT));
+      result = 1;
+      break;
+    }
+    case WM_ERASEBKGND:
+      GetClientRect(dialog, bp_far(CLIENT_AT));
+      FillRect(wParam, bp_far(CLIENT_AT), g_brush_btnface);
+      result = 1;
+      break;
+    case WM_CTLCOLOR:
+      if (GetDlgItem(dialog, ID_LEFTOVERS) == (uint16_t)lParam || (uint16_t)(lParam >> 16) == CTLCOLOR_STATIC) {
+        SetBkColor(wParam, g_color_btnface);
+        result = g_brush_btnface;
+      }
+      break;
+    case WM_SETCURSOR:
+      GetCursorPos(bp_far(MOUSE_AT));
+      ScreenToClient(dialog, bp_far(MOUSE_AT));
+      if (PtInRect(ds_far(DS_DIAMOND_PLACE), BP_LOCAL(uint32_ua, MOUSE_AT)) != 0) {
+        SetCursor(g_cursor_info_panel);
+        result = 1;
+      }
+      break;
+    case WM_INITDIALOG: {
+      g_production_dialog = dialog;
+      lay_out_production_dialog(dialog);
+      CALL(production_init_lists, dialog);
+      PointUA *place = &NEAR_AT(PointUA, DS_PLACE);
+      if ((g_ui_flags_b_maybe & DISPLAY_CLASS_MASK) == MEDIUM_DISPLAY && place->y == NOT_PLACED) place->y = 0;
+      CALL(window_place, dialog, DS_PLACE, USE_PLACE);
+      result = 1;
+      break;
+    }
+    case WM_COMMAND:
+      CALL(production_dialog_command, dialog, wParam, ARG32(lParam));
+      break;
+    case WM_LBUTTONDOWN:
+    case WM_RBUTTONDOWN:
+      if (PtInRect(ds_far(DS_DIAMOND_PLACE), lParam) == 0) break;
+      if (message == WM_RBUTTONDOWN) {
+        choose_preset(dialog, lParam);
+        break;
+      }
+      INFO_WORD(INFO_KIND) = INFO_KIND_TEXT;
+      INFO_WORD(INFO_ID) = HELP_WIDTH;
+      INFO_WORD(INFO_ARG_4) = DS_LONG_TEXT;
+      CALL(load_string_near, TEMPLATE_HELP, DS_LONG_TEXT);
+      CALL(show_info_popup, dialog, ARG32(lParam));
+      break;
+    default:
+      break;
+  }
+  FRAME_LEAVE();
+  return result;
+}
+
+/* ---- the commands of the production dialog ---- */
+enum { COMMAND_FRAME = 40, PANEL_AT = -30 };
+
+/* Have the lower part of the dialog painted again, `lines` high. */
+static void invalidate_panel(uint16_t dialog, uint16_t from_x, uint16_t lines) {
+  GetClientRect(dialog, bp_far(PANEL_AT));
+  RectUA *panel = &BP_LOCAL(RectUA, PANEL_AT);
+  panel->top = (int16_t)g_dialog_list_y;
+  panel->bottom = (int16_t)(panel->top + lines * g_text_line_height);
+  panel->left = (int16_t)(panel->left + from_x);
+  InvalidateRect(dialog, bp_far(PANEL_AT), 1);
+}
+static void refresh_panel(uint16_t dialog) {
+  enum { LEFT = 130, LINES = 7 };
+  invalidate_panel(dialog, LEFT, LINES);
+  CALL(production_paint_cost_panel, dialog, 0, bp_near(PANEL_AT), UNREAD);
+}
+static bool key_down(int16_t key) { return ((uint16_t)GetAsyncKeyState(key) & 0xfffe) != 0; }
+/* How many a click adds or removes: 1, with Shift 10, with Ctrl 100, with both as many as possible. */
+static uint16_t click_amount(void) {
+  enum { SHIFT_AMOUNT = 10, CTRL_AMOUNT = 100 };
+  if (key_down(VK_CONTROL)) return key_down(VK_SHIFT) ? MOST_OF_AN_ITEM : CTRL_AMOUNT;
+  return key_down(VK_SHIFT) ? SHIFT_AMOUNT : 1;
+}
+
+/* Put an entry into the queue at a place that is free or after it; false when the queue is full. */
+static bool insert_entry(uint32_t entry, int16_t at) {
+  enum { MOST_ENTRIES = 40, ROOM_FOR_MORE = 4 };
+  const int16_t count = edited_queue()->count;
+  if (count >= MOST_ENTRIES) {
+    MessageBeep(0);
+    return false;
+  }
+  if (edited_queue()->capacity == count) g_production_list = CALL(typed_array_resize, ARG32(g_production_list), (uint16_t)(count + ROOM_FOR_MORE));
+  if (count != at) {
+    const uint16_t from = (uint16_t)(FP_OFF(g_production_list) + sizeof(struct ProdQueueHdr) + at * (int16_t)sizeof(uint32_t));
+    CALL(crt_far_memmove, (uint16_t)(from + sizeof(uint32_t)), FP_SEG(g_production_list), from, FP_SEG(g_production_list), (uint16_t)((count - at) * (int16_t)sizeof(uint32_t)));
+  }
+  *edited_entry((uint16_t)at) = entry;
+  edited_queue()->count++;
+  return true;
+}
+/* The button "add": put some of the selected item behind the selected entry of the queue, or into that entry or the next one when it is the same item.
+ * When the queue is full they are lost: they are taken off what is available before that is known. */
+static void add_item(uint16_t dialog) {
+  const uint32_t line = selected_line(dialog, ID_AVAILABLE);
+  if ((int32_t)line < 0) return;
+  const uint16_t n = available_in_line(line);
+  uint32_t entry = *available_item(n);
+  const uint16_t amount = click_amount();
+  entry = with_quantity(entry, amount == 1 ? 1 : smaller(amount, prod_entry_quantity(entry)));
+  change_available(n, (int16_t)-prod_entry_quantity(entry));
+
+  const int16_t count = edited_queue()->count;
+  const uint32_t queue_line = selected_line(dialog, ID_QUEUE);
+  int16_t at = (int32_t)queue_line >= 0 ? (int16_t)(queue_line - 1) : (int16_t)(count > 0 ? count - 1 : 0);
+  bool merges = at >= 0 && at < count && same_item(*edited_entry((uint16_t)at), entry);
+  if (!merges && at < count) {
+    at++;
+    merges = at < count && same_item(*edited_entry((uint16_t)at), entry);
+  }
+  if (merges) {
+    uint32_ua *old = edited_entry((uint16_t)at);
+    uint16_t sum = smaller((uint16_t)(prod_entry_quantity(*old) + prod_entry_quantity(entry)), MOST_OF_AN_ITEM);
+    *old = with_quantity(*old, is_auto_alchemy(*old) && sum > 1 ? 1 : sum);
+  } else if (!insert_entry(entry, at)) {
+    refresh_panel(dialog);
+    return;
+  }
+  list_queue(dialog);
+  send(dialog, ID_QUEUE, LB_SETCURSEL, (uint16_t)(at + 1));
+  if (is_used_up(n)) list_available(dialog);
+  refresh_panel(dialog);
+}
+/* The button "remove": give some of the selected entry of the queue back. */
+static void remove_item(uint16_t dialog) {
+  int32_t selected = (int32_t)selected_line(dialog, ID_QUEUE) - 1;
+  if (selected < 0) return;
+  const uint16_t count = edited_queue()->count;
+  uint32_ua *entry = edited_entry((uint16_t)selected);
+  const uint16_t n = find_available(*entry);
+  const bool comes_back = is_used_up(n);
+  uint16_t amount = click_amount();
+  if (is_auto_alchemy(*entry)) amount = MOST_OF_AN_ITEM;
+  amount = smaller(amount, prod_entry_quantity(*entry));
+  change_available(n, (int16_t)amount);
+  *entry = with_quantity(*entry, (uint16_t)(prod_entry_quantity(*entry) - amount));
+  if (prod_entry_quantity(*entry) == 0) {
+    if (selected + 1 >= count) {
+      selected--;
+    } else {
+      const uint16_t at = (uint16_t)(FP_OFF(g_production_list) + sizeof(struct ProdQueueHdr) + (uint16_t)selected * sizeof(uint32_t));
+      CALL(crt_far_memmove, at, FP_SEG(g_production_list), (uint16_t)(at + sizeof(uint32_t)), FP_SEG(g_production_list),
+           (uint16_t)((count - (uint16_t)selected - 1) * (int16_t)sizeof(uint32_t)));
+    }
+    edited_queue()->count--;
+  }
+  list_queue(dialog);
+  if (selected >= 0) send(dialog, ID_QUEUE, LB_SETCURSEL, (uint16_t)(selected + 1));
+  if (comes_back) list_available(dialog);
+  refresh_panel(dialog);
+}
+/* Replace the automatic items of the queue by those of a production template. */
+static void load_preset(uint16_t dialog, uint16_t number) {
+  const struct ZipPreset *preset = zip_preset(number);
+  uint16_t room = (uint16_t)(preset->count + edited_queue()->count);
+  if (room == 0) room = 1;
+  const uint32_t fresh = CALL(typed_array_alloc, sizeof(uint32_t), room, QUEUE_HEAP);
+  memset(FAR_AT(struct ProdQueueHdr, fresh) + 1, 0, room * sizeof(uint32_t));
+  uint16_t count = 0;
+  for (uint16_t n = 0; n < edited_queue()->count; n++) {
+    if (!is_automatic(*edited_entry(n))) PROD_QUEUE_ENTRY(fresh, count++) = *edited_entry(n);
+  }
+  for (uint16_t n = 0; n < preset->count; n++) {
+    const uint16_t item = preset->items[n] & ZIP_ITEM_MASK;
+    if (!is_useless_item(item)) PROD_QUEUE_ENTRY(fresh, count++) = prod_entry(item, preset->items[n] >> ZIP_QUANTITY_SHIFT, PROD_CLASS_PLANET);
+  }
+  FAR_AT(struct ProdQueueHdr, fresh)->count = (uint8_t)count;
+  CALL(typed_array_free, ARG32(g_production_list));
+  g_production_list = fresh;
+  set_leftovers_only((preset->kind & 1) != 0);
+  show_leftovers_box(dialog);
+}
+/* Give everything in the queue back. */
+static void give_queue_back(void) {
+  for (uint16_t n = 0; n < edited_queue()->count; n++) {
+    const uint32_t entry = *edited_entry(n);
+    change_available(find_available(entry), (int16_t)prod_entry_quantity(entry));
+  }
+}
+static void list_all_again(uint16_t dialog) {
+  list_queue(dialog);
+  send(dialog, ID_QUEUE, LB_SETCURSEL, 0);
+  list_available(dialog);
+  send(dialog, ID_AVAILABLE, LB_SETCURSEL, 0);
+  refresh_panel(dialog);
+}
+/* Save the queue and go on with the next or the previous planet; with Shift only to planets with a dock. */
+static void go_to_planet(uint16_t dialog, bool next) {
+  enum { PANEL_LINES = 9 };
+  CALL(production_close_queue, 1);
+  if ((int16_t)GetKeyState(VK_SHIFT) < 0) {
+    uint16_t id = CALL16(neighbour_with_dock, cursor_planet()->id, next);
+    CALL(show_planet, 0, id);
+  } else {
+    CALL(show_planet, next ? 1 : -1, 0);
+  }
+  CALL(production_open_queue, 0);
+  CALL(production_init_lists, dialog);
+  invalidate_panel(dialog, 0, PANEL_LINES);
+}
+/* Change places with the entry above (by = -1) or below (1). */
+static void move_entry(uint16_t dialog, int16_t by) {
+  const int32_t line = (int32_t)selected_line(dialog, ID_QUEUE);
+  if (line < 1 || line + by < 1 || line + by > edited_queue()->count) return;
+  uint32_ua *entry = edited_entry((uint16_t)(line - 1)), *other = edited_entry((uint16_t)(line - 1 + by));
+  const uint32_t moved = *entry;
+  *entry = *other;
+  *other = moved;
+  list_queue(dialog);
+  send(dialog, ID_QUEUE, LB_SETCURSEL, (uint16_t)(line + by));
+  refresh_panel(dialog);
+}
+
+/* production_dialog_command: do what a control of the production dialog asks for.
+ * Tag: 26:0x0e74 FUN_10c8_0e74, FAR CDECL (dialog, id, control: its window, or with ID_PRESET from the menu of the diamond the number of the template,
+ * notification); no result. */
+DECOMP(26, 0x0e74, production_dialog_command, FAR_CDECL)
+void production_dialog_command(uint16_t dialog, uint16_t id, uint16_t control, uint16_t notification)
+{
+  enum { FRAME = COMMAND_FRAME, DS_PLACE = 3290, HELP_PRODUCTION = 1059 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  switch (id) {
+    case IDOK:
+    case IDCANCEL:
+      g_production_dialog = 0;
+      CALL(window_place, dialog, DS_PLACE, SAVE_PLACE);
+      EndDialog(dialog, id == IDOK);
+      break;
+    case ID_HELP:
+      WinHelp(dialog, ds_far(g_help_file_name), HELP_ONE_TOPIC, HELP_PRODUCTION);
+      break;
+    case ID_LEFTOVERS: {
+      const uint16_t list = GetDlgItem(dialog, ID_QUEUE);
+      set_leftovers_only((send(dialog, ID_LEFTOVERS, BM_GETCHECK, 0) & 1) != 0);
+      const uint16_t line = (uint16_t)SendMessage(list, LB_GETCURSEL, 0, 0);
+      CALL(fill_production_list, list, ARG32(g_production_list), 0, 0); /* the years change */
+      SendMessage(list, LB_SETCURSEL, line, 0);
+      refresh_panel(dialog);
+      break;
+    }
+    case ID_AVAILABLE:
+    case ID_QUEUE:
+      if (notification == LBN_SELCHANGE) refresh_panel(dialog);
+      else if (notification == LBN_DBLCLK && id == ID_AVAILABLE) add_item(dialog);
+      else if (notification == LBN_DBLCLK) remove_item(dialog);
+      break;
+    case ID_ADD:
+      add_item(dialog);
+      break;
+    case ID_REMOVE:
+      remove_item(dialog);
+      break;
+    case ID_CLEAR:
+      give_queue_back();
+      edited_queue()->count = 0;
+      list_all_again(dialog);
+      break;
+    case ID_PRESET:
+      give_queue_back();
+      load_preset(dialog, control);
+      list_all_again(dialog);
+      break;
+    case ID_PREVIOUS:
+    case ID_NEXT:
+      go_to_planet(dialog, id == ID_NEXT);
+      break;
+    case ID_MOVE_UP:
+      move_entry(dialog, -1);
+      break;
+    case ID_MOVE_DOWN:
+      move_entry(dialog, 1);
+      break;
+    default:
+      break;
+  }
+  FRAME_LEAVE();
+}
+
+/* ---- the dialog of the production templates ("ZIP production") ---------------------------------------------------------------------- */
+
+/* zip_prod_enable_buttons: "reset" and "rename" are for templates in use; the first one, the default for new planets, always stays as it is.
+ * Tag: 26:0x33e4 FUN_10c8_33e4, FAR CDECL (dialog, preset: number); AX = what the last EnableWindow gave. */
 DECOMP(26, 0x33e4, zip_prod_enable_buttons, FAR_CDECL)
-uint16_t zip_prod_enable_buttons(uint16_t hdlg, int16_t preset)
+uint16_t zip_prod_enable_buttons(uint16_t dialog, int16_t preset)
 {
   FRAME_ENTER_REGS(0, 1);
-  const struct ZipPreset *z = FAR_REC(struct ZipPreset, MEM_SEL_DGROUP, (uint16_t)(DS_ZIP_PRESETS + (uint16_t)(preset * 0x28)));
-  uint16_t on = (z->in_use != 0 && preset > 0) ? 1 : 0;
-  (void)EnableWindow(GetDlgItem(hdlg, 0x817), on);
-  uint16_t ret = EnableWindow(GetDlgItem(hdlg, 0x41b), on);
+  const uint16_t on = zip_preset((uint16_t)preset)->in_use != 0 && preset > 0;
+  EnableWindow(GetDlgItem(dialog, ID_RESET), on);
+  uint16_t result = EnableWindow(GetDlgItem(dialog, ID_RENAME), on);
   FRAME_LEAVE();
-  return ret;
+  return result;
 }
 
-/* production_init_lists: 26:0x1a40 (Ghidra FUN_10c8_1a40, alias fn_26_1a40), 282 bytes.
- * ENTER 0x5e,0; PUSH DI; PUSH SI. FAR CDECL, the dialog window at [BP+6]. No result.
- * Fills the controls of the production queue dialog: the title (the string 0x32d of 8:0x8df4 with the
- * planet name from 7:0x1cce(planet id DS:0x4c08), formatted into BP-0x5c and set with SetWindowText),
- * the list of available items (control 0x416, 26:0x1f42; the extra word 0xffff pushed with its argument is
- * ignored), the queue list (control 0x417, 9:0x431c with the edited list DS:0xcd2), and the selection:
- * item 0 of the available items, and in the queue list the entry after the last one that is not an
- * automatic item (class 1, index below 7), or the first when there is none. Last the "contribute
- * only leftover resources to research" check box (control 0x8b) gets bit 7 of DS:0x4c22.
- * 9:0x431c gets five words (hwnd, the edited list as two words, a dword 0) and the stack is balanced. */
-DECOMP(26, 0x1a40, production_init_lists, FAR_CDECL)
-void production_init_lists(uint16_t hdlg)
-{
-  FRAME_ENTER_REGS(0x5e, 2);
-  uint16_t name = CALL16(table_string_text, drd16(CURSOR_PLANET));
-  {
-    /* _wsprintf(BP-0x5c, string 0x32d, far pointer to the name): the name pointer was pushed before the call of 8:0x8df4 */
-    const uint16_t sp0 = rt_sp;
-    pushw(MEM_SEL_DGROUP);
-    pushw(name);
-    uint16_t fmt = CALL16(string_by_number, 0x032d);
-    (void)_wsprintf(bpfp(-0x5c), dsfp(fmt), MK_FP(rt_ss, (uint16_t)(sp0 - 4)));
-    rt_sp = sp0;
-  }
-  SetWindowText(hdlg, bpfp(-0x5c));
-  uint16_t sel = 0xffff;
-  {
-    const uint16_t a[2] = {GetDlgItem(hdlg, 0x416), sel};
-    (void)call26(0x1f42, a, 2);
-  }
-  (void)SendMessage(GetDlgItem(hdlg, 0x416), 0x0407, 0, 0);
-  {
-    uint32_t list = g_production_list;
-    uint16_t at = (uint16_t)(FP_OFF(list) + 4);
-    uint8_t count = rd8(FP_SEG(g_production_list), (uint16_t)(FP_OFF(g_production_list) + 3));
-    if (count != 0) {
-      uint16_t i = 0;
-      do {
-        const struct ProdItem *e = FAR_REC(struct ProdItem, FP_SEG(list), at);
-        if ((e->w1 & PQ_CLASS_MASK) != (PQ_CLASS_ITEM << 1) ||
-            ((((uint32_t)e->w1 << 16) | e->w0) & PRODITEM_ITEM_DWORD_MASK) >= 0x1c00)
-          sel = i;
-        at = (uint16_t)(at + 4);
-        i++;
-      } while ((int16_t)count > (int16_t)i);
-    }
-  }
-  CALL(fill_production_list, GetDlgItem(hdlg, 0x417), (uint16_t)g_production_list, (uint16_t)(g_production_list >> 16), 0, 0);
-  (void)SendMessage(GetDlgItem(hdlg, 0x417), 0x0407, (uint16_t)(sel + 1), 0);
-  (void)SendMessage(GetDlgItem(hdlg, 0x8b), 0x0401, (uint16_t)((drd16(0x4c22) >> 7) & 1), 0);
-  FRAME_LEAVE();
-}
-
-/* zip_prod_fill_preset_list: 26:0x3428 (Ghidra FUN_10c8_3428, alias fn_26_3428), 315 bytes.
- * ENTER 0x48,0; PUSH DI; PUSH SI. FAR CDECL (dialog window [BP+6], near pointer to a ZipPreset
- * [BP+8]). No result. Redraws the item list (control 0x417) of the ZIP production dialog for a preset:
- * the client rectangle of the dialog (its top and bottom replaced by DS:0xd08 and DS:0xd08 + DS:0x267a)
- * is invalidated, the list is emptied (message 0x405) and, when the preset is in use (+0xd) and has
- * items (+0xf), one line is added (message 0x401) per item word at +0x10: the string 0x7e + (item &
- * 0x3f), formatted with the quantity item >> 6 through the format string 0x4b4 unless the item's high
- * bits give 1 (item & 0xffc0 == 0x40) or the item is 3, which show the plain string. A preset that is
- * not in use or empty shows the string 0x4b3. */
+/* zip_prod_fill_preset_list: list the items of a production template.
+ * Tag: 26:0x3428 FUN_10c8_3428, FAR CDECL (dialog, preset: near pointer to the ZipPreset); no result. */
 DECOMP(26, 0x3428, zip_prod_fill_preset_list, FAR_CDECL)
-void zip_prod_fill_preset_list(uint16_t hdlg, uint16_t preset)
+void zip_prod_fill_preset_list(uint16_t dialog, uint16_t preset_at)
 {
-  FRAME_ENTER_REGS(0x48, 2);
-  uint16_t hlist = GetDlgItem(hdlg, 0x417);
-  GetClientRect(hdlg, bpfp(-0xe));
-  L16(-0xc) = drd16(0x0d08);
-  L16(-8) = (uint16_t)(L16(-0xc) + drd16(0x267a));
-  InvalidateRect(hdlg, bpfp(-0xe), 1);
-  (void)SendMessage(hlist, 0x0405, 0, 0);
-  const struct ZipPreset *z = FAR_REC(struct ZipPreset, MEM_SEL_DGROUP, preset);
-  if (z->in_use != 0 && z->count != 0) {
-    (void)CALL(load_string_near, 0x04b4, bpoff(-0x1e));
-    uint16_t at = (uint16_t)(preset + 0x10);
-    for (uint16_t i = 0; (int16_t)(FAR_REC(struct ZipPreset, MEM_SEL_DGROUP, preset)->count) > (int16_t)i; i++, at = (uint16_t)(at + 2)) {
-      (void)CALL(load_string_near, (uint16_t)((drd8(at) & 0x3f) + 0x7e), bpoff(-0x46));
-      uint16_t item = drd16(at);
-      if ((item & 0xffc0) == 0x40 || (item & 0x3f) == 3) {
-        copy_string(MEM_SEL_DGROUP, NAME_BUF, rt_ss, bpoff(-0x46));
+  enum { FRAME = 72, NAME_AT = -70, FORMAT_AT = -30, RESEARCH_LINE_AT = -14, NAME_AND_QUANTITY = 1204, NO_ITEMS = 1203 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  const uint16_t list = GetDlgItem(dialog, ID_QUEUE);
+  GetClientRect(dialog, bp_far(RESEARCH_LINE_AT));
+  RectUA *research_line = &BP_LOCAL(RectUA, RESEARCH_LINE_AT);
+  research_line->top = (int16_t)g_zip_production_text_y;
+  research_line->bottom = (int16_t)(research_line->top + g_text_line_height);
+  InvalidateRect(dialog, bp_far(RESEARCH_LINE_AT), 1);
+  SendMessage(list, LB_RESETCONTENT, 0, 0);
+  const struct ZipPreset *preset = &NEAR_AT(struct ZipPreset, preset_at);
+  if (preset->in_use != 0 && preset->count != 0) {
+    CALL(load_string_near, NAME_AND_QUANTITY, bp_near(FORMAT_AT));
+    for (uint16_t n = 0; n < preset->count; n++) {
+      const uint16_t item = preset->items[n] & ZIP_ITEM_MASK, quantity = preset->items[n] >> ZIP_QUANTITY_SHIFT;
+      CALL(load_string_near, (uint16_t)(FIRST_ITEM_NAME + item), bp_near(NAME_AT));
+      if (quantity == 1 || item == PROD_AUTO_ALCHEMY) {
+        copy_value(bp_far(NAME_AT));
       } else {
-        const uint16_t sp0 = rt_sp;
-        pushw((uint16_t)(item >> 6));
-        pushw(rt_ss);
-        pushw(bpoff(-0x46));
-        (void)_wsprintf(dsfp(NAME_BUF), bpfp(-0x1e), MK_FP(rt_ss, rt_sp));
-        rt_sp = sp0;
+        push16(quantity);
+        push32(bp_far(NAME_AT));
+        _wsprintf(ds_far(DS_TEXT_BUFFER), bp_far(FORMAT_AT), MK_FP(rt_ss, rt_sp));
+        drop_words(3);
       }
-      (void)SendMessage(hlist, 0x0401, 0, dsfp(NAME_BUF));
+      SendMessage(list, LB_ADDSTRING, 0, ds_far(DS_TEXT_BUFFER));
     }
   } else {
-    const uint16_t sp0 = rt_sp;
-    pushw(hlist);
-    pushw(0x0401);
-    pushw(0);
-    uint16_t str = CALL16(string_by_number, 0x04b3);
-    rt_sp = sp0;
-    (void)SendMessage(hlist, 0x0401, 0, dsfp(str));
+    SendMessage(list, LB_ADDSTRING, 0, ds_far(game_text(NO_ITEMS)));
   }
   FRAME_LEAVE();
 }
 
-/* production_simulate_queue: 26:0x29da (Ghidra FUN_10c8_29da, alias fn_26_29da), 844 bytes.
- * ENTER 0x6c,0; PUSH DI; PUSH SI. FAR CDECL, no result:
- *   [BP+6]  far pointer to the planet record (struct Planet) to simulate,
- *   [BP+0xa] far pointer to the production queue to simulate (0 = the planet's own queue, stored back
- *           into this argument slot),
- *   [BP+0xe] target: the index of the queue entry whose completion is wanted, or -1 / -2 (below 0:
- *           no entry, the answer is the planet's resources),
- *   [BP+0x10] near pointer to a word: the first turn in which something of the queue gets built,
- *   [BP+0x12] near pointer to a word: the turn in which the target entry is finished.
- * Works on copies on its stack: the planet record (BP-0x6c, 14 dwords), a copy of the queue (a typed
- * array, BP-0x38, freed at the end) and a pseudo entry at BP-0x18 that stands for the queue index -1.
- * Each simulated turn (BP-0xa, 1 to 99) takes the planet's mineral output (5:0x3a72 into BP-0x24,
- * minerals added to the copy and the three stocks saved at BP-0x34), its resources (9:0x4de8) less the
- * research share (the player's byte DS:0x5a9c + 0xc0 * owner percent, unless bit 7 of the copy's word
- * +0x1a: research only from leftovers), and builds the queue entries in order with 23:0x0756 (planet
- * copy, entry, pseudo entry or 0, saved stocks, "an entry before it was held back" flag BP-0xc,
- * status word BP-0x14, 0), which returns how many it built and a status; the count adds to the copy's
- * mine field (items 0 and 8: bits 8 to 19 of the dword +0x14) or factory field (items 1 and 7: bits 20
- * to 31). An auto-build alchemy entry (class 1, item 3) that is not the last one holds the later
- * entries back, and as the last one it becomes quantity 0x3fc. Status 5 or more ends the pass. The
- * target's answer: out1 = the first turn it built something (count > 0), out2 = the turn it completed
- * (status 0 or 1: this turn; 2: the turn before, only after it first built); -1/-1 for an alchemy
- * entry that blocks the target. For a negative target out1 = the resources (-1: plus the research
- * share). After 99 turns both answers are 100 when still 0. Between turns the planet copy is advanced
- * with 7:0x46fc. */
-DECOMP(26, 0x29da, production_simulate_queue, FAR_CDECL)
-void production_simulate_queue(uint32_t planet, uint32_t queue, int16_t target, uint16_t first_turn, uint16_t done_turn)
-{
-  FRAME_ENTER_REGS(0x6c, 2);
-  const uint16_t pseg = FP_SEG(planet), poff = FP_OFF(planet);
-  if (BP_LOCAL(uint32_ua, 0xa) == 0) {
-    BP_LOCAL(uint32_ua, 0xa) = rd32(pseg, (uint16_t)(poff + 0x34));
-  }
-  queue = BP_LOCAL(uint32_ua, 0xa);
-  for (uint16_t k = 0; k < 14; k++) L32((int16_t)(-0x6c + 4 * k)) = rd32(pseg, (uint16_t)(poff + 4 * k));
-  {
-    const uint16_t a[3] = {4, rd8(FP_SEG(BP_LOCAL(uint32_ua, 0xa)), (uint16_t)(FP_OFF(BP_LOCAL(uint32_ua, 0xa)) + 2)), 0};
-    L32(-0x38) = (uint32_t)far_call(12, 0x0568, a, 3);
-  }
-  {
-    uint16_t qseg = FP_SEG(BP_LOCAL(uint32_ua, 0xa)), qoff = FP_OFF(BP_LOCAL(uint32_ua, 0xa));
-    uint16_t bytes = (uint16_t)(rd8(qseg, (uint16_t)(qoff + 3)) << 2);
-    uint16_t lseg = FP_SEG(L32(-0x38)), loff = FP_OFF(L32(-0x38));
-    for (uint16_t k = 0; k < bytes; k++) wr8(lseg, (uint16_t)(loff + 4 + k), rd8(qseg, (uint16_t)(qoff + 4 + k)));
-    wr8(lseg, (uint16_t)(loff + 3), rd8(qseg, (uint16_t)(qoff + 3)));
-    L16(-0x12) = rd8(lseg, (uint16_t)(loff + 3));
-  }
-  L16(-0x18) = (uint16_t)(L16(-0x18) & PQ_ITEM_W0_MASK);
-  dwr16(done_turn, 0);
-  dwr16(first_turn, 0);
-  L16(-0xa) = 1;
-  for (;;) {
-    {
-      const uint16_t a[6] = {bpoff(-0x6c), rt_ss, bpoff(-0x24), 0xffff, 0xffff, 1};
-      (void)far_call(5, 0x3a72, a, 6);
-    }
-    for (uint16_t k = 0; k < 3; k++) L32((int16_t)(-0x34 + 4 * k)) = L32((int16_t)(-0x50 + 4 * k));
-    int32_t resources = (int16_t)CALL16(planet_resources_per_year, bpoff(-0x6c), rt_ss, rd16(pseg, (uint16_t)(poff + 2)));
-    L32(-0x28) = (uint32_t)resources;
-    if ((L16(-0x52) & 0x80) == 0) {
-      int32_t pct = (int8_t)drd8((uint16_t)(rd16(pseg, (uint16_t)(poff + 2)) * 0xc0 + 0x5a9c));
-      int32_t research = (int32_t)((uint32_t)pct * (uint32_t)resources) / 100;
-      L32(-8) = (uint32_t)research;
-      L32(-0x28) = (uint32_t)((int32_t)L32(-0x28) - research);
-    } else {
-      L32(-8) = 0;
-    }
-    L16(-0xc) = 0;
-    int16_t index = -1;
-    uint16_t slot = 0xfffc;
-    if ((int16_t)L16(-0x12) > index) {
-      do {
-        uint16_t eseg, eoff;
-        if (slot == 0xfffc) {
-          eseg = rt_ss;
-          eoff = bpoff(-0x18);
-        } else {
-          eseg = FP_SEG(L32(-0x38));
-          eoff = (uint16_t)(FP_OFF(L32(-0x38)) + slot + 4);
-        }
-        L16(-0xe) = eseg;
-        struct ProdItem *e = FAR_REC(struct ProdItem, eseg, eoff);
-        if ((e->w0 & PQ_QTY_MASK) == 0) goto next_entry;
-        if (((((uint32_t)e->w1 << 16) | e->w0) & PRODITEM_ITEM_DWORD_MASK) == 0x0c00 && (e->w1 & PQ_CLASS_MASK) == (PQ_CLASS_ITEM << 1)) {
-          if ((int16_t)(L16(-0x12) - 1) <= index) {
-            e->w0 = (uint16_t)((e->w0 & 0xfffc) | 0x03fc); /* the last alchemy entry: quantity 0x3fc */
-          } else if (target == index) {
-            dwr16(done_turn, 0xffff);
-            dwr16(first_turn, 0xffff);
-            goto done;
-          } else {
-            L16(-0xc) = 1;
-            goto next_entry;
-          }
-        }
-        L16(-2) = CALL16(work_on_production_entry, bpoff(-0x6c), rt_ss, eoff, L16(-0xe), (index == -1) ? 0 : bpoff(-0x18), bpoff(-0x34), L16(-0xc), bpoff(-0x14), 0);
-        if (target == index) {
-          if ((int16_t)L16(-2) > 0 && drd16(first_turn) == 0) dwr16(first_turn, L16(-0xa));
-          if (L16(-0x14) == 2) {
-            if (drd16(first_turn) == 0) goto done;
-            dwr16(done_turn, (uint16_t)(L16(-0xa) - 1));
-            goto done;
-          }
-          if (L16(-0x14) == 0 || L16(-0x14) == 1) {
-            dwr16(done_turn, L16(-0xa));
-            goto done;
-          }
-        }
-        L16(-0xc) = 0;
-        e = FAR_REC(struct ProdItem, L16(-0xe), eoff);
-        if ((e->w1 & PQ_CLASS_MASK) == (PQ_CLASS_ITEM << 1)) {
-          uint16_t item = prod_item_index(e);
-          if (item == 8 || item == 0) {
-            /* mines: the 12-bit field at bits 8 to 19 of the dword +0x14 of the planet copy grows by the count built */
-            uint32_t d = L32(-0x58);
-            uint32_t sum = d + ((uint32_t)(int32_t)(int16_t)L16(-2) << 8);
-            L32(-0x58) = d ^ ((sum ^ d) & 0x000fff00u);
-          } else if (item == 1 || item == 7) {
-            /* factories: the 12-bit field at bits 20 to 31 */
-            uint16_t hi = L16(-0x56);
-            uint16_t sum = (uint16_t)(hi + (uint16_t)(L16(-2) << 4));
-            L16(-0x56) = (uint16_t)(sum ^ ((sum ^ hi) & 0xf));
-          }
-        }
-        if ((int16_t)L16(-0x14) >= 5) break;
-      next_entry:
-        slot = (uint16_t)(slot + 4);
-        index++;
-      } while (index < (int16_t)L16(-0x12));
-    }
-    if (target < 0) {
-      dwr16(first_turn, (uint16_t)L32(-0x28));
-      if (target == -1) dwr16(first_turn, (uint16_t)(drd16(first_turn) + (uint16_t)L32(-8)));
-      goto done;
-    }
-    for (uint16_t k = 0; k < 3; k++) L32((int16_t)(-0x50 + 4 * k)) = L32((int16_t)(-0x34 + 4 * k));
-    {
-      const uint16_t a[3] = {bpoff(-0x6c), rt_ss, 1};
-      (void)CALL(planet_population_change, a[0], a[1], a[2]);
-    }
-    L16(-0xa) = (uint16_t)(L16(-0xa) + 1);
-    if ((int16_t)L16(-0xa) >= 100) {
-      if (drd16(first_turn) == 0) dwr16(first_turn, 100);
-      dwr16(done_turn, 100);
-      goto done;
-    }
-  }
-done:
-  if (L32(-0x38) != 0) free_typed_array(L32(-0x38));
-  FRAME_LEAVE();
-  (void)queue;
-}
+enum { ZIP_FRAME = 64, FRAMED_AT = -58, ZIP_PAINT_AT = -42, ZIP_PLACE_AT = -8, DS_ZIP_PLACE = 3332, UNUSED_NAME = 1197, CUSTOM_NAME = 1198 };
 
-/* One of the four cost words {iron, boron, germanium, resources} of an item, dword k of the result at DS:out. */
-static inline void cost_out(uint16_t out, uint16_t k, uint32_t v) { dwr32((uint16_t)(out + 4 * k), v); }
-/* 28:0x21ee(player record, attribute n) and 28:0x2230(player record, trait n): the player's attribute and trait flags. */
-static inline uint16_t player_attr(uint16_t row, uint16_t n) { return CALL16(race_attribute, row, n); }
-static inline uint16_t player_trait(uint16_t row, uint16_t n) { return CALL16(race_has_trait, row, n); }
-#define PLAYER_ROW(p) ((uint16_t)((uint16_t)(p) * 0xc0 + DS_PLAYERS))
-
-/* The saving a replaced part gives back (26:0x21e4): out -= min(value, out), both 16-bit unsigned. */
-static inline uint16_t part_saving(uint16_t remaining, uint16_t value) { return (uint16_t)(remaining - (value < remaining ? value : remaining)); }
-
-/* production_item_cost: 26:0x21e4 (Ghidra FUN_10c8_21e4, alias fn_26_21e4), 2038 bytes. The inventory lists
- * only the first 1132 bytes (up to the jump table cs:0x2650 for the items of class 1); the case bodies
- * 0x2688 to 0x29d9 belong to the same function and are written here too.
- * ENTER 0x56,0; PUSH DI; PUSH SI. FAR CDECL, no result: [BP+6] far pointer to the planet record, [BP+0xa]
- * far pointer to a ProdItem, [BP+0xe] near pointer to 4 dwords (iron, boron, germanium, resources), [BP+0x10]
- * the player, [BP+0x12] non-zero for the cost of one unit (0: multiplied by the quantity of the entry).
- * Class 2 (ship design; index 0 to 15 the player's ship designs DS:0xbe, from 16 the starbase designs
- * DS:0x10c, minus 16): a design hidden by bit 1 of its flags byte +0x7c costs 0 and returns at once. The
- * cost words come from 7:0x3b60. A starbase design built at a planet that has a starbase
- * (flags +5 bit 1) is paid as an upgrade: with a different hull the cost is the larger of half the cost and the
- * cost less half of the old design's; with the same hull the old hull's cost (10:0x7a92 of the 2:0x507c
- * hull record) is taken off and the slots (4 bytes from design +0x3a: part category word, part index
- * byte, count byte) are compared one by one with the old design's: the saving of a replaced part is
- * 70 percent less than its old cost, (different category: new cost - max(old * 7 / -10 + new, new * 3
- * / 10)), or with the same category 80 percent / 20 percent, or the cheaper of equal parts. Starbase
- * designs cost a fifth less for the player traits 3 or race value 8 and are rounded half up to a
- * half; plain designs are the words as read.
- * Class 1 items (the jump table, index 0 to 0x1b): 0 and 8 cost only the attribute 5 of the player in the resource
- * slot; 1 and 7 the trait 0x1f based mix; 2 and 9 the cost of the item 9 of kind 0x8000
- * (2:0x50f8, 3/5 for race value 4); 3 and 0xb 25 or 100 resources by trait 6; 4, 5 and 0xc 70 or 100 resources
- * by trait 1 (half for race value 3); 6 and 0x11 and 0xe to 0x10 fixed costs by race value; 0xd and 0x12
- * to 0x1b the part costs of 10:0x7a92 for the items of kind 0x8000 index 0xe and index - 0x12. */
-DECOMP(26, 0x21e4, production_item_cost, FAR_CDECL)
-void production_item_cost(uint32_t planet, uint32_t item, uint16_t out, int16_t player, int16_t one_unit)
-{
-  FRAME_ENTER_REGS(0x56, 2);
-  const uint16_t pseg = FP_SEG(planet), poff = FP_OFF(planet);
-  const uint16_t iseg = FP_SEG(item), ioff = FP_OFF(item);
-  const uint16_t prow = PLAYER_ROW(player);
-  const uint16_t race = player_attr(PLAYER_ROW(rd16(pseg, (uint16_t)(poff + 2))), 0x0e);
-  uint16_t w0 = rd16(iseg, ioff), w1 = rd16(iseg, (uint16_t)(ioff + 2));
-  const uint16_t idx = (uint16_t)(((w0 & PQ_ITEM_W0_MASK) >> 10) | ((w1 & 1) << 6));
-  const uint32_t qty = (uint32_t)(w0 & PQ_QTY_MASK);
-  if ((w1 & PQ_CLASS_MASK) == (PQ_CLASS_DESIGN << 1)) {
-    bool starbase_design = idx >= 0x10;
-    uint32_t table = starbase_design ? drd32((uint16_t)(player * 4 + 0x10c)) : drd32((uint16_t)(player * 4 + 0xbe));
-    uint16_t n = starbase_design ? (uint16_t)(idx - 0x10) : idx;
-    const uint16_t tseg = FP_SEG(table);
-    const uint16_t rec = (uint16_t)(n * 0x8d + FP_OFF(table));
-    if ((rd8(tseg, (uint16_t)(rec + 0x7c)) & 2) != 0) {
-      for (uint16_t k = 0; k < 4; k++) cost_out(out, k, 0);
-      FRAME_LEAVE();
-      return;
-    }
-    (void)CALL(design_cost_words_maybe, player, rec, tseg, bpoff(-0x32));
-    if (starbase_design && (rd8(pseg, (uint16_t)(poff + 5)) & 2) != 0) {
-      uint32_t own = drd32((uint16_t)(player * 4 + 0x10c));
-      const uint16_t cseg = FP_SEG(own);
-      const uint16_t cur = (uint16_t)((rd8(pseg, (uint16_t)(poff + 0x2c)) & 0xf) * 0x8d + FP_OFF(own));
-      (void)CALL(design_cost_words_maybe, player, cur, cseg, bpoff(-0x42));
-      if (rd16(tseg, rec) != rd16(cseg, cur)) {
-        /* a different hull: the larger of half the cost and the cost less half of the old design's */
-        for (uint16_t k = 0; k < 4; k++) {
-          uint16_t cost = L16((int16_t)(-0x32 + 2 * k));
-          uint16_t half = (uint16_t)(cost >> 1);
-          int16_t old = (int16_t)L16((int16_t)(-0x42 + 2 * k));
-          int16_t less = (int16_t)(cost - (uint16_t)(int16_t)((old - (old < 0 ? -1 : 0)) >> 1));
-          L16((int16_t)(-0x32 + 2 * k)) = (less >= (int16_t)half) ? (uint16_t)less : half;
-        }
-      } else {
-        uint32_t hull = far_call(2, 0x507c, (const uint16_t[1]){rd16(cseg, cur)}, 1);
-        L16(-0x2a) = 0;
-        L16(-0x26) = (uint16_t)hull;
-        L16(-0x24) = (uint16_t)(hull >> 16);
-        CALL(part_cost, player, bpoff(-0x2a), bpoff(-0x3a));
-        for (uint16_t k = 0; k < 4; k++) L16((int16_t)(-0x32 + 2 * k)) = (uint16_t)(L16((int16_t)(-0x32 + 2 * k)) - L16((int16_t)(-0x3a + 2 * k)));
-        uint16_t slots = rd8(cseg, (uint16_t)(cur + 0x7a));
-        if ((int16_t)slots > 0) {
-          uint16_t this_slot = (uint16_t)(rec + 0x3c), cur_slot = (uint16_t)(cur + 0x3c);
-          for (; slots != 0; slots--, this_slot = (uint16_t)(this_slot + 4), cur_slot = (uint16_t)(cur_slot + 4)) {
-            if (rd8(cseg, (uint16_t)(cur_slot + 1)) == 0 || rd8(tseg, (uint16_t)(this_slot + 1)) == 0) continue;
-            L32(-0x2a) = rd32(cseg, (uint16_t)(cur_slot - 2));
-            (void)far_call(2, 0x50f8, (const uint16_t[1]){bpoff(-0x2a)}, 1);
-            CALL(part_cost, player, bpoff(-0x2a), bpoff(-0x3a));
-            L32(-0x2a) = rd32(tseg, (uint16_t)(this_slot - 2));
-            (void)far_call(2, 0x50f8, (const uint16_t[1]){bpoff(-0x2a)}, 1);
-            CALL(part_cost, player, bpoff(-0x2a), bpoff(-0x22));
-            const uint16_t same_category = (rd16(tseg, (uint16_t)(this_slot - 2)) == rd16(cseg, (uint16_t)(cur_slot - 2)));
-            const uint16_t same_part = (uint8_t)(rd8(tseg, this_slot) ^ rd8(cseg, cur_slot)) == 0;
-            for (uint16_t k = 0; k < 4; k++) {
-              uint16_t a = (uint16_t)(rd8(cseg, (uint16_t)(cur_slot + 1)) * L16((int16_t)(-0x3a + 2 * k)));
-              L16((int16_t)(-0x3a + 2 * k)) = a;
-              uint16_t b = (uint16_t)(rd8(tseg, (uint16_t)(this_slot + 1)) * L16((int16_t)(-0x22 + 2 * k)));
-              L16((int16_t)(-0x22 + 2 * k)) = b;
-              uint16_t value;
-              if (!same_category || !same_part) {
-                /* a part of another category: 70 / 30 percent; another part of the same category: 80 / 20 */
-                int16_t t1 = (int16_t)((int16_t)((int32_t)(int16_t)(same_category ? (uint16_t)(a << 3) : (uint16_t)(a * 7)) / -10) + (int16_t)b);
-                int16_t u = (int16_t)((int32_t)(int16_t)(same_category ? (uint16_t)(b * 2) : (uint16_t)(b * 3)) / 10);
-                int16_t best = (t1 >= u) ? t1 : u;
-                value = (uint16_t)(b - (uint16_t)best);
-              } else {
-                int16_t diff = (int16_t)(b - a);
-                value = (uint16_t)(b - (uint16_t)(diff >= 0 ? diff : 0));
-              }
-              L16((int16_t)(-0x32 + 2 * k)) = part_saving(L16((int16_t)(-0x32 + 2 * k)), value);
-            }
-          }
-        }
-      }
-    }
-    if (starbase_design) {
-      if (player_trait(PLAYER_ROW(player), 3) != 0 || player_attr(PLAYER_ROW(player), 0x0e) == 8) {
-        for (uint16_t k = 0; k < 4; k++) {
-          uint16_t v = L16((int16_t)(-0x32 + 2 * k));
-          L16((int16_t)(-0x32 + 2 * k)) = (uint16_t)(v - v / 5);
-        }
-      }
-      for (uint16_t k = 0; k < 4; k++) cost_out(out, k, (uint16_t)((uint16_t)(L16((int16_t)(-0x32 + 2 * k)) + 1) >> 1));
-    } else {
-      for (uint16_t k = 0; k < 4; k++) cost_out(out, k, L16((int16_t)(-0x32 + 2 * k)));
-    }
-    goto scale;
+static void show_selected_preset(uint16_t dialog) { CALL(zip_prod_fill_preset_list, dialog, zip_preset_at(g_zip_selected_preset)); }
+/* Copy a text for a button: its '&' are doubled, or they would underline the next letter. */
+static void copy_label(uint16_t to, uint16_t from) {
+  const uint8_t *text = LINN(from);
+  uint8_t *label = LINN(to);
+  for (; *text != 0; text++) {
+    *label++ = *text;
+    if (*text == '&') *label++ = *text;
   }
-  if (idx > 0x1b) goto scale;
-  switch (idx) {
-    case 0:
-    case 8:
-      for (uint16_t k = 0; k < 3; k++) cost_out(out, k, 0);
-      cost_out(out, 3, (uint32_t)(int32_t)(int16_t)player_attr(prow, 5));
-      break;
-    case 1:
-    case 7: {
-      uint16_t attr = player_trait(prow, 0x1f);
-      if ((g_ui_flags_b_maybe & 8) != 0) {
-        uint32_t v = (uint32_t)(int32_t)(int16_t)(uint16_t)(2 - attr);
-        for (uint16_t k = 0; k < 3; k++) cost_out(out, k, v);
-      } else {
-        cost_out(out, 0, 0);
-        cost_out(out, 1, 0);
-        cost_out(out, 2, (uint32_t)(int32_t)(int16_t)(uint16_t)(4 - attr));
-      }
-      cost_out(out, 3, (uint32_t)(int32_t)(int16_t)player_attr(prow, 2));
-      break;
-    }
-    case 2:
-    case 9: {
-      L16(-0x2a) = 0x8000;
-      L16(-0x28) = (uint16_t)((L16(-0x28) & 0xff00) | 0x09);
-      (void)far_call(2, 0x50f8, (const uint16_t[1]){bpoff(-0x2a)}, 1);
-      const uint16_t tseg = L16(-0x24), toff = L16(-0x26);
-      for (uint16_t k = 0; k < 3; k++) cost_out(out, k, (uint32_t)(int32_t)(int16_t)rd16(tseg, (uint16_t)(toff + 0x2c + 2 * k)));
-      cost_out(out, 3, rd16(tseg, (uint16_t)(toff + 0x2a)));
-      if (player_attr(prow, 0x0e) == 4) {
-        for (uint16_t k = 0; k < 4; k++) {
-          uint32_t x = drd32((uint16_t)(out + 4 * k));
-          cost_out(out, k, (x * 3u) / 5u);
-        }
-      }
-      break;
-    }
-    case 3:
-    case 0x0b:
-      for (uint16_t k = 0; k < 3; k++) cost_out(out, k, 0);
-      cost_out(out, 3, (uint32_t)(int32_t)(int16_t)(uint16_t)((player_trait(prow, 6) == 0 ? 0x4b : 0) + 0x19));
-      break;
-    case 4:
-    case 5:
-    case 0x0c: {
-      for (uint16_t k = 0; k < 3; k++) cost_out(out, k, 0);
-      cost_out(out, 3, player_trait(prow, 1) == 0 ? 100 : 0x46);
-      if (race == 3) cost_out(out, 3, drd32((uint16_t)(out + 12)) >> 1);
-      break;
-    }
-    case 6:
-    case 0x11: {
-      int16_t v = (race == 6) ? 0x19 : (race == 7) ? 0x30 : 0x2c;
-      for (uint16_t k = 0; k < 3; k++) cost_out(out, k, (uint32_t)(int32_t)v);
-      cost_out(out, 3, (uint32_t)(int32_t)((race == 6) ? 5 : 10));
-      break;
-    }
-    case 0x0d:
-      L16(-0x2a) = 0x8000;
-      L16(-0x28) = (uint16_t)((L16(-0x28) & 0xff00) | 0x0e);
-      (void)far_call(2, 0x50f8, (const uint16_t[1]){bpoff(-0x2a)}, 1);
-      CALL(part_cost, player, bpoff(-0x2a), bpoff(-0x32));
-      for (uint16_t k = 0; k < 4; k++) cost_out(out, k, L16((int16_t)(-0x32 + 2 * k)));
-      break;
-    case 0x0e:
-    case 0x0f:
-    case 0x10: {
-      uint16_t v = (race == 6) ? 0x46 : (race == 7) ? 0x78 : 0x6e;
-      for (uint16_t k = 0; k < 3; k++) cost_out(out, k, (uint32_t)(int32_t)(int16_t)(((uint16_t)(idx - k) == 0x0e) ? v : 0));
-      cost_out(out, 3, (uint32_t)(int32_t)((race == 6) ? 5 : 10));
-      break;
-    }
-    default: { /* 0x12 to 0x1b: the parts of kind 0x8000, index 0x1b being read as 0x12 */
-      uint16_t part = (uint16_t)((idx == 0x1b) ? 0 : idx - 0x12);
-      L16(-0x2a) = 0x8000;
-      L16(-0x28) = (uint16_t)((L16(-0x28) & 0xff00) | (uint8_t)part);
-      (void)far_call(2, 0x50f8, (const uint16_t[1]){bpoff(-0x2a)}, 1);
-      CALL(part_cost, player, bpoff(-0x2a), bpoff(-0x32));
-      for (uint16_t k = 0; k < 4; k++) cost_out(out, k, L16((int16_t)(-0x32 + 2 * k)));
-      break;
-    }
-    case 0x0a:
-      break;
-  }
-scale:
-  if (one_unit == 0) {
-    for (uint16_t k = 0; k < 4; k++) cost_out(out, k, qty * drd32((uint16_t)(out + 4 * k)));
-  }
-  FRAME_LEAVE();
+  *label = 0;
 }
-
-/* The near address of string `id` of the table 8:0x8df4. The original has already pushed `pending` words (the
- * arguments of the API call that uses the string), which the callee's frame lies below. */
-static uint16_t string_with_pending(uint16_t id, uint16_t pending) {
-  const uint16_t sp0 = rt_sp;
-  rt_sp = (uint16_t)(sp0 - 2 * pending);
-  uint16_t s = CALL16(string_by_number, id);
-  rt_sp = sp0;
-  return s;
+/* A frame around the names of the templates, and whether the selected one leaves research only what is left over. */
+static void paint_zip_dialog(uint16_t dialog) {
+  enum { HEADING = 1200, FIRST_RESEARCH_TEXT = 1205, HEADING_INDENT = 8, SUNKEN_FILLED = -1 };
+  const uint16_t dc = BeginPaint(dialog, bp_far(ZIP_PAINT_AT));
+  RectUA *framed = &BP_LOCAL(RectUA, FRAMED_AT);
+  const RectUA *last = &BP_LOCAL(RectUA, ZIP_PLACE_AT);
+  GetClientRect(dialog, bp_far(ZIP_PLACE_AT));
+  GetWindowRect(GetDlgItem(dialog, ID_FIRST_PRESET), bp_far(FRAMED_AT));
+  ScreenToClient(dialog, bp_far(FRAMED_AT));
+  GetWindowRect(GetDlgItem(dialog, ID_LAST_PRESET), bp_far(ZIP_PLACE_AT));
+  ScreenToClient(dialog, bp_far(ZIP_PLACE_AT + (int16_t)offsetof(RectUA, right)));
+  framed->right = last->right;
+  framed->bottom = last->bottom;
+  const int16_t line = (int16_t)g_text_line_height;
+  CALL(inflate_rect, bp_near(FRAMED_AT), line, line >> 1);
+  CALL(draw_edge, dc, bp_near(FRAMED_AT), SUNKEN_FILLED);
+  use_bold(dc);
+  SetBkColor(dc, g_color_btnface);
+  uint16_t length = load_value(HEADING);
+  TextOut(dc, (int16_t)(framed->left + HEADING_INDENT), (int16_t)(framed->top - (line >> 1)), ds_far(DS_TEXT_BUFFER), (int16_t)length);
+  const struct ZipPreset *preset = zip_preset(g_zip_selected_preset);
+  if (preset->in_use != 0) {
+    length = load_value((uint16_t)(FIRST_RESEARCH_TEXT + preset->kind));
+    TextOut(dc, framed->left, (int16_t)g_zip_production_text_y, ds_far(DS_TEXT_BUFFER), (int16_t)length);
+  }
+  EndPaint(dialog, bp_far(ZIP_PAINT_AT));
 }
-/* strlen of the string at seg:off. */
-static uint16_t string_length(uint16_t seg, uint16_t off) {
-  uint16_t n = 0;
-  while (rd8(seg, (uint16_t)(off + n)) != 0) n++;
-  return n;
+static void init_zip_dialog(uint16_t dialog) {
+  enum { TITLE = 556, GAP = 2, MARGIN = 6 };
+  const RectUA *window = &BP_LOCAL(RectUA, ZIP_PLACE_AT), *inside = &BP_LOCAL(RectUA, FRAMED_AT);
+  SetWindowText(dialog, ds_far(game_text(TITLE)));
+  GetWindowRect(dialog, bp_far(ZIP_PLACE_AT));
+  GetClientRect(dialog, bp_far(FRAMED_AT));
+  const int16_t border = (int16_t)(window->bottom - inside->bottom - window->top);
+  GetWindowRect(GetDlgItem(dialog, ID_QUEUE), bp_far(FRAMED_AT));
+  MapWindowPoints(0, dialog, bp_far(FRAMED_AT), 2);
+  g_zip_production_text_y = (uint16_t)(inside->bottom + GAP);
+  SetWindowPos(dialog, 0, 0, 0, (int16_t)(window->right - window->left), (int16_t)(border + inside->bottom + g_text_line_height + MARGIN), NOT_MOVED);
+  CheckRadioButton(dialog, ID_FIRST_PRESET, ID_LAST_PRESET, ID_FIRST_PRESET);
+  CALL(zip_prod_enable_buttons, dialog, 0);
+  g_zip_selected_preset = 0;
+  show_selected_preset(dialog);
+  for (uint16_t n = 0; n < ZIP_PRESETS; n++) {
+    if (zip_preset(n)->in_use == 0) print_value(UNUSED_NAME, (uint16_t)(n + 1));
+    else copy_label(DS_TEXT_BUFFER, zip_preset_at(n));
+    SetWindowText(GetDlgItem(dialog, (uint16_t)(ID_FIRST_PRESET + n)), ds_far(DS_TEXT_BUFFER));
+  }
+  CALL(window_place, dialog, DS_ZIP_PLACE, USE_PLACE);
+  advance_tutorial();
 }
-
-/* production_paint_cost_panel: 26:0x1b5a (Ghidra FUN_10c8_1b5a, alias fn_26_1b5a), 1000 bytes.
- * ENTER 0x92,0; PUSH DI; PUSH SI. FAR CDECL, no result: the dialog window [BP+6] and a device context
- * [BP+8] (0 = take one with GetDC and release it at the end; the context is also stored back into [BP+8]).
- * Paints the "cost of the selected item" panel of the production dialog under the two lists: for the
- * list 0x416 (available items, pass 0) and the list 0x417 (the queue, pass 1) whose selection is the
- * item (LB_GETCURSEL, message 0x409; pass 1 skips an empty selection): the item is the sel-th available
- * entry with quantity (one unit) or the (sel-1)-th entry of the edited list DS:0xcd2; its cost comes from
- * 26:0x21e4 and is printed as a heading (string 0x32e), then four lines (iron, boron, germanium with
- * unit "kT", resources) in the colours of the table DS:0x418, labels from the near pointers of DS:0x464, the amount
- * right aligned with 8:0x9398 and, in pass 1, a description line (string 0x32f with the byte
- * (item word 1 >> 4) & 0x7f, plus the text 9:0x2112 builds in DS:0x5866). The window DS:0x4c78 / 0x4c7c
- * keeps the rectangle of the diamond marker (5:0x34fc, brush DS:0x5a5c) drawn at the end beside the
- * string 0xce. */
-DECOMP(26, 0x1b5a, production_paint_cost_panel, FAR_CDECL)
-void production_paint_cost_panel(uint16_t hdlg, uint16_t hdc)
-{
-  FRAME_ENTER_REGS(0x92, 2);
-  uint16_t release = 0;
-  if (hdc == 0) {
-    release = 1;
-    hdc = GetDC(hdlg);
-  }
-  (void)SelectObject(hdc, drd16(0x292e));
-  uint16_t unit_text = string_with_pending(0x02ed, 1);
-  uint16_t width = (uint16_t)GetTextExtent(hdc, dsfp(unit_text), 2);
-  (void)SelectObject(hdc, drd16(0x2930));
-  (void)SetBkColor(hdc, drd32(0x253a));
-  BP_LOCAL(uint16_ua, 8) = hdc;
-  for (uint16_t pass = 0; (int16_t)pass < 2; pass++) {
-    const uint16_t list_id = (pass == 0) ? 0x416 : 0x417;
-    GetWindowRect(GetDlgItem(hdlg, list_id), bpfp(-0x1c));
-    ScreenToClient(hdlg, bpfp(-0x1c));
-    ScreenToClient(hdlg, bpfp(-0x18));
-    L32(-0xa) = SendMessage(GetDlgItem(hdlg, list_id), 0x0409, 0, 0);
-    if ((int16_t)(L32(-0xa) >> 16) < 0) continue;
-    if (L32(-0xa) == 0 && pass == 1) continue;
-    uint32_t entry;
-    if (pass == 0) {
-      uint16_t i = 0;
-      if ((int16_t)g_entry_list_count_maybe > 0) {
-        uint16_t at = g_entry_list_ptr_maybe;
-        for (;;) {
-          if ((drd16(at) & PQ_QTY_MASK) != 0) {
-            uint32_t before = L32(-0xa);
-            L32(-0xa) = before - 1;
-            if (before == 0) break;
-          }
-          at = (uint16_t)(at + 4);
-          i++;
-          if (!((int16_t)i < (int16_t)g_entry_list_count_maybe)) break;
-        }
-      }
-      uint32_t e = drd32((uint16_t)(g_entry_list_ptr_maybe + (uint16_t)(i << 2)));
-      entry = (e & 0xffff0000u) | (uint16_t)(((uint16_t)e & 0xfc01) | 1);
-    } else {
-      L32(-0xa) = L32(-0xa) - 1;
-      uint16_t at = (uint16_t)((uint16_t)L32(-0xa) << 2);
-      entry = rd32(FP_SEG(g_production_list), (uint16_t)(FP_OFF(g_production_list) + at + 4));
-    }
-    L32(-0x14) = entry;
-    {
-      const uint16_t a[7] = {CURSOR_PLANET, MEM_SEL_DGROUP, bpoff(-0x14), rt_ss, bpoff(-0x2c), g_current_player, 0};
-      (void)call26(0x21e4, a, 7);
-    }
-    L16(-0x16) = (uint16_t)(drd16(0x4b6e) + 4);
-    (void)SelectObject(hdc, drd16(0x2930));
-    {
-      uint16_t heading = string_with_pending(0x032e, 3);
-      (void)TextOut(hdc, (int16_t)L16(-0x1c), (int16_t)L16(-0x16), dsfp(heading), 0x12);
-    }
-    L16(-0x1c) = (uint16_t)(L16(-0x1c) + 0x14);
-    L16(-0x18) = (uint16_t)(L16(-0x18) - 0x14);
-    uint16_t line = 0;
-    for (uint16_t cost = bpoff(-0x2c); cost <= bpoff(-0x20); cost = (uint16_t)(cost + 4), line++) {
-      const uint16_t row = (cost == bpoff(-0x20)) ? 5 : line;
-      L16(-0x16) = (uint16_t)(L16(-0x16) + drd16(0x267a));
-      (void)SelectObject(hdc, drd16(0x2930));
-      (void)SetTextColor(hdc, drd32((uint16_t)(0x418 + 4 * row)));
-      const uint16_t label = drd16((uint16_t)(0x464 + 2 * row));
-      (void)TextOut(hdc, (int16_t)L16(-0x1c), (int16_t)L16(-0x16), dsfp(label), (int16_t)lstrlen(dsfp(label)));
-      (void)SelectObject(hdc, drd16(0x292e));
-      (void)SetTextColor(hdc, drd32(0x4ac0));
-      const uint16_t sp0 = rt_sp;
-      const uint32_t amount = rd32(rt_ss, cost);
-      pushw((uint16_t)(amount >> 16));
-      pushw((uint16_t)amount);
-      uint16_t n = (uint16_t)_wsprintf(dsfp(NAME_BUF), dsfp(drd16(0x0170)), MK_FP(rt_ss, rt_sp));
-      rt_sp = sp0;
-      CALL(draw_text_right, hdc, (uint16_t)(L16(-0x18) - width - 2), L16(-0x16), NAME_BUF, n, drd16(0x288a));
-      if (cost <= bpoff(-0x24)) {
-        uint16_t unit = string_with_pending(0x02ed, 3);
-        (void)TextOut(hdc, (int16_t)(uint16_t)(L16(-0x18) - width), (int16_t)L16(-0x16), dsfp(unit), 2);
-      }
-    }
-    if (pass != 0) {
-      uint16_t h = drd16(0x267a);
-      L16(-0x16) = (uint16_t)(L16(-0x16) + (uint16_t)((int16_t)(uint16_t)(3 * h) / 2));
-      (void)SelectObject(hdc, drd16(0x2930));
-      const uint16_t v = (uint16_t)((L16(-0x12) >> 4) & 0x7f);
-      const uint16_t sp0 = rt_sp;
-      pushw(v);
-      uint16_t fmt = CALL16(string_by_number, 0x032f);
-      L16(-6) = (uint16_t)_wsprintf(bpfp(-0x90), dsfp(fmt), MK_FP(rt_ss, (uint16_t)(sp0 - 2)));
-      rt_sp = sp0;
-      (void)CALL(production_item_finish_turns, CURSOR_PLANET, MEM_SEL_DGROUP, (uint16_t)g_production_list,
-                      (uint16_t)(g_production_list >> 16), L16(-0xa), 0, 0);
-      copy_string(rt_ss, (uint16_t)(bpoff(-0x90) + L16(-6)), MEM_SEL_DGROUP, NAME_BUF);
-      (void)TextOut(hdc, (int16_t)(uint16_t)(L16(-0x1c) - 0x14), (int16_t)L16(-0x16), bpfp(-0x90),
-                    (int16_t)string_length(rt_ss, bpoff(-0x90)));
-      (void)SelectObject(hdc, drd16(0x292e));
-    }
-  }
-  GetClientRect(hdlg, bpfp(-0x1c));
-  {
-    uint16_t h = drd16(0x267a);
-    uint16_t cx = (uint16_t)(h | 1);
-    uint16_t half5 = (uint16_t)((int16_t)(uint16_t)(5 * h) / 2);
-    L16(-0x1a) = (uint16_t)((uint16_t)(L16(-0x16) - half5) - 0x0c);
-    L16(-0x16) = (uint16_t)(cx + L16(-0x1a));
-    L16(-0x1c) = 6;
-    L16(-0x18) = (uint16_t)(h + 6);
-  }
-  {
-    const uint16_t a[3] = {hdc, bpoff(-0x1c), drd16(0x5a5c)};
-    (void)far_call(5, 0x34fc, a, 3);
-  }
-  dwr32(0x4c78, L32(-0x1c));
-  dwr32(0x4c7c, L32(-0x18));
-  (void)SelectObject(hdc, drd16(0x2930));
-  uint16_t n = CALL16(load_string_near, 0x00ce, NAME_BUF);
-  (void)TextOut(hdc, (int16_t)(uint16_t)(L16(-0x18) + 4), (int16_t)L16(-0x1a), dsfp(NAME_BUF), (int16_t)n);
-  if (release != 0) (void)ReleaseDC(hdlg, hdc);
-  FRAME_LEAVE();
+/* Ask for the name of the selected template, false = cancelled. The first one has a name that stays. */
+static bool rename_preset(uint16_t dialog, uint32_t procedure) {
+  enum { DS_LABEL = 22694 };
+  const uint16_t selected = g_zip_selected_preset;
+  if (selected == 0) return true;
+  if (DialogBox(g_app_instance, IDD_RENAME_BATTLE_PLAN, g_main_window, procedure) == 0) return false;
+  if (NEAR_AT(uint8_t, DS_TEXT_BUFFER) == 0) print_value(CUSTOM_NAME, selected);
+  strcpy(LINN(zip_preset_at(selected)), LINN(DS_TEXT_BUFFER));
+  copy_label(DS_LABEL, DS_TEXT_BUFFER);
+  SetWindowText(GetDlgItem(dialog, (uint16_t)(ID_FIRST_PRESET + selected)), ds_far(DS_LABEL));
+  return true;
 }
-
-/* Signed halving as the compiler writes it for "x / 2" (CDQ; SUB AX,DX; SAR AX,1): truncates toward zero. */
-static inline int16_t half(int16_t x) { return (int16_t)((x - (x < 0 ? -1 : 0)) >> 1); }
-/* One SetWindowPos of a control of the production dialog, SWP_NOZORDER (4): moved and sized. */
-static void place_control(uint16_t hdlg, uint16_t id, int16_t x, int16_t y, int16_t cx, int16_t cy) {
-  (void)SetWindowPos(GetDlgItem(hdlg, id), 0, x, y, cx, cy, 4);
+/* Keep the automatic items of the edited queue in the selected template. */
+static void store_queue_in_preset(void) {
+  struct ZipPreset *preset = zip_preset(g_zip_selected_preset);
+  preset->in_use = 1;
+  uint8_t stored = 0;
+  for (uint16_t n = 0; n < edited_queue()->count && stored < ZIP_ITEMS; n++) {
+    const uint32_t entry = *edited_entry(n);
+    if (is_automatic(entry)) preset->items[stored++] = (uint16_t)(prod_entry_quantity(entry) << ZIP_QUANTITY_SHIFT | prod_entry_item(entry));
+  }
+  preset->count = stored;
+  preset->kind = gives_leftovers_only();
 }
-
-/* production_dialog_init: the WM_INITDIALOG part of 26:0x08e2 (the layout of the production dialog). The ids at
- * 0x42e, 0x42f, 1, 2 are the four buttons under the lists, the ids 0x418, 0x419, 0x439, 0x43a, 0x42d and 0x76 the
- * six buttons beside them, 0x8b the research check box, 0x416 the list of available items and 0x417 the
- * queue. All sizes derive from the client rectangle and the text height DS:0x267a. */
-static void production_dialog_layout(uint16_t hwnd) {
-  static const uint16_t ids[10] = {0x42e, 0x42f, 1, 2, 0x418, 0x419, 0x439, 0x43a, 0x42d, 0x76};
-  production_dialog_hwnd = hwnd;
-  if ((int16_t)drd16((uint16_t)(g_current_player * 0xc0 + 0x5a66)) <= 1) {
-    (void)EnableWindow(GetDlgItem(hwnd, 0x42f), 0);
-    (void)EnableWindow(GetDlgItem(hwnd, 0x42e), 0);
+/* The button "rename", and with `store` the one that also stores the queue in the template. */
+static void change_preset(uint16_t dialog, bool store) {
+  if (zip_preset(g_zip_selected_preset)->in_use != 0) copy_value(ds_far(zip_preset_at(g_zip_selected_preset)));
+  else print_value(CUSTOM_NAME, g_zip_selected_preset);
+  const uint32_t procedure = MakeProcInstance((uint32_t)FN_RENAMEZIPDLG, g_app_instance);
+  if (rename_preset(dialog, procedure)) {
+    if (store) {
+      store_queue_in_preset();
+      show_selected_preset(dialog);
+    }
+    CALL(zip_prod_enable_buttons, dialog, g_zip_selected_preset);
   }
-  int16_t width, height;
-  const int16_t text_h = (int16_t)drd16(0x267a);
-  if ((drd8(0x0791) & 0xc0) >= 0x40) {
-    width = 0x2f8;
-    height = 0x244;
-  } else {
-    width = 0x262;
-    height = (int16_t)(uint16_t)((uint16_t)(text_h + 1) * 0x18);
-  }
-  (void)SetWindowPos(hwnd, 0, 0, 0, width, height, 6);
-  GetClientRect(hwnd, bpfp(-0x14));
-  const int16_t right = (int16_t)L16(-0x10);
-  const int16_t mid_x = (int16_t)(right >> 1);
-  const int16_t row_y = (int16_t)(half((int16_t)(uint16_t)(text_h * -0x11)) + (int16_t)L16(-0xe) - 0x18);
-  int16_t x0 = (int16_t)((int16_t)((int32_t)(int16_t)(uint16_t)(right * 11) / 0x14) + 0x10);
-  int32_t span = (int16_t)(right - x0);
-  const int16_t quarter = (int16_t)(((span + ((span >> 31) & 3)) >> 2));
-  const int16_t line_h = half((int16_t)(uint16_t)(text_h * 3));
-  int16_t bottom = (int16_t)(L16(-0xe) - (uint16_t)(line_h + 6));
-  place_control(hwnd, 0x8b, 6, bottom, (int16_t)(x0 - 0xc), line_h);
-  for (uint16_t i = 0; i < 4; i++) {
-    place_control(hwnd, ids[i], x0, bottom, (int16_t)(quarter - 6), line_h);
-    x0 = (int16_t)(x0 + quarter);
-  }
-  const int16_t wide = (int16_t)(quarter + 0x18);
-  x0 = (int16_t)(mid_x - (int16_t)((int16_t)(wide - 6) >> 1));
-  int16_t step = (int16_t)((int32_t)(int16_t)(row_y - (int16_t)(uint16_t)(text_h * 9)) / 5);
-  step = (int16_t)(step + line_h - 3);
-  int16_t y = 8;
-  if (step > 0x32) {
-    y = (int16_t)(half((int16_t)(uint16_t)((uint16_t)(step - 0x32) * 5)) + 8);
-    step = 0x32;
-  }
-  for (uint16_t i = 4; i < 10; i++) {
-    place_control(hwnd, ids[i], x0, y, (int16_t)(wide - 6), line_h);
-    y = (int16_t)(y + step);
-  }
-  place_control(hwnd, 0x416, 6, 6, (int16_t)(x0 - 0xc), row_y);
-  GetWindowRect(GetDlgItem(hwnd, 0x416), bpfp(-0x1c));
-  place_control(hwnd, 0x417, (int16_t)(wide + x0), 6, (int16_t)(x0 - 0xc), (int16_t)(L16(-0x16) - L16(-0x1a)));
-  ScreenToClient(hwnd, bpfp(-0x18));
-  dwr16(0x4b6e, L16(-0x16));
+  FreeProcInstance(procedure);
+  SetFocus(dialog);
+  g_ui_flags_e_maybe |= SETTINGS_TO_SAVE;
 }
-
-/* production_dialog_proc: 26:0x08e2 (Ghidra FUN_10c8_08e2, alias fn_26_08e2), 1425 bytes. FAR PASCAL (hwnd [BP+0xE],
- * msg [BP+0xC], wParam [BP+0xA], lParam [BP+6]), ENTER 0xf0,0; PUSH DI; PUSH SI. The dialog procedure of the
- * production queue dialog (template 0x5d, started by 26:0x0000). Returns AX:
- *   WM_PAINT 0x0f       paints with 26:0x1b5a (the context of BeginPaint, the client rectangle at BP-0x14)
- *   WM_ERASEBKGND 0x14  fills the client rectangle with the brush DS:0x10
- *   WM_CTLCOLOR 0x19    the check box 0x8b and the static controls (type 6) get the colour DS:0x253a and the brush DS:0x10
- *   WM_SETCURSOR 0x20   the cursor DS:0x4ac8 over the diamond marker rectangle DS:0x4c78
- *   WM_DRAWITEM 0x2b    owner-drawn lists: 9:0x3f16 (item -1: -2) or 9:0x3f3c (draw, select or focus: 4)
- *   WM_MEASUREITEM 0x2c item height DS:0x267a + 2
- *   WM_INITDIALOG 0x110 lays the controls out and fills the lists (26:0x1a40)
- *   WM_COMMAND 0x111    26:0x0e74
- *   WM_LBUTTONDOWN 0x201 and WM_RBUTTONDOWN 0x204 over the marker: the left button shows the help text
- *   (24:0x091e), the right button a pop-up of the ZIP production presets in use (24:0x0e24) with the entry
- *   "edit presets" (string 0x4af, which runs the ZIP production dialog 26:0x2d26 on a copy of the presets
- *   at BP-0xf0) or the chosen preset (26:0x0e74 command 0x816). */
-DECOMP(26, 0x08e2, production_dialog_proc, FAR_PASCAL)
-uint16_t production_dialog_proc(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lParam)
-{
-  FRAME_ENTER_REGS(0xf0, 2);
-  uint16_t ret = 0;
-  switch (msg) {
-  case 0x002b: { /* WM_DRAWITEM */
-    const uint16_t ioff = FP_OFF(lParam), iseg = FP_SEG(lParam);
-    ret = 1;
-    if (rd16(iseg, (uint16_t)(ioff + 4)) == 0xffff) {
-      CALL(draw_item_focus, ioff, iseg, 0xfffe);
-    } else {
-      uint16_t action = rd16(iseg, (uint16_t)(ioff + 6));
-      if (action == 1 || action == 2 || action == 4) CALL(draw_list_item, ioff, iseg, 4);
-    }
-    break;
+static uint16_t zip_dialog_command(uint16_t dialog, uint16_t id, uint16_t notification) {
+  enum { HELP_TEMPLATES = 1106, CLOSED = 0xffff };
+  if (notification == BN_CLICKED && id >= ID_FIRST_PRESET && id <= ID_LAST_PRESET) {
+    g_zip_selected_preset = (uint16_t)(id - ID_FIRST_PRESET);
+    CALL(zip_prod_enable_buttons, dialog, g_zip_selected_preset);
+    show_selected_preset(dialog);
+    return 0;
   }
-  case 0x002c: /* WM_MEASUREITEM */
-    wr16(FP_SEG(lParam), (uint16_t)(FP_OFF(lParam) + 8), (uint16_t)(drd16(0x267a) + 2));
-    ret = 1;
-    break;
-  case 0x000f: { /* WM_PAINT */
-    uint16_t hdc = BeginPaint(hwnd, bpfp(-0x50));
-    GetClientRect(hwnd, bpfp(-0x14));
-    const uint16_t a[4] = {hwnd, hdc, bpoff(-0x14), 0xffff};
-    (void)call26(0x1b5a, a, 4);
-    EndPaint(hwnd, bpfp(-0x50));
-    ret = 1;
-    break;
-  }
-  case 0x0014: /* WM_ERASEBKGND */
-    GetClientRect(hwnd, bpfp(-0x14));
-    (void)FillRect(wParam, bpfp(-0x14), g_brush_btnface);
-    ret = 1;
-    break;
-  case 0x0019: /* WM_CTLCOLOR */
-    if (GetDlgItem(hwnd, 0x8b) == (uint16_t)lParam || (uint16_t)(lParam >> 16) == 6) {
-      (void)SetBkColor(wParam, drd32(0x253a));
-      ret = g_brush_btnface;
-    }
-    break;
-  case 0x0020: /* WM_SETCURSOR */
-    GetCursorPos(bpfp(-4));
-    ScreenToClient(hwnd, bpfp(-4));
-    if (PtInRect(dsfp(0x4c78), L32(-4)) != 0) {
-      (void)SetCursor(drd16(0x4ac8));
-      ret = 1;
-    }
-    break;
-  case 0x0110: /* WM_INITDIALOG */
-    production_dialog_layout(hwnd);
-    {
-      const uint16_t a[1] = {hwnd};
-      (void)call26(0x1a40, a, 1);
-    }
-    if ((drd8(0x0791) & 0xc0) == 0x40 && drd16(0x0cdc) == 0xffff) dwr16(0x0cdc, 0);
-    CALL(window_place, hwnd, 0x0cda, 1);
-    ret = 1;
-    break;
-  case 0x0111: { /* WM_COMMAND */
-    const uint16_t a[4] = {hwnd, wParam, (uint16_t)lParam, (uint16_t)(lParam >> 16)};
-    (void)call26(0x0e74, a, 4);
-    break;
-  }
-  case 0x0201: /* WM_LBUTTONDOWN */
-  case 0x0204: { /* WM_RBUTTONDOWN */
-    L16(-0xc) = (uint16_t)lParam;
-    L16(-0xa) = (uint16_t)(lParam >> 16);
-    if (PtInRect(dsfp(0x4c78), lParam) == 0) break;
-    if (msg == 0x0201) {
-      dwr32(0x0bc0, 0x00b4000a);
-      dwr16(0x0bc4, 0x4c86);
-      (void)CALL(load_string_near, 0x00cf, 0x4c86);
-      (void)CALL(show_info_popup, hwnd, L16(-0xc), L16(-0xa));
-      break;
-    }
-    L16(-8) = 0x00ff;
-    uint16_t count = 0, at = bpoff(-0x20);
-    for (uint16_t preset = 0x2583; preset < 0x2623; preset = (uint16_t)(preset + 0x28)) {
-      if (drd8(preset) != 0) {
-        wr16(rt_ss, at, (uint16_t)(preset - 0x0d));
-        at = (uint16_t)(at + 2);
-        count++;
-      }
-    }
-    uint16_t n = count;
-    wr16(rt_ss, (uint16_t)(bpoff(-0x20) + 2 * n), bpoff(-8));
-    uint16_t more = CALL16(string_by_number, 0x04af);
-    n++;
-    wr16(rt_ss, (uint16_t)(bpoff(-0x20) + 2 * n), more);
-    n++;
-    int16_t sel = (int16_t)CALL16(popup_menu_choose, hwnd, L16(-0xc), L16(-0xa), n, 0, bpoff(-0x20), 0xffff, 1);
-    if ((uint16_t)(n - (uint16_t)sel - 1) == 0) {
-      for (uint16_t k = 0; k < 40; k++) wr32(rt_ss, (uint16_t)(bpoff(-0xf0) + 4 * k), drd32((uint16_t)(0x2576 + 4 * k)));
-      uint32_t proc = MakeProcInstance((uint32_t)FN_ZIPPRODDLG, g_app_instance);
-      L16(-4) = (uint16_t)proc;
-      L16(-2) = (uint16_t)(proc >> 16);
-      L16(-6) = (uint16_t)DialogBox(g_app_instance, 0x00000059, hwnd, proc);
-      FreeProcInstance(L32(-4));
-      if (L16(-6) == 0) {
-        for (uint16_t k = 0; k < 40; k++) dwr32((uint16_t)(0x2576 + 4 * k), rd32(rt_ss, (uint16_t)(bpoff(-0xf0) + 4 * k)));
-      }
-    } else if (sel >= 0) {
-      uint16_t index = 0;
-      for (uint16_t preset = 0x2583; preset < 0x2623; preset = (uint16_t)(preset + 0x28), index++) {
-        if (drd8(preset) != 0) {
-          uint16_t was = (uint16_t)sel;
-          sel--;
-          if (was == 0) break;
-        }
-      }
-      const uint16_t a[4] = {hwnd, 0x0816, index, (uint16_t)((int16_t)index < 0 ? 0xffff : 0)};
-      (void)call26(0x0e74, a, 4);
-    }
-    break;
-  }
-  default:
-    break;
-  }
-  FRAME_LEAVE();
-  return ret;
-}
-
-/* Same part of the item: class (bits 1 to 3 of w1) and item index, as 26:0x0e74 compares an entry of the edited
- * list with an entry of the list of available items (quantities ignored). */
-static bool same_item(const struct ProdItem *a, const struct ProdItem *b) {
-  uint32_t da = ((uint32_t)a->w1 << 16) | a->w0, db = ((uint32_t)b->w1 << 16) | b->w0;
-  return ((a->w1 ^ b->w1) & PQ_CLASS_MASK) == 0 && ((da ^ db) & PRODITEM_ITEM_DWORD_MASK) == 0;
-}
-/* The edited list (DS:0xcd2): its entry count byte and the 16-bit offsets of its entries. */
-static inline uint16_t list_off(void) { return FP_OFF(g_production_list); }
-static inline uint16_t list_seg(void) { return FP_SEG(g_production_list); }
-static inline uint8_t list_count(void) { return rd8(list_seg(), (uint16_t)(list_off() + 3)); }
-/* The controls' screen refresh at the end of most commands (26:0x0e74 offset 0x19ef): the rectangle under the
- * lists (top DS:0x4b6e, 7 text heights tall, moved right by 0x82) is invalidated and the cost panel repainted. */
-static void production_refresh_panel(uint16_t hdlg) {
-  GetClientRect(hdlg, bpfp(-0x1e));
-  L16(-0x1c) = drd16(0x4b6e);
-  const uint16_t h = drd16(0x267a);
-  L16(-0x18) = (uint16_t)(L16(-0x1c) + (uint16_t)(7 * h));
-  L16(-0x1e) = (uint16_t)(L16(-0x1e) + 0x82);
-  InvalidateRect(hdlg, bpfp(-0x1e), 1);
-  const uint16_t a[4] = {hdlg, 0, bpoff(-0x1e), 0xffff};
-  (void)call26(0x1b5a, a, 4);
-}
-/* Redraw the lists of items: 26:0x1f42 for the available items (offset 0x19da). */
-static void production_refresh_available(uint16_t hdlg) {
-  const uint16_t a[2] = {GetDlgItem(hdlg, 0x416), 0xffff};
-  (void)call26(0x1f42, a, 2);
-}
-static void production_set_queue_list(uint16_t hdlg) {
-  /* 9:0x431c(list 0x417, the edited list DS:0xcd2, 0, 0): five words pushed, ten bytes removed */
-  CALL(fill_production_list, GetDlgItem(hdlg, 0x417), (uint16_t)g_production_list, (uint16_t)(g_production_list >> 16), 0, 0);
-}
-/* The amount a click on "add" / "remove" moves: Ctrl adds 100, Shift 10, both all (0x3fc), none one. */
-static bool key_down(int16_t vk) { return ((uint16_t)GetAsyncKeyState(vk) & 0xfffe) != 0; }
-
-/* production_dialog_command: 26:0x0e74 (Ghidra FUN_10c8_0e74, alias fn_26_0e74), 3019 bytes.
- * ENTER 0x28,0; PUSH DI; PUSH SI. FAR CDECL, no result: the WM_COMMAND handler of the production queue dialog
- * (called by 26:0x08e2 with the dialog window [BP+6], the control id [BP+8], the control window [BP+0xA]
- * and the notification code [BP+0xC]; 26:0x0e74 is also called by 26:0x08e2 for the pop-up of presets
- * with the id 0x816 and the preset number in the third word). By id:
- *   1, 2    OK / Cancel: DS:0xcd6 cleared, 8:0x97a2(dlg, 0xcda, 0), EndDialog(dlg, id == 1)
- *   0x76    Help (WinHelp, command 1, topic 0x423)
- *   0x8b    the research check box: bit 7 of DS:0x4c22 := its state; the queue list is redrawn with its selection
- *   0x416, 0x417  list notifications: code 1 (selection change) refreshes the panel; code 2 (double click)
- *           adds (available items list, as 0x418) or removes (queue list, as 0x419)
- *   0x418   add: the selected available item goes into the queue after the selection (Ctrl 100, Shift 10,
- *           both 0x3fc of it, else one), merging with the neighbour of the same item (at most 0x3fc, the
- *           auto alchemy item at most 1); the available quantity is reduced; beep when the queue has 40 entries
- *   0x419   remove: the selected queue entry gives its quantity back to the available items
- *   0x42d   clear the queue (every quantity goes back); 0x816 the same and load ZIP production preset
- *           [BP+0xA] (its items become class 1 entries, automatic items 0 to 6 of the old queue are dropped,
- *           the research flag comes from the preset)
- *   0x42e, 0x42f  previous / next planet (26:0x0810 commits, 9:0x2ed8 selects, 26:0x0100 reopens, 26:0x1a40)
- *   0x439, 0x43a  move the selected queue entry up / down
- * Most commands end by refreshing the panel under the lists (see production_refresh_panel). */
-DECOMP(26, 0x0e74, production_dialog_command, FAR_CDECL)
-void production_dialog_command(uint16_t hdlg, uint16_t id, uint16_t ctl, uint16_t code)
-{
-  FRAME_ENTER_REGS(0x28, 2);
-  (void)ctl;
   switch (id) {
-  case 1:
-  case 2:
-    production_dialog_hwnd = 0;
-    CALL(window_place, hdlg, 0x0cda, 0);
-    (void)EndDialog(hdlg, id == 1 ? 1 : 0);
-    goto done;
-  case 0x76:
-    (void)WinHelp(hdlg, dsfp(drd16(0x010a)), 1, 0x00000423);
-    goto done;
-  case 0x8b: {
-    uint16_t list = GetDlgItem(hdlg, 0x417);
-    uint16_t checked = (uint16_t)SendMessage(GetDlgItem(hdlg, 0x8b), 0x0400, 0, 0);
-    dwr16(0x4c22, (uint16_t)(drd16(0x4c22) ^ (((uint16_t)(checked << 7) ^ drd16(0x4c22)) & 0x80)));
-    uint32_t sel = SendMessage(list, 0x0409, 0, 0);
-    CALL(fill_production_list, list, (uint16_t)g_production_list, (uint16_t)(g_production_list >> 16), 0, 0);
-    (void)SendMessage(list, 0x0407, (uint16_t)sel, 0);
-    goto refresh;
+    case IDOK:
+    case IDCANCEL:
+      CALL(window_place, dialog, DS_ZIP_PLACE, SAVE_PLACE);
+      EndDialog(dialog, id == IDOK);
+      g_zip_production_text_y = CLOSED;
+      advance_tutorial();
+      return 1;
+    case ID_PRESET:
+    case ID_RENAME:
+      change_preset(dialog, id == ID_PRESET);
+      return 0;
+    case ID_RESET:
+      zip_preset(g_zip_selected_preset)->in_use = 0;
+      print_value(UNUSED_NAME, (uint16_t)(g_zip_selected_preset + 1));
+      SetWindowText(GetDlgItem(dialog, (uint16_t)(ID_FIRST_PRESET + g_zip_selected_preset)), ds_far(DS_TEXT_BUFFER));
+      show_selected_preset(dialog);
+      g_ui_flags_e_maybe |= SETTINGS_TO_SAVE;
+      return 0;
+    case ID_HELP:
+      WinHelp(dialog, ds_far(g_help_file_name), HELP_ONE_TOPIC, HELP_TEMPLATES);
+      return 1;
+    default:
+      return 0;
   }
-  case 0x416:
-  case 0x417:
-    if (code == 1) goto refresh;
-    if (code != 2) goto done;
-    if (id != 0x416) goto remove_entry;
-    /* fall through: a double click in the available items list adds */
-  case 0x418: {
-    uint32_t sel = SendMessage(GetDlgItem(hdlg, 0x416), 0x0409, 0, 0);
-    if ((int16_t)(sel >> 16) < 0) goto done;
-    uint16_t di = 0;
-    if ((int16_t)g_entry_list_count_maybe > 0) {
-      uint16_t at = g_entry_list_ptr_maybe;
-      do {
-        if ((drd16(at) & PQ_QTY_MASK) != 0) {
-          uint32_t before = sel;
-          sel--;
-          if (before == 0) break;
-        }
-        at = (uint16_t)(at + 4);
-        di++;
-      } while ((int16_t)di < (int16_t)g_entry_list_count_maybe);
-    }
-    const uint16_t avail_off = (uint16_t)(di << 2);
-    uint32_t entry = drd32((uint16_t)(avail_off + g_entry_list_ptr_maybe));
-    uint16_t entry_w0 = (uint16_t)entry, entry_w1 = (uint16_t)(entry >> 16);
-    if (key_down(0x11)) {
-      uint16_t qty = (uint16_t)(entry_w0 & PQ_QTY_MASK), amount;
-      if (key_down(0x10)) amount = (qty < 0x3fc) ? qty : 0x3fc;
-      else amount = (qty < 100) ? qty : 100;
-      entry_w0 = (uint16_t)(entry_w0 ^ ((amount ^ entry_w0) & PQ_QTY_MASK));
-    } else if (key_down(0x10)) {
-      uint16_t qty = (uint16_t)(entry_w0 & PQ_QTY_MASK);
-      uint16_t amount = (qty < 10) ? qty : 10;
-      entry_w0 = (uint16_t)(entry_w0 ^ ((amount ^ entry_w0) & PQ_QTY_MASK));
-    } else {
-      entry_w0 = (uint16_t)((entry_w0 & 0xfc01) | 1);
-    }
-    entry = ((uint32_t)entry_w1 << 16) | entry_w0;
-    {
-      struct ProdItem *a = FAR_REC(struct ProdItem, MEM_SEL_DGROUP, (uint16_t)(avail_off + g_entry_list_ptr_maybe));
-      if ((a->w0 & PQ_QTY_MASK) != PQ_QTY_ANY) a->w0 = (uint16_t)(a->w0 ^ (((uint16_t)(a->w0 - entry_w0) ^ a->w0) & PQ_QTY_MASK));
-    }
-    int16_t n = list_count();
-    uint32_t qsel = SendMessage(GetDlgItem(hdlg, 0x417), 0x0409, 0, 0);
-    int16_t at_entry; /* the entry after which the item goes (di) */
-    if ((int16_t)(qsel >> 16) >= 0) at_entry = (int16_t)((uint16_t)qsel - 1);
-    else {
-      at_entry = (int16_t)(n - 1);
-      if (at_entry < 0) at_entry = 0;
-    }
-    int16_t merged = -1;
-    if (n > at_entry) {
-      if (at_entry >= 0) {
-        const struct ProdItem *e = FAR_REC(struct ProdItem, list_seg(), (uint16_t)(list_off() + 4 + (uint16_t)(at_entry << 2)));
-        struct ProdItem probe = {entry_w0, entry_w1};
-        if (same_item(e, &probe)) merged = at_entry;
-      }
-      if (merged < 0) {
-        at_entry++;
-        if (at_entry < n) {
-          const struct ProdItem *e = FAR_REC(struct ProdItem, list_seg(), (uint16_t)(list_off() + 4 + (uint16_t)(at_entry << 2)));
-          struct ProdItem probe = {entry_w0, entry_w1};
-          if (same_item(e, &probe)) merged = at_entry;
-        }
-      }
-    }
-    if (merged >= 0) {
-      struct ProdItem *e = FAR_REC(struct ProdItem, list_seg(), (uint16_t)(list_off() + 4 + (uint16_t)(merged << 2)));
-      uint32_t sum = (uint32_t)(e->w0 & PQ_QTY_MASK) + (uint32_t)(entry_w0 & PQ_QTY_MASK);
-      uint16_t qty = (sum > 0x3fc) ? 0x3fc : (uint16_t)sum;
-      e->w0 = (uint16_t)(e->w0 ^ ((qty ^ e->w0) & PQ_QTY_MASK));
-      e = FAR_REC(struct ProdItem, list_seg(), (uint16_t)(list_off() + 4 + (uint16_t)(merged << 2)));
-      uint32_t full = ((uint32_t)e->w1 << 16) | e->w0;
-      if ((e->w0 & PQ_QTY_MASK) > 1 && (full & PRODITEM_ITEM_DWORD_MASK) == 0x0c00 && (e->w1 & PQ_CLASS_MASK) == (PQ_CLASS_ITEM << 1))
-        e->w0 = (uint16_t)((e->w0 & 0xfc01) | 1);
-      di = (uint16_t)merged;
-    } else {
-      di = (uint16_t)at_entry;
-      if (n >= 0x28) {
-        (void)MessageBeep(0);
-        goto refresh;
-      }
-      if (rd8(list_seg(), (uint16_t)(list_off() + 2)) == (uint8_t)n) {
-        const uint16_t a[3] = {list_off(), list_seg(), (uint16_t)(n + 4)};
-        g_production_list = (uint32_t)far_call(12, 0x0528, a, 3);
-      }
-      if ((int16_t)n != (int16_t)di) {
-        uint16_t base = (uint16_t)(list_off() + (uint16_t)(di << 2));
-        (void)CALL(crt_far_memmove, (uint16_t)(base + 8), list_seg(), (uint16_t)(base + 4), list_seg(),
-                        (uint16_t)((uint16_t)(n - di) << 2));
-      }
-      wr32(list_seg(), (uint16_t)(list_off() + (uint16_t)(di << 2) + 4), entry);
-      wr8(list_seg(), (uint16_t)(list_off() + 3), (uint8_t)(list_count() + 1));
-    }
-    production_set_queue_list(hdlg);
-    (void)SendMessage(GetDlgItem(hdlg, 0x417), 0x0407, (uint16_t)(di + 1), 0);
-    if ((drd16((uint16_t)(avail_off + g_entry_list_ptr_maybe)) & PQ_QTY_MASK) != 0) goto refresh;
-    production_refresh_available(hdlg);
-    goto refresh;
-  }
-  case 0x419:
-  remove_entry : {
-    uint32_t sel = SendMessage(GetDlgItem(hdlg, 0x417), 0x0409, 0, 0);
-    if ((int16_t)(sel >> 16) < 0) goto done;
-    if ((int16_t)(sel >> 16) == 0 && (uint16_t)sel == 0) goto done;
-    uint16_t cnt = list_count();
-    sel--;
-    const uint16_t slot = (uint16_t)((uint16_t)sel << 2);
-    uint32_t entry = rd32(list_seg(), (uint16_t)(list_off() + slot + 4));
-    uint16_t entry_w0 = (uint16_t)entry, entry_w1 = (uint16_t)(entry >> 16);
-    uint16_t di = 0;
-    if ((int16_t)g_entry_list_count_maybe > 0) {
-      uint16_t at = g_entry_list_ptr_maybe;
-      do {
-        const struct ProdItem *a = FAR_REC(struct ProdItem, MEM_SEL_DGROUP, at);
-        struct ProdItem probe = {entry_w0, entry_w1};
-        if (same_item(a, &probe)) break;
-        at = (uint16_t)(at + 4);
-        di++;
-      } while ((int16_t)di < (int16_t)g_entry_list_count_maybe);
-    }
-    const uint16_t avail_off = (uint16_t)(di << 2);
-    const uint16_t refresh_available = ((drd16((uint16_t)(avail_off + g_entry_list_ptr_maybe)) & PQ_QTY_MASK) == 0) ? 1 : 0;
-    uint16_t amount;
-    if (key_down(0x11)) amount = key_down(0x10) ? 0x3fc : 100;
-    else amount = key_down(0x10) ? 10 : 1;
-    uint16_t limit = amount;
-    if ((entry_w1 & PQ_CLASS_MASK) == (PQ_CLASS_ITEM << 1) && ((((uint32_t)entry_w1 << 16) | entry_w0) & PRODITEM_ITEM_DWORD_MASK) == 0x0c00)
-      limit = 0x3fc;
-    int16_t moved = (int16_t)(entry_w0 & PQ_QTY_MASK);
-    if (moved > (int16_t)limit) moved = (int16_t)limit;
-    {
-      struct ProdItem *a = FAR_REC(struct ProdItem, MEM_SEL_DGROUP, (uint16_t)(avail_off + g_entry_list_ptr_maybe));
-      if ((a->w0 & PQ_QTY_MASK) != PQ_QTY_ANY) a->w0 = (uint16_t)(a->w0 ^ (((uint16_t)(a->w0 + (uint16_t)moved) ^ a->w0) & PQ_QTY_MASK));
-    }
-    {
-      struct ProdItem *e = FAR_REC(struct ProdItem, list_seg(), (uint16_t)(list_off() + slot + 4));
-      e->w0 = (uint16_t)(e->w0 ^ (((uint16_t)(e->w0 - (uint16_t)moved) ^ e->w0) & PQ_QTY_MASK));
-    }
-    if ((rd16(list_seg(), (uint16_t)(list_off() + slot + 4)) & PQ_QTY_MASK) == 0) {
-      int32_t next = (int32_t)sel + 1;
-      if (next >= (int32_t)cnt) {
-        sel--;
-      } else {
-        uint16_t base = (uint16_t)(slot + list_off());
-        (void)CALL(crt_far_memmove, (uint16_t)(base + 4), list_seg(), (uint16_t)(base + 8), list_seg(),
-                        (uint16_t)((uint16_t)(cnt - (uint16_t)sel - 1) << 2));
-      }
-      wr8(list_seg(), (uint16_t)(list_off() + 3), (uint8_t)(list_count() - 1));
-    }
-    production_set_queue_list(hdlg);
-    if ((int16_t)(sel >> 16) >= 0) (void)SendMessage(GetDlgItem(hdlg, 0x417), 0x0407, (uint16_t)((uint16_t)sel + 1), 0);
-    if (refresh_available != 0) production_refresh_available(hdlg);
-    goto refresh;
-  }
-  case 0x42d:
-  case 0x816: {
-    /* every queue entry gives its quantity back to the available items */
-    if (list_count() != 0) {
-      uint16_t at = (uint16_t)(list_off() + 4);
-      for (int16_t k = 0; (int16_t)list_count() > k; k++, at = (uint16_t)(at + 4)) {
-        uint16_t di = 0;
-        const struct ProdItem *q = FAR_REC(struct ProdItem, list_seg(), at);
-        if ((int16_t)g_entry_list_count_maybe > 0) {
-          do {
-            if (same_item(q, FAR_REC(struct ProdItem, MEM_SEL_DGROUP, (uint16_t)(g_entry_list_ptr_maybe + (uint16_t)(di << 2))))) break;
-            di++;
-          } while ((int16_t)di < (int16_t)g_entry_list_count_maybe);
-        }
-        struct ProdItem *a = FAR_REC(struct ProdItem, MEM_SEL_DGROUP, (uint16_t)(g_entry_list_ptr_maybe + (uint16_t)(di << 2)));
-        if ((a->w0 & PQ_QTY_MASK) != PQ_QTY_ANY) a->w0 = (uint16_t)(a->w0 ^ (((uint16_t)(a->w0 + q->w0) ^ a->w0) & PQ_QTY_MASK));
-      }
-    }
-    if (id != 0x816) {
-      wr8(list_seg(), (uint16_t)(list_off() + 3), 0);
-    } else {
-      const uint16_t preset = (uint16_t)(ctl * 0x28 + DS_ZIP_PRESETS);
-      int16_t room = (int16_t)(drd8((uint16_t)(preset + 0xf)) + list_count());
-      if (room < 1) room = 1;
-      const uint16_t a[3] = {4, (uint16_t)room, 0};
-      uint32_t fresh = far_call(12, 0x0568, a, 3);
-      const uint16_t fseg = FP_SEG(fresh), foff = FP_OFF(fresh);
-      for (uint16_t k = 0; k < (uint16_t)((uint16_t)room << 2); k++) wr8(fseg, (uint16_t)(foff + 4 + k), 0);
-      uint16_t filled = 0;
-      if (list_count() != 0) {
-        uint16_t dst = (uint16_t)(foff + 4);
-        uint16_t src = 0;
-        for (int16_t k = 0; (int16_t)list_count() > k; k++, src = (uint16_t)(src + 4)) {
-          const struct ProdItem *q = FAR_REC(struct ProdItem, list_seg(), (uint16_t)(list_off() + src + 4));
-          if ((q->w1 & PQ_CLASS_MASK) == (PQ_CLASS_ITEM << 1) &&
-              ((((uint32_t)q->w1 << 16) | q->w0) & PRODITEM_ITEM_DWORD_MASK) < 0x1c00)
-            continue;
-          wr32(fseg, dst, rd32(list_seg(), (uint16_t)(list_off() + src + 4)));
-          dst = (uint16_t)(dst + 4);
-          filled++;
-        }
-      }
-      if (drd8((uint16_t)(preset + 0xf)) != 0) {
-        uint16_t dst = (uint16_t)(foff + 4 + (uint16_t)(filled << 2));
-        uint16_t item = (uint16_t)(preset + 0x10);
-        for (int16_t k = 0; (int16_t)drd8((uint16_t)(preset + 0xf)) > k; k++, item = (uint16_t)(item + 2)) {
-          if (player_attr(PLAYER_ROW(g_current_player), 0x0e) == 8 && (drd8(item) & 0x3f) <= 2) continue;
-          if (player_attr(PLAYER_ROW(g_current_player), 0x0e) == 3 && ((drd8(item) & 0x3f) == 4 || (drd8(item) & 0x3f) == 5)) continue;
-          struct ProdItem *e = FAR_REC(struct ProdItem, fseg, dst);
-          pq_set_class(e, PQ_CLASS_ITEM);
-          pq_set_item(e, (uint16_t)(drd8(item) & 0x3f));
-          e->w0 = (uint16_t)(e->w0 ^ (((uint16_t)(drd16(item) >> 6) ^ e->w0) & PQ_QTY_MASK));
-          dst = (uint16_t)(dst + 4);
-          filled++;
-        }
-      }
-      wr8(fseg, (uint16_t)(foff + 3), (uint8_t)filled);
-      free_typed_array(g_production_list);
-      g_production_list = fresh;
-      {
-        uint16_t kind = drd8((uint16_t)(preset + 0xe));
-        dwr16(0x4c22, (uint16_t)(drd16(0x4c22) ^ (((uint16_t)(kind << 7) ^ drd16(0x4c22)) & 0x80)));
-      }
-      (void)SendMessage(GetDlgItem(hdlg, 0x8b), 0x0401, (uint16_t)((drd16(0x4c22) >> 7) & 1), 0);
-    }
-    production_set_queue_list(hdlg);
-    (void)SendMessage(GetDlgItem(hdlg, 0x417), 0x0407, 0, 0);
-    {
-      const uint16_t a[2] = {GetDlgItem(hdlg, 0x416), 0xffff};
-      (void)call26(0x1f42, a, 2);
-    }
-    (void)SendMessage(GetDlgItem(hdlg, 0x416), 0x0407, 0, 0);
-    goto refresh;
-  }
-  case 0x42e:
-  case 0x42f: {
-    const uint16_t step = (id == 0x42f) ? 1 : 0xffff;
-    {
-      const uint16_t a[1] = {1};
-      (void)call26(0x0810, a, 1);
-    }
-    if ((int16_t)GetKeyState(0x10) >= 0) {
-      CALL(show_planet, step, 0);
-    } else {
-      uint16_t r = CALL16(neighbour_with_dock, drd16(CURSOR_PLANET), id == 0x42f ? 1 : 0);
-      CALL(show_planet, 0, r);
-    }
-    {
-      const uint16_t a[1] = {0};
-      (void)call26(0x0100, a, 1);
-    }
-    {
-      const uint16_t a[1] = {hdlg};
-      (void)call26(0x1a40, a, 1);
-    }
-    GetClientRect(hdlg, bpfp(-0x1e));
-    L16(-0x1c) = drd16(0x4b6e);
-    L16(-0x18) = (uint16_t)(L16(-0x1c) + (uint16_t)(9 * drd16(0x267a)));
-    InvalidateRect(hdlg, bpfp(-0x1e), 1);
-    goto done;
-  }
-  case 0x439: {
-    uint32_t sel = SendMessage(GetDlgItem(hdlg, 0x417), 0x0409, 0, 0);
-    if ((int16_t)(sel >> 16) < 0) goto done;
-    if ((int16_t)(sel >> 16) == 0 && (uint16_t)sel <= 1) goto done;
-    uint16_t above = (uint16_t)((uint16_t)sel - 2);
-    uint16_t at = (uint16_t)(list_off() + (uint16_t)(above << 2));
-    uint32_t moved = rd32(list_seg(), (uint16_t)(at + 4));
-    wr32(list_seg(), (uint16_t)(at + 4), rd32(list_seg(), (uint16_t)(at + 8)));
-    wr32(list_seg(), (uint16_t)(list_off() + (uint16_t)(above << 2) + 8), moved);
-    production_set_queue_list(hdlg);
-    (void)SendMessage(GetDlgItem(hdlg, 0x417), 0x0407, (uint16_t)(above + 1), 0);
-    goto refresh_selection;
-  }
-  case 0x43a: {
-    uint32_t sel = SendMessage(GetDlgItem(hdlg, 0x417), 0x0409, 0, 0);
-    uint16_t cnt = list_count();
-    if ((int16_t)(sel >> 16) < 0) goto done;
-    if ((int16_t)(sel >> 16) == 0 && (uint16_t)sel == 0) goto done;
-    if ((int32_t)cnt < (int32_t)sel) goto done;
-    if ((int32_t)cnt == (int32_t)sel) goto done;
-    uint16_t below = (uint16_t)((uint16_t)sel - 1);
-    uint16_t at = (uint16_t)(list_off() + (uint16_t)(below << 2));
-    uint32_t moved = rd32(list_seg(), (uint16_t)(at + 4));
-    wr32(list_seg(), (uint16_t)(at + 4), rd32(list_seg(), (uint16_t)(at + 8)));
-    wr32(list_seg(), (uint16_t)(list_off() + (uint16_t)(below << 2) + 8), moved);
-    production_set_queue_list(hdlg);
-    (void)SendMessage(GetDlgItem(hdlg, 0x417), 0x0407, (uint16_t)(below + 2), 0);
-    goto refresh_selection;
-  }
-  default:
-    goto done;
-  }
-refresh_selection:
-refresh:
-  production_refresh_panel(hdlg);
-done:
-  FRAME_LEAVE();
 }
 
-/* Copies the string at DS:src to DS:dst doubling every '&' (a menu accelerator mark), then the NUL. */
-static void copy_doubling_ampersands(uint16_t dst, uint16_t src) {
-  while (drd8(src) != 0) {
-    uint8_t c = drd8(src);
-    src++;
-    dwr8(dst++, c);
-    if (c == '&') dwr8(dst++, c);
-  }
-  dwr8(dst, 0);
-}
-/* _wsprintf(DS:NAME_BUF, string `id` of 8:0x8df4, one word `value`): the word is pushed before the call of
- * 8:0x8df4 and stays on the stack as the variable argument. */
-static void format_name_with_number(uint16_t id, uint16_t value) {
-  const uint16_t sp0 = rt_sp;
-  pushw(value);
-  uint16_t fmt = CALL16(string_by_number, id);
-  (void)_wsprintf(dsfp(NAME_BUF), dsfp(fmt), MK_FP(rt_ss, (uint16_t)(sp0 - 2)));
-  rt_sp = sp0;
-}
-#define ZIP_PRESET(i) FAR_REC(struct ZipPreset, MEM_SEL_DGROUP, (uint16_t)(DS_ZIP_PRESETS + (uint16_t)((i) * 0x28)))
-#define ZIP_SELECTED 0x51b2 /* DS:0x51b2: the preset the ZIP production dialog shows */
-
-/* ZIPPRODDLG: 26:0x2d26 (Ghidra ZIPPRODDLG, alias fn_26_2d26), 1725 bytes. FAR PASCAL (hwnd [BP+0xE], msg [BP+0xC],
- * wParam [BP+0xA], lParam [BP+6]), ENTER 0x40,0; PUSH DI; PUSH SI. The dialog procedure of the ZIP production dialog
- * (template 0x59, run from 26:0x08e2): four saved production queues ("presets", struct ZipPreset at DS:0x2576, the
- * radio buttons 0x431 to 0x434) whose contents 26:0x3428 lists in the list 0x417. Returns AX:
- *   WM_PAINT 0x0f       a frame around the radio buttons, the heading (string 0x4b0) and, for a preset in use, its kind text
- *                       (string 0x4b5 + kind)
- *   WM_ERASEBKGND 0x14  fills the client rectangle with the brush DS:0x10
- *   WM_CTLCOLOR 0x19    the four radio buttons get the dialog colour
- *   WM_INITDIALOG 0x110 title (string 0x22c), sizes the dialog under the list, selects preset 0, writes the names
- *                       (an unused preset is "Preset n", string 0x4ad) onto the radio buttons
- *   WM_COMMAND 0x111    radio buttons 0x431 to 0x434 select a preset (DS:0x51b2); OK / Cancel (1, 2) end the dialog (DS:0xd08 =
- *                       0xffff); rename (0x816 from the save button, 0x41b) asks for a name with the dialog 16:0x063e (template
- *                       0x7e3; preset 0 cannot be renamed) and, for 0x816, stores the auto-build items of the
- *                       edited queue DS:0xcd2 (class 1, index below 7; at most 12) and the research check box of
- *                       DS:0x4c22 in the preset; reset (0x817) clears the preset and gives it the name "Preset n";
- *                       help (0x76, topic 0x452)
- * DS:0x794 bit 5 is set after the rename and reset commands, and 31:0x61b0 is called at the end of OK / Cancel and
- * INITDIALOG when bit 3 of DS:0x791 is set. */
+/* ZIPPRODDLG: the dialog procedure for the four production templates.
+ * Tag: 26:0x2d26 ZIPPRODDLG, FAR PASCAL (window, message, wParam, lParam); AX = not 0 when the message is done with. */
 DECOMP(26, 0x2d26, ZIPPRODDLG, FAR_PASCAL)
-uint16_t ZIPPRODDLG(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lParam)
+uint16_t ZIPPRODDLG(uint16_t dialog, uint16_t message, uint16_t wParam, uint32_t lParam)
 {
-  FRAME_ENTER_REGS(0x40, 2);
-  uint16_t ret = 0;
-  switch (msg) {
-  case 0x000f: { /* WM_PAINT */
-    L16(-0xa) = BeginPaint(hwnd, bpfp(-0x2a));
-    GetClientRect(hwnd, bpfp(-8));
-    GetWindowRect(GetDlgItem(hwnd, 0x431), bpfp(-0x3a));
-    ScreenToClient(hwnd, bpfp(-0x3a));
-    GetWindowRect(GetDlgItem(hwnd, 0x434), bpfp(-8));
-    ScreenToClient(hwnd, bpfp(-4));
-    L16(-0x36) = L16(-4);
-    L16(-0x34) = L16(-2);
-    CALL(inflate_rect, bpoff(-0x3a), drd16(0x267a), (uint16_t)((int16_t)drd16(0x267a) >> 1));
-    CALL(draw_edge, L16(-0xa), bpoff(-0x3a), 0xffff);
-    (void)SelectObject(L16(-0xa), drd16(0x2930));
-    (void)SetBkColor(L16(-0xa), drd32(0x253a));
-    L16(-0x40) = CALL16(load_string_near, 0x04b0, NAME_BUF);
-    (void)TextOut(L16(-0xa), (int16_t)(L16(-0x3a) + 8), (int16_t)(L16(-0x38) - (uint16_t)((int16_t)drd16(0x267a) >> 1)),
-                  dsfp(NAME_BUF), (int16_t)L16(-0x40));
-    L16(-0x38) = (uint16_t)(L16(-0x34) + 8);
-    if (ZIP_PRESET(drd16(ZIP_SELECTED))->in_use != 0) {
-      L16(-0x40) = CALL16(load_string_near, (uint16_t)(ZIP_PRESET(drd16(ZIP_SELECTED))->kind + 0x4b5), NAME_BUF);
-      (void)TextOut(L16(-0xa), (int16_t)L16(-0x3a), (int16_t)drd16(0x0d08), dsfp(NAME_BUF), (int16_t)L16(-0x40));
-    }
-    EndPaint(hwnd, bpfp(-0x2a));
-    ret = 1;
-    break;
-  }
-  case 0x0014: /* WM_ERASEBKGND */
-    GetClientRect(hwnd, bpfp(-8));
-    (void)FillRect(wParam, bpfp(-8), g_brush_btnface);
-    ret = 1;
-    break;
-  case 0x0019: { /* WM_CTLCOLOR */
-    L16(-0x2c) = 0x431;
-    for (;;) {
-      if ((int16_t)L16(-0x2c) > 0x434) break;
-      if (GetDlgItem(hwnd, L16(-0x2c)) == (uint16_t)lParam) break;
-      L16(-0x2c) = (uint16_t)(L16(-0x2c) + 1);
-    }
-    if ((int16_t)L16(-0x2c) <= 0x434) {
-      (void)SetBkColor(wParam, drd32(0x253a));
-      ret = g_brush_btnface;
-    }
-    break;
-  }
-  case 0x0110: { /* WM_INITDIALOG */
-    {
-      const uint16_t sp0 = rt_sp;
-      rt_sp = (uint16_t)(sp0 - 2);
-      uint16_t title = CALL16(string_by_number, 0x022c);
-      rt_sp = sp0;
-      SetWindowText(hwnd, dsfp(title));
-    }
-    GetWindowRect(hwnd, bpfp(-8));
-    GetClientRect(hwnd, bpfp(-0x3a));
-    L16(-0x3c) = (uint16_t)(L16(-2) - L16(-0x34) - L16(-6));
-    GetWindowRect(GetDlgItem(hwnd, 0x417), bpfp(-0x3a));
-    MapWindowPoints(0, hwnd, bpfp(-0x3a), 2);
-    dwr16(0x0d08, (uint16_t)(L16(-0x34) + 2));
-    L16(-0x3c) = (uint16_t)(L16(-0x3c) + (uint16_t)(L16(-0x34) + drd16(0x267a) + 6));
-    (void)SetWindowPos(hwnd, 0, 0, 0, (int16_t)(L16(-4) - L16(-8)), (int16_t)L16(-0x3c), 6);
-    (void)CheckRadioButton(hwnd, 0x431, 0x434, 0x431);
-    {
-      const uint16_t a[2] = {hwnd, 0};
-      (void)call26(0x33e4, a, 2);
-    }
-    dwr16(ZIP_SELECTED, 0);
-    {
-      const uint16_t a[2] = {hwnd, (uint16_t)(drd16(ZIP_SELECTED) * 0x28 + DS_ZIP_PRESETS)};
-      (void)call26(0x3428, a, 2);
-    }
-    for (L16(-0x2c) = 0x431; (int16_t)L16(-0x2c) <= 0x434; L16(-0x2c) = (uint16_t)(L16(-0x2c) + 1)) {
-      uint16_t n = (uint16_t)(L16(-0x2c) - 0x431);
-      if (ZIP_PRESET(n)->in_use == 0) {
-        format_name_with_number(0x04ad, (uint16_t)(n + 1));
-      } else {
-        copy_doubling_ampersands(NAME_BUF, (uint16_t)(DS_ZIP_PRESETS + n * 0x28));
-      }
-      SetWindowText(GetDlgItem(hwnd, L16(-0x2c)), dsfp(NAME_BUF));
-    }
-    CALL(window_place, hwnd, 0x0d04, 1);
-    if ((drd8(0x0791) & 8) != 0) CALL(next_tutorial_step);
-    ret = 1;
-    break;
-  }
-  case 0x0111: { /* WM_COMMAND */
-    const uint16_t id = wParam;
-    const uint16_t code = (uint16_t)(lParam >> 16);
-    if (code == 0 && id >= 0x431 && id <= 0x434) {
-      dwr16(ZIP_SELECTED, (uint16_t)(id - 0x431));
-      {
-        const uint16_t a[2] = {hwnd, drd16(ZIP_SELECTED)};
-        (void)call26(0x33e4, a, 2);
-      }
-      {
-        const uint16_t a[2] = {hwnd, (uint16_t)(drd16(ZIP_SELECTED) * 0x28 + DS_ZIP_PRESETS)};
-        (void)call26(0x3428, a, 2);
+  enum { FRAME = ZIP_FRAME };
+  FRAME_ENTER_REGS(FRAME, 2);
+  uint16_t result = 0;
+  switch (message) {
+    case WM_PAINT:
+      paint_zip_dialog(dialog);
+      result = 1;
+      break;
+    case WM_ERASEBKGND:
+      GetClientRect(dialog, bp_far(ZIP_PLACE_AT));
+      FillRect(wParam, bp_far(ZIP_PLACE_AT), g_brush_btnface);
+      result = 1;
+      break;
+    case WM_CTLCOLOR:
+      for (uint16_t id = ID_FIRST_PRESET; id <= ID_LAST_PRESET && result == 0; id++) {
+        if (GetDlgItem(dialog, id) != (uint16_t)lParam) continue;
+        SetBkColor(wParam, g_color_btnface);
+        result = g_brush_btnface;
+        break;
       }
       break;
-    }
-    if (id == 1 || id == 2) {
-      CALL(window_place, hwnd, 0x0d04, 0);
-      (void)EndDialog(hwnd, id == 1 ? 1 : 0);
-      dwr16(0x0d08, 0xffff);
-      if ((drd8(0x0791) & 8) != 0) CALL(next_tutorial_step);
-      ret = 1;
+    case WM_INITDIALOG:
+      init_zip_dialog(dialog);
+      result = 1;
       break;
-    }
-    if (id == 0x816 || id == 0x41b) {
-      if (ZIP_PRESET(drd16(ZIP_SELECTED))->in_use != 0) {
-        copy_string(MEM_SEL_DGROUP, NAME_BUF, MEM_SEL_DGROUP, (uint16_t)(drd16(ZIP_SELECTED) * 0x28 + DS_ZIP_PRESETS));
-      } else {
-        format_name_with_number(0x04ae, drd16(ZIP_SELECTED));
-      }
-      uint32_t proc = MakeProcInstance((uint32_t)FN_RENAMEZIPDLG, g_app_instance);
-      L16(-0x3a) = (uint16_t)proc;
-      L16(-0x38) = (uint16_t)(proc >> 16);
-      if (drd16(ZIP_SELECTED) != 0) {
-        if (DialogBox(g_app_instance, 0x000007e3, g_main_window, proc) == 0) goto rename_done;
-        if (drd8(NAME_BUF) == 0) format_name_with_number(0x04ae, drd16(ZIP_SELECTED));
-        copy_string(MEM_SEL_DGROUP, (uint16_t)(drd16(ZIP_SELECTED) * 0x28 + DS_ZIP_PRESETS), MEM_SEL_DGROUP, NAME_BUF);
-        copy_doubling_ampersands(0x58a6, NAME_BUF);
-        SetWindowText(GetDlgItem(hwnd, (uint16_t)(drd16(ZIP_SELECTED) + 0x431)), dsfp(0x58a6));
-      }
-      if (id == 0x816) {
-        ZIP_PRESET(drd16(ZIP_SELECTED))->in_use = 1;
-        uint16_t stored = 0;
-        for (int16_t k = 0; (int16_t)list_count() > k; k++) {
-          const struct ProdItem *e = FAR_REC(struct ProdItem, list_seg(), (uint16_t)(list_off() + (uint16_t)(k << 2) + 4));
-          if ((e->w1 & PQ_CLASS_MASK) == (PQ_CLASS_ITEM << 1) &&
-              ((((uint32_t)e->w1 << 16) | e->w0) & PRODITEM_ITEM_DWORD_MASK) < 0x1c00) {
-            struct ZipPreset *z = ZIP_PRESET(drd16(ZIP_SELECTED));
-            z->items[stored] = (uint16_t)((uint16_t)(e->w0 << 6) | ((e->w0 >> 10) & 0x3f)); /* quantity << 6 | item index */
-            stored++;
-            if ((int16_t)stored >= 12) break;
-          }
-        }
-        ZIP_PRESET(drd16(ZIP_SELECTED))->count = (uint8_t)stored;
-        ZIP_PRESET(drd16(ZIP_SELECTED))->kind = (uint8_t)((drd16(0x4c22) >> 7) & 1);
-        const uint16_t a[2] = {hwnd, (uint16_t)(drd16(ZIP_SELECTED) * 0x28 + DS_ZIP_PRESETS)};
-        (void)call26(0x3428, a, 2);
-      }
-      {
-        const uint16_t a[2] = {hwnd, drd16(ZIP_SELECTED)};
-        (void)call26(0x33e4, a, 2);
-      }
-    rename_done:
-      FreeProcInstance(L32(-0x3a));
-      (void)SetFocus(hwnd);
-      dwr8(0x0794, (uint8_t)(drd8(0x0794) | 0x20));
+    case WM_COMMAND:
+      result = zip_dialog_command(dialog, wParam, (uint16_t)(lParam >> 16));
       break;
-    }
-    if (id == 0x817) {
-      ZIP_PRESET(drd16(ZIP_SELECTED))->in_use = 0;
-      format_name_with_number(0x04ad, (uint16_t)(drd16(ZIP_SELECTED) + 1));
-      SetWindowText(GetDlgItem(hwnd, (uint16_t)(drd16(ZIP_SELECTED) + 0x431)), dsfp(NAME_BUF));
-      {
-        const uint16_t a[2] = {hwnd, (uint16_t)(drd16(ZIP_SELECTED) * 0x28 + DS_ZIP_PRESETS)};
-        (void)call26(0x3428, a, 2);
-      }
-      dwr8(0x0794, (uint8_t)(drd8(0x0794) | 0x20));
+    default:
       break;
-    }
-    if (id == 0x76) {
-      (void)WinHelp(hwnd, dsfp(drd16(0x010a)), 1, 0x00000452);
-      ret = 1;
-    }
-    break;
-  }
-  default:
-    break;
   }
   FRAME_LEAVE();
-  return ret;
+  return result;
 }

@@ -76,6 +76,10 @@ DtResult difftest_fuzz_run(uint16_t seg, uint16_t off, int conv, int nargs, unsi
 DtStatus difftest_diff(uint16_t seg, uint16_t off, int conv, const uint16_t *args, int nargs);
 /* The same for a REGISTER or NEAR_REGISTER function that starts from the registers in. */
 DtStatus difftest_diff_regs(uint16_t seg, uint16_t off, int conv, const Regs16 *in);
+/* Registers that a DIFF of a REGISTER function does not compare, because every caller treats them as scratch (a sum of DT_REG_*; 0 at the start).
+ * Only for a function whose result is elsewhere, as on the x87 stack: the scenario says why, and sets it back to 0. */
+enum { DT_REG_AX = 1, DT_REG_BX = 2, DT_REG_CX = 4, DT_REG_DX = 8, DT_REG_ES = 256, DT_REG_FLAGS = 512 };
+extern unsigned difftest_scratch_regs;
 DtStatus difftest_fuzz(uint16_t seg, uint16_t off, int conv, int nargs, unsigned iterations,
                        uint32_t seed);
 
@@ -116,6 +120,8 @@ void rt_set_mode(int mode);
 int difftest_divert_decomp(void);
 /* Calls that went to C through the diversion since difftest_divert_decomp. */
 unsigned difftest_divert_calls(void);
+/* Calls that C made back into original code since difftest_divert_decomp; 0 when all it needs is decompiled. */
+unsigned difftest_emulated_calls(void);
 /* uint32_t rt_call_far(uint32_t fn, int conv, const uint16_t *args, int nargs); is declared in
  * runtime/frame.h. */
 

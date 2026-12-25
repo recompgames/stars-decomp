@@ -86,7 +86,7 @@ uint16_t add_starting_ship(uint16_t player, uint16_t planet, uint16_t design, ui
   if (is_template != 0) {
     uint16_t slot = (uint16_t)(int8_t)player_row(player)->design_count;
     player_row(player)->design_count++;
-    const uint32_t templates = CALL(seg02_ptr_088e);
+    const uint32_t templates = CALL(ship_templates);
     memcpy(design_in(designs, slot), design_in(templates, design), sizeof(struct ShipDesign));
     set_design_number(design_in(designs, slot), slot);
     design = slot;
@@ -609,7 +609,7 @@ static void make_starbases(uint16_t player)
     DESIGN_HEAP = 7, TEMPLATES = 4, GATE_BASE = 2, COLONY_BASE = 3, MASS_DRIVER = 7, STARGATE = 0, TABLE_BYTES = STARBASE_DESIGNS_PER_PLAYER * sizeof(struct ShipDesign),
     TEMPLATE_BYTES = TEMPLATES * sizeof(struct ShipDesign)
   };
-  const uint32_t designs = CALL(heap_alloc, TABLE_BYTES, DESIGN_HEAP), templates = CALL(seg02_ptr_038f);
+  const uint32_t designs = CALL(heap_alloc, TABLE_BYTES, DESIGN_HEAP), templates = CALL(starbase_templates);
   CALL(crt_far_memmove, ARG32(designs), ARG32(templates), TEMPLATE_BYTES);
   memset(LIN(designs + TEMPLATE_BYTES), 0, TABLE_BYTES - TEMPLATE_BYTES);
   struct ShipDesign *first = design_in(designs, FIRST_STARBASE), *second = design_in(designs, SECOND_STARBASE);
@@ -1221,7 +1221,7 @@ static int16_t read_player_line(uint16_t player)
     copy_text(DS_TEXT_BUFFER, line);
   } else {
     copy_text(DS_TEXT_BUFFER, line);
-    if (CALL16(check_game_file, DS_TEXT_BUFFER, 0) != 0) {
+    if (CALL16(read_race_file, DS_TEXT_BUFFER, 0) != 0) {
       copy_race(player, ds_far(DS_CHOSEN_RACE));
       return DEFINITION_GOOD;
     }
@@ -2649,8 +2649,8 @@ static void start_new_game(void)
   check_races();
   make_names_different(true);
   make_emblems_different(true);
-  if (g_start_window_busy_maybe == 0) {
-    g_start_window_busy_maybe = 1;
+  if (g_title_window_done == 0) {
+    g_title_window_done = 1;
     DestroyWindow(g_start_window);
     g_start_window = 0;
     ShowWindow(g_main_window, SW_SHOW);

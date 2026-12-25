@@ -103,6 +103,10 @@ static inline uint16_t print_two(uint16_t format, uint16_t first, uint16_t secon
 }
 static inline void copy_value(uint32_t text) { strcpy(LINN(DS_TEXT_BUFFER), LIN(text)); }
 
+/* An entry of the menu of the things at a place, as popup_menu_choose wants it: the id of the thing and what it is. */
+enum { THING_IS_SPACE = 0x10000000, THING_IS_MAP_OBJECT = 0x20000000 };
+#define THING_IS_FLEET 0x80000000u
+
 static inline struct Planet *cursor_planet(void) { return &NEAR_AT(struct Planet, DS_CURSOR_PLANET); }
 static inline bool is_alternate_reality(uint16_t player) {
   return CALL16(race_attribute, DS_PLAYERS + player * sizeof(struct Player), RACE_ATTR_PRIMARY_TRAIT) == PRIMARY_TRAIT_ALTERNATE_REALITY;

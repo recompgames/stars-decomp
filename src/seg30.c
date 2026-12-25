@@ -1117,7 +1117,7 @@ static struct Movers find_movers(const struct ShipDesign *design)
 static int16_t battle_warp(uint16_t engine)
 {
   enum { FASTEST = 10, INTERSPACE_10 = 7, ENIGMA_PULSAR = 8, TRANS_STAR_10 = 9, MIZER_SCOOP = 14, GALAXY_SCOOP = 15, MOST_FUEL = 120 };
-  const struct BattlePartRecord *record = FAR_AT(struct BattlePartRecord, CALL(kind1_record, engine));
+  const struct BattlePartRecord *record = FAR_AT(struct BattlePartRecord, CALL(engine_by_number, engine));
   if (engine == INTERSPACE_10 || engine == ENIGMA_PULSAR || engine == TRANS_STAR_10 || engine == MIZER_SCOOP || engine == GALAXY_SCOOP) return FASTEST;
   int16_t warp = FASTEST - 1;
   while (warp > 0 && record->fuel_use[warp] > MOST_FUEL) warp--;
@@ -1266,7 +1266,7 @@ uint16_t design_initiative(uint32_t design_at, uint16_t accuracy_at)
   enum { FRAME = 24, QUERY_AT = -24, HULL_INITIATIVE_MASK = 63, MUNITION_ACCURACY = 10 };
   FRAME_ENTER_REGS(FRAME, 2);
   const struct ShipDesign *design = FAR_AT(struct ShipDesign, design_at);
-  int16_t initiative = FAR_AT(struct HullRecord, CALL(kind4000_400_record, design->hull))->traits & HULL_INITIATIVE_MASK;
+  int16_t initiative = FAR_AT(struct HullRecord, CALL(hull_by_number, design->hull))->traits & HULL_INITIATIVE_MASK;
   int16_t accuracy = 0;
   for (uint16_t n = 0; n < design->slot_count; n++) {
     struct DesignSlot slot = design->slots[n];

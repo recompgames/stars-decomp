@@ -72,18 +72,12 @@ enum {
 enum { VIEW_NORMAL = 0, VIEW_KIND_MASK = 15, VIEW_KINDS = 6 };
 
 #pragma pack(push, 1)
-/* One of the four sets of cargo orders in the menu of the blue diamond (also in src/seg10.c). */
-struct ZipOrderSet {
-  uint16_t orders[5]; /* as Waypoint.cargo_orders */
-  uint8_t name[13];
-  uint8_t in_use;
-};
 /* A default production queue: the fields of struct ZipPreset from `kind` on. */
 struct DefaultQueue {
   uint8_t kind, count;
   uint16_t items[12];
 };
-/* The report that is open (g_report_fields_ptr_maybe). */
+/* The report that is open (g_report). */
 struct OpenReport {
   uint8_t other_fields_maybe[10];
   uint16_t sort_column, sort_forward;
@@ -384,8 +378,8 @@ uint16_t PANICDLG(uint16_t window, uint16_t message, uint16_t wParam, uint32_t l
 
 static void close_start_window(void)
 {
-  if (g_start_window_busy_maybe != 0) return;
-  g_start_window_busy_maybe = 1;
+  if (g_title_window_done != 0) return;
+  g_title_window_done = 1;
   DestroyWindow(g_start_window);
   g_start_window = 0;
   ShowWindow(g_main_window, SW_SHOW);
@@ -1508,7 +1502,7 @@ static bool year_10(void)
       if (builds(SHAGGY_DOG, 0, AUTO_FACTORIES, 3, 1) && builds(SHAGGY_DOG, 1, AUTO_MINES, 3, 1)) {
         if (CALL16(check_default_queue, 0) != 0) return true;
         if (!production_is_open()) return next_is(254);
-        return g_zip_production_name_x != NONE || next_is(255);
+        return g_zip_production_text_y != NONE || next_is(255);
       }
       if (!commands_planet(SHAGGY_DOG)) return next_is(249);
       return next_is(production_is_open() ? 251 : 250);
@@ -1644,8 +1638,8 @@ static bool year_14(void)
   return next_is(commands_planet(SEA_SQUARED) ? 354 : 352);
 }
 
-static const struct OpenReport *open_report(void) { return &NEAR_AT(struct OpenReport, g_report_fields_ptr_maybe); }
-static bool report_is_open(void) { return g_report_fields_ptr_maybe != 0; }
+static const struct OpenReport *open_report(void) { return &NEAR_AT(struct OpenReport, g_report); }
+static bool report_is_open(void) { return g_report != 0; }
 
 static bool year_15(void)
 {

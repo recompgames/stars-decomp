@@ -1,2444 +1,1553 @@
 /* Decompiled code segment 6 (NE segment 6, selector 0x0030).
- * Original: stars26i.exe. Oracle: the original machine code, diffed by
- * tests/scenarios/test_seg06.c; Ghidra's pseudo-C in re/decomp/seg06 is only a reading aid.
+ * Original: stars26i.exe. Oracle: the original machine code, diffed by tests/scenarios/test_seg06.c.
  *
- * Segment 6 is the message window of the game (MESSAGEWNDPROC: the turn messages, their buttons and the
- * comment text) and the message store behind it, plus the message dialog MSGDLG:
- *   the message buffer: the far block DS:0xaac/0xaae, DS:0xab0 bytes used, DS:0xab4 messages in it, DS:0xab6
- *   the shown one (0xffff none), DS:0xaba "only the starred ones", DS:0xac4 the number of comments in the list
- *   DS:0xabc (far pointer chain), DS:0xac0 the list of the player's own comments (DS:0xab8 the current one,
- *   DS:0xac6 their count). Two record layouts share the buffer: during a turn (6:0x7344 / 0x739e) a
- *   record is 5 bytes of header (byte 0: low nibble the player, high nibble the length of the values; word
- *   +1: bits 0-8 the message id, bits 9-15 one "word" flag per value; word +3 the subject) followed by the
- *   values; in the player's own file (6:0x752e, 6:0x8460) the header is 4 bytes (word 0 the id and flags,
- *   word +2 the subject). The number of values of message id n is the signed byte cs:0xe74 + n (a table
- *   in this code segment, valid for ids 0 .. 0x180).
- *   DS:0x534e (49 bytes): one bit per message id, "this kind occurred"; DS:0x5508 (49 bytes): one bit
- *   per id, "the player filters it" (6:0x8960).
- * The functions:
- *   6:0x0000  MESSAGEWNDPROC, the window procedure of the message window
- *   6:0x6a68  update_message_controls: bring the window's buttons, combo box, edit controls and title in step
- *   6:0x6ef4  next_message_index / 6:0x6f66 prev_message_index: the next / previous message to show
- *   6:0x6fc6  draw_message_icons: the small pictures of the title line (the shown message's, the filter
- *             button, the right end)
- *   6:0x7294  hit_test_message_window: the zone (0 .. 3) of the title line under a point
- *   6:0x7328  add_message_two_values: add_message with two values
- *   6:0x7344  add_message / 6:0x739e add_message_front: a 5-byte-header record at the end / the front
- *   6:0x7410  build_message_record: build a 5-byte-header record
- *   6:0x752e  add_player_message: a 4-byte-header record at the front or the end
- *   6:0x7646  message_id: the id of message idx
- *   6:0x7668  read_message: copy message idx (id, subject, values) out of the buffer
- *   6:0x774a  message_text: the text of message idx
- *   6:0x7778  format_message: expand a message format with its argument words into DS:0x553e
- *   6:0x7ed0  MSGDLG, the number dialog of the "goto" button
- *   6:0x80c8  format_message_id / 6:0x80e0 format_string_id: format_message on the format of a message id /
- *             of a string id
- *   6:0x80fa  delete_messages / 6:0x8154 has_message: mark deleted / look for the 5-byte-header records of a
- *             player, id and subject
- *   6:0x81b4  visit_message_planets: 14:0x51cc on the planet of each of a player's messages with id 7, 0x23,
- *             0x40 or 0x8f
- *   6:0x829a  mark_comment_authors: set bits in the player rows of the authors of the comments a player
- *             receives
- *   6:0x8308  write_player_messages: write a player's messages and the comments the player receives
- *   6:0x841c  clear_message_store: empty the message store
- *   6:0x8460  load_player_messages: read the messages and comments from the turn file
- *   6:0x8640  store_edited_comment: store the comment being edited into the list and move by dir
- *   6:0x8864  unpack_message_format: unpack the format string of a message id into DS:0x5276
- *   6:0x8960  set_message_filter: set the filter bit of a message id and of the ids that go with it
- * Names: the export names MESSAGEWNDPROC and MSGDLG are kept; Ghidra's other names are all generic
- * (FUN_1028_<off>), so the C names describe what each function does (CONVENTIONS rule f). Two are
- * placeholders: visit_message_planets (what 14:0x51cc does with the planet, the player and 3 is not known
- * yet; it is not decompiled) and mark_comment_authors (what the bits of the player rows DS:0x5a6a /
- * DS:0x5a6b mean is not known yet). The "player" of add_player_message and load_player_messages is the
- * player's own file (4-byte-header records); write_player_messages writes one player's 5-byte-header
- * records in that form (without byte 0). The old fn_06_<off> names are kept as aliases in the comment
- * above each function.
+ * The messages of the turn: the store they are kept in, their texts, and the window that shows them (MESSAGEWNDPROC), in which the player also writes
+ * comments to other players.
  *
- * Every function that calls anything mirrors its original frame (CONVENTIONS rule d): FRAME_ENTER_REGS(n,
- * pushes) with n the ENTER size (or 0 after PUSH BP; MOV BP,SP) and one push for each PUSH SI / PUSH DI.
- * Leaves that never expose a stack address use ordinary C locals. Near calls inside the segment are
- * PUSH CS; CALL near, i.e. far calls with a 4-byte return address; a callee that mirrors a frame is
- * reached through rt_call_far. The callees in other segments that are not decompiled yet: CALL_ORIG
- * (CDECL: the arguments in declaration order, i.e. the last one pushed first). */
+ * The buffer g_message_buffer holds g_message_count records in g_message_buffer_used bytes. While the host makes a turn it holds the messages of all
+ * players (struct MessageRecord5); in the game of one player it holds his own (struct MessageHeader). In both a number of values follows that depends on
+ * the message id (value_count), each a byte, or a word when its flag is set. Comments are linked lists of struct Comment: g_comment_chain the received
+ * ones, which the window shows behind the messages (their numbers go on where those of the messages end), g_own_comment_list the written ones. */
 #include <string.h>
 
-#include "runtime/fp80.h"
-#include "src/stars.h"
+#include "src/pane.h"
 
-static inline uint8_t rd8(uint16_t seg, uint16_t off) { return *(uint8_t *)LIN(MK_FP(seg, off)); }
-static inline void wr8(uint16_t seg, uint16_t off, uint8_t v) { *(uint8_t *)LIN(MK_FP(seg, off)) = v; }
-static inline uint16_t rd16(uint16_t seg, uint16_t off) {
-  uint16_t v;
-  memcpy(&v, LIN(MK_FP(seg, off)), 2);
-  return v;
-}
-static inline void wr16(uint16_t seg, uint16_t off, uint16_t v) { memcpy(LIN(MK_FP(seg, off)), &v, 2); }
-static inline uint32_t rd32(uint16_t seg, uint16_t off) {
-  uint32_t v;
-  memcpy(&v, LIN(MK_FP(seg, off)), 4);
-  return v;
-}
-static inline void wr32(uint16_t seg, uint16_t off, uint32_t v) { memcpy(LIN(MK_FP(seg, off)), &v, 4); }
-/* DGROUP (DS) bytes, words and dwords. */
-static inline uint8_t drd8(uint16_t off) { return rd8(MEM_SEL_DGROUP, off); }
-static inline void dwr8(uint16_t off, uint8_t v) { wr8(MEM_SEL_DGROUP, off, v); }
-static inline uint16_t drd16(uint16_t off) { return rd16(MEM_SEL_DGROUP, off); }
-static inline void dwr16(uint16_t off, uint16_t v) { wr16(MEM_SEL_DGROUP, off, v); }
-static inline uint32_t drd32(uint16_t off) { return rd32(MEM_SEL_DGROUP, off); }
-static inline void dwr32(uint16_t off, uint32_t v) { wr32(MEM_SEL_DGROUP, off, v); }
-static inline uint32_t dsfp(uint16_t off) { return MK_FP(MEM_SEL_DGROUP, off); }
-/* A byte of this code segment (the tables at cs:0xe74, 0xff5, 0x103d, 0x104b, 0x11cc). */
-static inline uint8_t cs8(uint16_t off) { return rd8(SEG_SEL(6), off); }
-/* The number of values of message id `id` (MOV AL,CS:[BX+0xE74]; CBW). */
-static inline int16_t nvals(uint16_t id) { return (int16_t)(int8_t)cs8((uint16_t)(id + 0x0e74)); }
+enum {
+  NO_MESSAGE = 0xffff,       /* g_message_current_index: none is shown */
+  MESSAGE_KIND_BYTES = 49,   /* a bit for each message id: g_message_kinds (some message of that kind is there), g_message_filter (the player hides it) */
+  BUFFER_LIMIT = 65480, LONGEST_RECORD = 20,
+  COMMENT_HEAP = 8, COMMENT_TEXT_SIZE = 1000,
+  ALL_KINDS_PLAYER = PLAYER_AI_KIND_MASK /* a computer player of this kind stands in for a person and gets messages */
+};
+enum { MSG_PLANET_INVADED = 7, MSG_COLONISTS_DIED = 35, MSG_COLONISTS_LEFT = 64, MSG_PLANET_BOMBED_EMPTY = 143 }; /* the planet is lost, or it lost its owner */
+/* Places in DGROUP. */
+enum {
+  DS_TITLE_LINE = 19300, DS_TEXT_AREA = 9522 /* rectangles of the message window */, DS_TITLE_TEXT = 19046, DS_FORMAT_TEXT = 21110,
+  DS_MESSAGE_TEXT = 21822, DS_BLOCK = 19890, DS_RECEIVED_COMMENTS = 2748, DS_OWN_COMMENTS = 2752
+};
 
-/* Stack locals of the current frame, at the original BP offsets. */
-#define L8(o) BP_LOCAL(uint8_t, (o))
-#define L16(o) BP_LOCAL(uint16_ua, (o))
-#define L32(o) BP_LOCAL(uint32_ua, (o))
-/* A far pointer to the stack local at BP + o (SS = DGROUP at every call), and its near offset. */
-static inline uint32_t bpfp(int16_t o) { return MK_FP(rt_ss, (uint16_t)(rt_bp + o)); }
-static inline uint16_t bpoff(int16_t o) { return (uint16_t)(rt_bp + o); }
-/* PUSH word / dword on the emulated stack (the variable arguments of _wsprintf and the like). */
-__attribute__((unused)) static inline void pushw(uint16_t v) {
-  rt_sp = (uint16_t)(rt_sp - 2);
-  wr16(rt_ss, rt_sp, v);
-}
-__attribute__((unused)) static inline void pushd(uint32_t v) {
-  pushw((uint16_t)(v >> 16));
-  pushw((uint16_t)v);
-}
-__attribute__((unused)) static inline void popw(uint16_t n) { rt_sp = (uint16_t)(rt_sp + 2 * n); }
-/* The call (seg 6, off) of a function of this segment with nw argument words (PUSH CS; CALL near). */
-static inline uint32_t call6(uint16_t off, const uint16_t *a, uint16_t nw) {
-  return rt_call_far(MK_FP(SEG_SEL(6), off), FAR_CDECL, a, nw);
-}
-static inline uint16_t call6_1(uint16_t off, uint16_t a0) {
-  const uint16_t a[1] = {a0};
-  return (uint16_t)call6(off, a, 1);
-}
-/* 34:0x0c98, the C runtime's far memory copy (dst, src, count), not decompiled. */
-static inline void fmemcpy(uint32_t dst, uint32_t src, uint16_t n) {
-  (void)CALL(crt_far_memmove, (uint16_t)dst, (uint16_t)(dst >> 16), (uint16_t)src,
-                  (uint16_t)(src >> 16), n);
-}
-/* Bit (v & 7) of the byte DS:0x5508 + (v SAR 3): the filter bit of a message id. */
-static inline uint16_t filter_bit(uint16_t v) {
-  uint16_t bx = (uint16_t)(int16_t)((int16_t)v >> 3);
-  return (uint16_t)(drd8((uint16_t)(bx + 0x5508)) & (uint8_t)(1u << (v & 7)));
-}
+static uint32_t further(uint32_t at, uint16_t bytes) { return MK_FP(FP_SEG(at), (uint16_t)(FP_OFF(at) + bytes)); }
 
-/* read_message: 6:0x7668 (Ghidra FUN_1028_7668, alias fn_06_7668).
- * 226 bytes. ENTER 0x12,0; PUSH DI; PUSH SI. A leaf (it calls nothing;
- * its frame is never exposed): ordinary C locals. FAR CDECL (idx [BP+6], out [BP+8], a near pointer).
- * Walks the 4-byte-header records of the message buffer (DS:0xaac/0xaae, DS:0xab0 bytes) to record
- * number idx and copies it to DS:out: +0 the id (word & 0x1ff), +2 the subject word, +4.. one word per
- * value (a byte value zero-extended). Returns 0 when idx < 0 or idx >= DS:0xab4 (signed), else 1 (also
- * when the buffer ends before record idx; out is then not written). The index argument is counted down
- * in its stack slot (DEC [BP+6]). AX only. */
-DECOMP(6, 0x7668, read_message, FAR_CDECL)
-uint16_t read_message(int16_t idx, uint16_t out)
+/* ---- The message store ------------------------------------------------------------------------------------------------------------------------ */
+
+static uint32_t buffer_end(void) { return further(g_message_buffer, g_message_buffer_used); }
+/* The table of the number of values of each message id is in this code segment. */
+static int16_t value_count(uint16_t id) { return *FAR_AT(int8_t, MK_FP(SEG_SEL(6), (uint16_t)(MSG_ARG_COUNT_CS6_OFFSET + id))); }
+
+static uint8_t kind_bit(uint16_t id) { return (uint8_t)(1u << (id & 7)); }
+static bool is_filtered(uint16_t id) { return (g_message_filter[(int16_t)id >> 3] & kind_bit(id)) != 0; }
+static void note_kind(uint16_t id) { g_message_kinds[(int16_t)id >> 3] |= kind_bit(id); }
+static bool filters_something(void)
 {
-  if (idx < 0) return 0;
-  if ((int16_t)drd16(0x0ab4) <= idx) return 0;
-  uint16_t seg = drd16(0x0aae);
-  uint16_t si = drd16(0x0aac);
-  uint16_t end = (uint16_t)(si + drd16(0x0ab0));
-  for (;;) {
-    if (si >= end) break;
-    uint16_t cx = si;
-    uint16_t flags = (uint16_t)(rd16(seg, si) >> 9);
-    si = (uint16_t)(si + 4);
-    uint16_t di = out;
-    if (idx == 0) {
-      dwr16(di, (uint16_t)(rd16(seg, cx) & 0x01ff));
-      dwr16((uint16_t)(di + 2), rd16(seg, (uint16_t)(cx + 2)));
+  for (uint16_t i = 0; i < MESSAGE_KIND_BYTES; i++)
+    if ((g_message_kinds[i] & g_message_filter[i]) != 0) return true;
+  return false;
+}
+
+/* read_message: take a message out of the buffer.
+ * Tag: 6:0x7668 FUN_1028_7668, FAR CDECL (number, out: near pointer to a struct Message); AX = 0 when there is no such message. */
+DECOMP(6, 0x7668, read_message, FAR_CDECL)
+uint16_t read_message(int16_t number, uint16_t out)
+{
+  if (number < 0 || (int16_t)g_message_count <= number) return 0;
+  for (uint32_t at = g_message_buffer, end = buffer_end(); at < end && number >= 0; number--) {
+    const struct MessageHeader *header = FAR_AT(struct MessageHeader, at);
+    uint16_t id = header->id_arg_sizes & MSG_ID_MASK, words = header->id_arg_sizes >> MSG_WORD_FLAG_SHIFT;
+    if (number == 0) {
+      NEAR_AT(struct Message, out).id = id;
+      NEAR_AT(struct Message, out).subject = header->subject;
     }
-    int16_t n = nvals((uint16_t)(rd16(seg, cx) & 0x01ff));
-    if (n > 0) {
-      uint16_t p = (uint16_t)(di + 4);
-      uint16_t k = (uint16_t)n;
-      uint16_t f = flags;
-      do {
-        if (idx == 0) {
-          uint16_t v = (f & 1) ? rd16(seg, si) : rd8(seg, si);
-          dwr16(p, v);
-        }
-        si = (uint16_t)(si + ((f & 1) ? 2 : 1));
-        f = (uint16_t)(f >> 1);
-        p = (uint16_t)(p + 2);
-        k = (uint16_t)(k - 1);
-      } while (k != 0);
+    at = further(at, sizeof *header);
+    for (int16_t n = 0; n < value_count(id); n++, words >>= 1) {
+      bool is_word = (words & 1) != 0;
+      if (number == 0) NEAR_AT(struct Message, out).values[n] = is_word ? *FAR_AT(uint16_ua, at) : *FAR_AT(uint8_t, at);
+      at = further(at, is_word ? 2 : 1);
     }
-    int16_t was = idx;
-    idx = (int16_t)(uint16_t)(idx - 1);
-    if (!(was > 0)) break;
   }
   return 1;
 }
 
-/* message_id: 6:0x7646 (Ghidra FUN_1028_7646, alias fn_06_7646).
- * 33 bytes. ENTER 0x12,0. FAR CDECL (idx). The id of message idx: 6:0x7668
- * into the local record at BP-0x12; 0xffff when it fails, else the record's first word. AX only. */
+/* message_id: what kind of message it is.
+ * Tag: 6:0x7646 FUN_1028_7646, FAR CDECL (number); AX = the id, 0xffff when there is no such message. */
 DECOMP(6, 0x7646, message_id, FAR_CDECL)
-uint16_t message_id(uint16_t idx)
+uint16_t message_id(uint16_t number)
 {
-  FRAME_ENTER(0x12);
-  const uint16_t a[2] = {idx, bpoff(-0x12)};
-  uint16_t r = (uint16_t)call6(0x7668, a, 2) == 0 ? 0xffff : L16(-0x12);
+  enum { FRAME = 18, MESSAGE_AT = -18 };
+  FRAME_ENTER(FRAME);
+  bool found = CALL16(read_message, number, bp_near(MESSAGE_AT)) != 0;
+  uint16_t id = found ? BP_LOCAL(struct Message, MESSAGE_AT).id : NO_MESSAGE;
   FRAME_LEAVE();
-  return r;
+  return id;
 }
 
-/* next_message_index: 6:0x6ef4 (Ghidra FUN_1028_6ef4, alias fn_06_6ef4).
- * 113 bytes. PUSH BP; MOV BP,SP; PUSH SI. FAR CDECL (flag). The index of
- * the next message after DS:0xab6: when DS:0xaba ("starred only") is set and flag is 0, simply DS:0xab6 + 1
- * if that is below DS:0xab4 + DS:0xac4 (the messages and the comments), else 0xffff. Otherwise the first
- * message after DS:0xab6 whose filter bit (6:0x7646, DS:0x5508) is "flag == 0 ? clear : set"... precisely:
- * the loop stops at the first one whose (bit == 0) differs from flag. Past the messages (DS:0xab4) the
- * comments count as found: the index itself when it is below DS:0xab4 + DS:0xac4, else 0xffff. Compares
- * are signed. AX only. */
+static int16_t shown_number(void) { return (int16_t)g_message_current_index; }
+/* The number of messages and received comments. */
+static uint16_t all_messages(void) { return (uint16_t)(g_message_count + g_comment_chain_count); }
+
+/* next_message_index: the number of the next message to show.
+ * Tag: 6:0x6ef4 FUN_1028_6ef4, FAR CDECL (filtered: 0 looks for a message that is not filtered, or takes any while the filtered ones are shown, 1 looks
+ * for a filtered one, any other value takes any); AX = the number, 0xffff = none. Received comments are never filtered. */
 DECOMP(6, 0x6ef4, next_message_index, FAR_CDECL)
-uint16_t next_message_index(uint16_t flag)
+uint16_t next_message_index(uint16_t filtered)
 {
   FRAME_ENTER_REGS(0, 1);
-  uint16_t si = drd16(0x0ab6), r;
-  if (drd16(0x0aba) != 0 && flag == 0) {
-    uint16_t ax = (uint16_t)(drd16(0x0ab4) + drd16(0x0ac4) - 1);
-    r = ((int16_t)ax <= (int16_t)si) ? 0xffff : (uint16_t)(si + 1);
-    FRAME_LEAVE();
-    return r;
-  }
-  for (;;) {
-    si = (uint16_t)(si + 1);
-    if ((int16_t)si >= (int16_t)drd16(0x0ab4)) {
-      r = ((int16_t)(uint16_t)(drd16(0x0ab4) + drd16(0x0ac4)) > (int16_t)si) ? si : 0xffff;
-      break;
-    }
-    uint16_t v = call6_1(0x7646, si);
-    uint16_t z = filter_bit(v) == 0 ? 1 : 0;
-    if ((z ^ flag) != 0) {
-      r = si;
-      break;
-    }
+  uint16_t number = g_message_current_index;
+  if (g_show_filtered_messages != 0 && filtered == 0) {
+    number = (int16_t)(all_messages() - 1) <= (int16_t)number ? NO_MESSAGE : number + 1;
+  } else {
+    do number++;
+    while ((int16_t)number < (int16_t)g_message_count && !is_filtered(CALL16(message_id, number)) == filtered);
+    if ((int16_t)number >= (int16_t)g_message_count && (int16_t)number >= (int16_t)all_messages()) number = NO_MESSAGE;
   }
   FRAME_LEAVE();
-  return r;
+  return number;
 }
 
-/* prev_message_index: 6:0x6f66 (Ghidra FUN_1028_6f66, alias fn_06_6f66).
- * 96 bytes. PUSH BP; MOV BP,SP; PUSH SI. FAR CDECL (flag). The index of the
- * previous message before DS:0xab6, the mirror of 6:0x6ef4: with DS:0xaba set and flag 0, DS:0xab6 - 1 if
- * DS:0xab6 > 0, else 0xffff; when DS:0xab6 is past the messages (DS:0xab4 < DS:0xab6, signed) DS:0xab6 - 1;
- * otherwise the last message before it whose (filter bit == 0) differs from flag, 0xffff when none. */
+/* prev_message_index: the number of the message to show before this one.
+ * Tag: 6:0x6f66 FUN_1028_6f66, FAR CDECL (filtered: as for next_message_index); AX = the number, 0xffff = none. */
 DECOMP(6, 0x6f66, prev_message_index, FAR_CDECL)
-uint16_t prev_message_index(uint16_t flag)
+uint16_t prev_message_index(uint16_t filtered)
 {
   FRAME_ENTER_REGS(0, 1);
-  uint16_t si = drd16(0x0ab6), r;
-  if (drd16(0x0aba) != 0 && flag == 0) {
-    r = ((int16_t)si <= 0) ? 0xffff : (uint16_t)(si - 1);
-    FRAME_LEAVE();
-    return r;
-  }
-  if ((int16_t)drd16(0x0ab4) < (int16_t)si) {
-    FRAME_LEAVE();
-    return (uint16_t)(si - 1);
-  }
-  for (;;) {
-    si = (uint16_t)(si - 1);
-    if ((int16_t)si < 0) {
-      r = 0xffff;
-      break;
-    }
-    uint16_t v = call6_1(0x7646, si);
-    uint16_t z = filter_bit(v) == 0 ? 1 : 0;
-    if ((z ^ flag) != 0) {
-      r = si;
-      break;
-    }
+  uint16_t number = g_message_current_index;
+  if (g_show_filtered_messages != 0 && filtered == 0) {
+    number = (int16_t)number <= 0 ? NO_MESSAGE : number - 1;
+  } else if ((int16_t)g_message_count < (int16_t)number) {
+    number--;
+  } else {
+    do number--;
+    while ((int16_t)number >= 0 && !is_filtered(CALL16(message_id, number)) == filtered);
+    if ((int16_t)number < 0) number = NO_MESSAGE;
   }
   FRAME_LEAVE();
-  return r;
+  return number;
 }
 
-/* hit_test_message_window: 6:0x7294 (Ghidra FUN_1028_7294, alias fn_06_7294).
- * 147 bytes. ENTER 2,0; PUSH SI. FAR CDECL (x [BP+6], y [BP+8]: a POINT
- * passed by value). The hit test of the message window: 0 outside the rectangle DS:0x4b64 (PtInRect);
- * 1 left of 0x4b64 + (0x4b6a - 0x4b66) (the text area) when a message is shown (0 <= DS:0xab6 < DS:0xab4)
- * and bit 0 of DS:0x791 (the comment mode) is clear; 2 left of 0x4b68 - (0x4b6a - 0x4b66) when bit 0 of
- * DS:0x791 is clear and some id has both its "occurred" (DS:0x534e) and "filtered" (DS:0x5508) bit; 3 at
- * the right end (from that border - 0x18 on) when bit 2 of DS:0x80 is clear; else 0. Signed compares. */
-DECOMP(6, 0x7294, hit_test_message_window, FAR_CDECL)
-uint16_t hit_test_message_window(int16_t x, int16_t y)
+/* Packs the values of a message, which are the arguments of the running function from BP + values_at on, behind its header and sets their word flags. They
+ * are read straight from the caller's stack: a message that has more values than the caller gave takes what is there. Answers their length. */
+static uint16_t pack_values(uint16_t id, int16_t values_at, uint16_ua *header, uint16_t out)
 {
-  FRAME_ENTER_REGS(2, 1);
-  uint16_t r = 0;
-  uint32_t pt = ((uint32_t)(uint16_t)y << 16) | (uint16_t)x;
-  if (PtInRect(dsfp(0x4b64), pt) == 0) goto out;
-  {
-    uint16_t ax = (uint16_t)(drd16(0x4b6a) - drd16(0x4b66) + drd16(0x4b64));
-    if ((int16_t)ax > x && (int16_t)drd16(0x0ab6) >= 0 && (int16_t)drd16(0x0ab4) > (int16_t)drd16(0x0ab6) &&
-        (drd8(0x0791) & 1) == 0) {
-      r = 1;
-      goto out;
+  uint16_t start = out, word_flag = 1 << MSG_WORD_FLAG_SHIFT;
+  for (int16_t n = 0; n < value_count(id); n++, word_flag = (uint16_t)(word_flag << 1)) {
+    uint16_t value = BP_LOCAL(uint16_ua, values_at + 2 * n);
+    if (value > UINT8_MAX) {
+      *header |= word_flag;
+      NEAR_AT(uint16_ua, out) = value;
+      out += 2;
+    } else {
+      NEAR_AT(uint8_t, out++) = (uint8_t)value;
     }
   }
-  {
-    uint16_t ax = (uint16_t)(drd16(0x4b66) - drd16(0x4b6a) + drd16(0x4b68));
-    if (!((int16_t)ax > x) && (drd8(0x0791) & 1) == 0) {
-      uint16_t si = 0;
-      while (si < 0x31 && (drd8((uint16_t)(si + 0x534e)) & drd8((uint16_t)(si + 0x5508))) == 0) si++;
-      r = si == 0x31 ? 0 : 2;
-      goto out;
-    }
-    if ((drd8(0x0080) & 4) != 0) goto out;
-    ax = (uint16_t)(ax - 0x18);
-    if ((int16_t)ax > x) goto out;
-    r = 3;
-  }
-out:
-  FRAME_LEAVE();
-  return r;
+  return (uint16_t)(out - start);
 }
+static bool buffer_is_full(void) { return (uint16_t)(g_message_buffer_used + LONGEST_RECORD) > BUFFER_LIMIT; }
 
-/* build_message_record: 6:0x7410 (Ghidra FUN_1028_7410, alias fn_06_7410).
- * 286 bytes. ENTER 0x14,0; PUSH DI; PUSH SI. FAR CDECL (out [BP+6], a near
- * pointer; player [BP+8]; id [BP+0xa]; subject [BP+0xc]; then the values, one word each from [BP+0xe] up,
- * as many as the table cs:0xe74 + id says). Builds a 5-byte-header record at DS:out (see the top of the file):
- * byte 0 low nibble = player, high nibble = the length of the values; word +1 = id (bits 0-8; bits 9-15
- * cleared, then bit 9 + k set for each value k whose high byte is not 0: such a value is stored as a word,
- * the others as a byte); word +3 = subject. Returns the record length, 0 when player is 0xffff or the
- * player's row (DS:0x5a6a + 0xc0 * player) has bit 9 set and its bits 13-15 are not all set and the id is
- * none of 0x8f, 7, 0x23, 0x40 (a player that does not get messages), 0xffff when the buffer is nearly full
- * (DS:0xab0 + 0x14 > 0xffc8, unsigned). The bytes of out above the low nibble of byte 0 and bit 8 of word +1
- * are only partly written: byte 0's high nibble at the end, word +1's bit 8 kept from the id. The values are
- * read from the caller's stack (DS:[BP+0xe+2k]); the frame is mirrored only so that this reads the same
- * words as the original also for an id whose count exceeds the arguments the caller pushed. AX only. */
+/* build_message_record: put a message for a player together.
+ * Tag: 6:0x7410 FUN_1028_7410, FAR CDECL (out: near pointer to a struct MessageRecord5, player, id, subject, and then the values); AX = the length of the
+ * record, 0 when the player gets no such message, 0xffff when the buffer is full. Computer players only hear of planets that change hands. */
 DECOMP(6, 0x7410, build_message_record, FAR_CDECL)
 uint16_t build_message_record(uint16_t out, uint16_t player, uint16_t id, uint16_t subject)
 {
-  FRAME_ENTER_REGS(0x14, 2);
-  uint16_t r;
-  if (player == 0xffff) {
-    r = 0;
-    goto done;
-  }
-  {
-    uint16_t w = drd16((uint16_t)((uint16_t)(player * 0xc0) + 0x5a6a));
-    if ((w & 0x0200) != 0 && ((w >> 8) & 0xe0) != 0xe0) {
-      if (id != 0x8f && id != 7 && id != 0x23 && id != 0x40) {
-        r = 0;
-        goto done;
-      }
+  enum { FRAME = 20, VALUES_AT = 14 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  uint16_t length = 0;
+  uint8_t status = player != NO_PLAYER ? player_row(player)->status_flags : 0;
+  bool hears_little = (status & PLAYER_STATUS_COMPUTER) != 0 && (status & PLAYER_AI_KIND_MASK) != ALL_KINDS_PLAYER;
+  bool is_vital = id == MSG_PLANET_BOMBED_EMPTY || id == MSG_PLANET_INVADED || id == MSG_COLONISTS_DIED || id == MSG_COLONISTS_LEFT;
+  if (player != NO_PLAYER && (!hears_little || is_vital)) {
+    if (buffer_is_full()) {
+      length = 0xffff;
+    } else {
+      struct MessageRecord5 *record = &NEAR_AT(struct MessageRecord5, out);
+      record->id_arg_sizes = id & MSG_ID_MASK;
+      record->subject = subject;
+      uint16_t size = pack_values(id, VALUES_AT, &NEAR_AT(uint16_ua, out + offsetof(struct MessageRecord5, id_arg_sizes)), (uint16_t)(out + sizeof *record));
+      record->player_len = (uint8_t)(size << MSG_LEN_SHIFT | (player & MSG_PLAYER_MASK));
+      length = (uint16_t)(sizeof *record + size);
     }
   }
-  if ((uint16_t)(drd16(0x0ab0) + 0x14) > 0xffc8) {
-    r = 0xffff;
-    goto done;
-  }
-  {
-    uint16_t di = out;
-    dwr8(di, (uint8_t)(drd8(di) ^ ((drd8(di) ^ (uint8_t)player) & 0x0f)));
-    {
-      uint16_t ax = (uint16_t)(drd16((uint16_t)(di + 1)) ^ id);
-      ax = (uint16_t)(ax & 0x01ff);
-      dwr16((uint16_t)(di + 1), (uint16_t)(drd16((uint16_t)(di + 1)) ^ ax));
-    }
-    dwr8((uint16_t)(di + 2), (uint8_t)(drd8((uint16_t)(di + 2)) & 1));
-    dwr16((uint16_t)(di + 3), subject);
-    uint16_t start = (uint16_t)(di + 5);
-    uint16_t p = start;
-    if (nvals(id) > 0) {
-      uint16_t src = bpoff(0x0e);
-      uint16_t bit = 1;
-      int16_t k = 0;
-      do {
-        if (rd8(rt_ss, (uint16_t)(src + 1)) != 0) {
-          dwr16((uint16_t)(out + 1), (uint16_t)(drd16((uint16_t)(out + 1)) | (uint16_t)(bit << 9)));
-          dwr16(p, rd16(rt_ss, src));
-          p = (uint16_t)(p + 2);
-        } else {
-          dwr8(p, rd8(rt_ss, src));
-          p = (uint16_t)(p + 1);
-        }
-        src = (uint16_t)(src + 2);
-        bit = (uint16_t)(bit << 1);
-        k = (int16_t)(uint16_t)(k + 1);
-      } while (nvals(id) > k);
-    }
-    {
-      uint8_t al = (uint8_t)((uint8_t)((uint8_t)p - (uint8_t)start) << 4);
-      uint8_t cl = al;
-      al = (uint8_t)((al ^ drd8(out)) & 0x0f);
-      dwr8(out, (uint8_t)(cl ^ al));
-    }
-    r = (uint16_t)(p - out);
-  }
-done:
   FRAME_LEAVE();
-  return r;
+  return length;
 }
 
-/* add_message: 6:0x7344 (Ghidra FUN_1028_7344, alias fn_06_7344).
- * 90 bytes. ENTER 0x28,0; PUSH SI. FAR CDECL with ten argument words
- * (player, id, subject, then seven values). Appends a message: 6:0x7410 builds it in the local buffer at
- * BP-0x28 from the same ten words; when its length si is positive the record is copied to the end of the
- * buffer (34:0x0c98(DS:0xaac + DS:0xab0, local, si)), DS:0xab0 grows by si, DS:0xab4 by 1, and the result
- * is 1; otherwise 1 when si is 0 and 0 when it is negative (the buffer is full). AX only. */
-DECOMP(6, 0x7344, add_message, FAR_CDECL)
-uint16_t add_message(uint16_t a0, uint16_t a1, uint16_t a2, uint16_t a3, uint16_t a4, uint16_t a5, uint16_t a6,
-                    uint16_t a7, uint16_t a8, uint16_t a9)
+/* Puts a finished record at the start or at the end of the buffer. */
+static void put_record(bool in_front, uint32_t record, uint16_t length)
 {
-  FRAME_ENTER_REGS(0x28, 1);
-  const uint16_t a[11] = {bpoff(-0x28), a0, a1, a2, a3, a4, a5, a6, a7, a8, a9};
-  uint16_t si = (uint16_t)call6(0x7410, a, 11), r;
-  if ((int16_t)si <= 0) {
-    r = si == 0 ? 1 : 0;
-  } else {
-    fmemcpy(MK_FP(drd16(0x0aae), (uint16_t)(drd16(0x0aac) + drd16(0x0ab0))), bpfp(-0x28), si);
-    dwr16(0x0ab0, (uint16_t)(drd16(0x0ab0) + si));
-    dwr16(0x0ab4, (uint16_t)(drd16(0x0ab4) + 1));
-    r = 1;
-  }
-  FRAME_LEAVE();
-  return r;
+  uint32_t place = g_message_buffer;
+  if (in_front) CALL(crt_far_memmove, ARG32(further(place, length)), ARG32(place), g_message_buffer_used);
+  else place = buffer_end();
+  CALL(crt_far_memmove, ARG32(place), ARG32(record), length);
+  g_message_buffer_used += length;
+  g_message_count++;
 }
 
-/* add_message_two_values: 6:0x7328 (Ghidra FUN_1028_7328, alias fn_06_7328).
- * 28 bytes. PUSH BP; MOV BP,SP. FAR CDECL (player, id, subject, v0, v1): a
- * message with two values, 6:0x7344(player, id, subject, v0, v1, 0, 0, 0, 0, 0). AX is its result. */
+enum { ADD_FRAME = 40, ADDED_RECORD_AT = -40 };
+
+/* add_message: give a player a message.
+ * Tag: 6:0x7344 FUN_1028_7344, FAR CDECL (player, id, subject: SUBJECT_* or an id, seven values); AX = 0 when the buffer is full. */
+DECOMP(6, 0x7344, add_message, FAR_CDECL)
+uint16_t add_message(uint16_t player, uint16_t id, uint16_t subject, uint16_t v0, uint16_t v1, uint16_t v2, uint16_t v3, uint16_t v4, uint16_t v5, uint16_t v6)
+{
+  FRAME_ENTER_REGS(ADD_FRAME, 1);
+  int16_t length = CALLS(build_message_record, bp_near(ADDED_RECORD_AT), player, id, subject, v0, v1, v2, v3, v4, v5, v6);
+  if (length > 0) put_record(false, bp_far(ADDED_RECORD_AT), (uint16_t)length);
+  FRAME_LEAVE();
+  return length >= 0;
+}
+
+/* add_message_two_values: give a player a message with at most two values.
+ * Tag: 6:0x7328 FUN_1028_7328, FAR CDECL (player, id, subject, two values); AX as add_message. */
 DECOMP(6, 0x7328, add_message_two_values, FAR_CDECL)
-uint16_t add_message_two_values(uint16_t a0, uint16_t a1, uint16_t a2, uint16_t a3, uint16_t a4)
+uint16_t add_message_two_values(uint16_t player, uint16_t id, uint16_t subject, uint16_t v0, uint16_t v1)
 {
   FRAME_ENTER(0);
-  const uint16_t a[10] = {a0, a1, a2, a3, a4, 0, 0, 0, 0, 0};
-  uint16_t r = (uint16_t)call6(0x7344, a, 10);
+  uint16_t added = CALL16(add_message, player, id, subject, v0, v1, 0, 0, 0, 0, 0);
   FRAME_LEAVE();
-  return r;
+  return added;
 }
 
-/* add_message_front: 6:0x739e (Ghidra FUN_1028_739e, alias fn_06_739e).
- * 113 bytes. ENTER 0x28,0; PUSH SI. FAR CDECL, ten words as 6:0x7344, but
- * the record is put in FRONT of the buffer: the old contents move up by its length si (34:0x0c98(DS:0xaac
- * + si, DS:0xaac, DS:0xab0)), then the record is copied to DS:0xaac. Same counters and result. */
+/* add_message_front: as add_message, but the message goes before all others.
+ * Tag: 6:0x739e FUN_1028_739e, FAR CDECL (player, id, subject, seven values); AX = 0 when the buffer is full. */
 DECOMP(6, 0x739e, add_message_front, FAR_CDECL)
-uint16_t add_message_front(uint16_t a0, uint16_t a1, uint16_t a2, uint16_t a3, uint16_t a4, uint16_t a5, uint16_t a6,
-                    uint16_t a7, uint16_t a8, uint16_t a9)
+uint16_t add_message_front(uint16_t player, uint16_t id, uint16_t subject, uint16_t v0, uint16_t v1, uint16_t v2, uint16_t v3, uint16_t v4, uint16_t v5,
+                           uint16_t v6)
 {
-  FRAME_ENTER_REGS(0x28, 1);
-  const uint16_t a[11] = {bpoff(-0x28), a0, a1, a2, a3, a4, a5, a6, a7, a8, a9};
-  uint16_t si = (uint16_t)call6(0x7410, a, 11), r;
-  if ((int16_t)si <= 0) {
-    r = si == 0 ? 1 : 0;
-  } else {
-    uint16_t seg = drd16(0x0aae), off = drd16(0x0aac);
-    fmemcpy(MK_FP(seg, (uint16_t)(off + si)), MK_FP(seg, off), drd16(0x0ab0));
-    fmemcpy(drd32(0x0aac), bpfp(-0x28), si);
-    dwr16(0x0ab0, (uint16_t)(drd16(0x0ab0) + si));
-    dwr16(0x0ab4, (uint16_t)(drd16(0x0ab4) + 1));
-    r = 1;
+  FRAME_ENTER_REGS(ADD_FRAME, 1);
+  int16_t length = CALLS(build_message_record, bp_near(ADDED_RECORD_AT), player, id, subject, v0, v1, v2, v3, v4, v5, v6);
+  if (length > 0) put_record(true, bp_far(ADDED_RECORD_AT), (uint16_t)length);
+  FRAME_LEAVE();
+  return length >= 0;
+}
+
+/* Shows the first message that is not filtered. */
+static uint16_t show_first_message(void)
+{
+  g_message_current_index = NO_MESSAGE;
+  g_message_current_index = CALL16(next_message_index, 0);
+  return g_message_current_index;
+}
+
+/* add_player_message: add a message to those of the player at this computer, and show the first one.
+ * Tag: 6:0x752e FUN_1028_752e, FAR CDECL (in_front, id, subject, and then the values); AX = 0 when the buffer is full. */
+DECOMP(6, 0x752e, add_player_message, FAR_CDECL)
+uint16_t add_player_message(uint16_t in_front, uint16_t id, uint16_t subject)
+{
+  enum { FRAME = 74, RECORD_AT = -74, VALUES_AT = 12 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  bool fits = !buffer_is_full();
+  if (fits) {
+    struct MessageHeader *header = &BP_LOCAL(struct MessageHeader, RECORD_AT);
+    header->id_arg_sizes = id & MSG_ID_MASK;
+    header->subject = subject;
+    note_kind(id);
+    uint16_t size = pack_values(id, VALUES_AT, &BP_LOCAL(uint16_ua, RECORD_AT), bp_near(RECORD_AT + (int16_t)sizeof *header));
+    put_record(in_front != 0, bp_far(RECORD_AT), (uint16_t)(sizeof *header + size));
+    show_first_message();
   }
   FRAME_LEAVE();
-  return r;
+  return fits;
 }
 
-/* add_player_message: 6:0x752e (Ghidra FUN_1028_752e, alias fn_06_752e).
- * 279 bytes. ENTER 0x4a,0; PUSH DI; PUSH SI. FAR CDECL (front [BP+6], id
- * [BP+8], subject [BP+0xa], then the values from [BP+0xc] up, as many as cs:0xe74 + id says). Adds a
- * 4-byte-header record (the player's own file): returns 0 when DS:0xab0 + 0x14 > 0xffc8 (unsigned). Sets
- * the "occurred" bit of the id (DS:0x534e + (id SAR 3), bit id & 7), builds the record at BP-0x4a (word 0 =
- * id with the word flags in bits 9-15 as in 6:0x7410, word +2 = subject, then the values), and puts it at
- * the front (front != 0: the buffer moves up first) or at the end of the buffer; DS:0xab0 and DS:0xab4
- * grow, DS:0xab6 becomes 6:0x6ef4(0) (from 0xffff). Returns 1. The values are read from the caller's stack
- * like 6:0x7410's. */
-DECOMP(6, 0x752e, add_player_message, FAR_CDECL)
-uint16_t add_player_message(uint16_t front, uint16_t id, uint16_t subject)
+/* The records of the host's buffer, one after the other. */
+static struct MessageRecord5 *record_at(uint32_t at) { return FAR_AT(struct MessageRecord5, at); }
+static uint16_t values_length(uint32_t at) { return record_at(at)->player_len >> MSG_LEN_SHIFT; }
+static uint32_t next_record(uint32_t at) { return further(at, (uint16_t)(sizeof(struct MessageRecord5) + values_length(at))); }
+static uint16_t record_id(uint32_t at) { return record_at(at)->id_arg_sizes & MSG_ID_MASK; }
+static bool is_for(uint32_t at, uint16_t player) { return (record_at(at)->player_len & MSG_PLAYER_MASK) == player; }
+/* The first record from `at` on that tells the player this about the subject; the end of the buffer when there is none. */
+static uint32_t find_record(uint32_t at, uint16_t player, uint16_t id, uint16_t subject)
 {
-  FRAME_ENTER_REGS(0x4a, 2);
-  if ((uint16_t)(drd16(0x0ab0) + 0x14) > 0xffc8) {
+  uint32_t end = buffer_end();
+  while (at < end && !(is_for(at, player) && record_id(at) == id && record_at(at)->subject == subject)) at = next_record(at);
+  return at;
+}
+
+/* delete_messages: take back what a player was told about a subject.
+ * Tag: 6:0x80fa FUN_1028_80fa, FAR CDECL (player, id, subject); AX = how many messages. They stay in the buffer with the id MSG_ID_DELETED. */
+DECOMP(6, 0x80fa, delete_messages, FAR_CDECL)
+uint16_t delete_messages(uint16_t player, uint16_t id, uint16_t subject)
+{
+  uint16_t deleted = 0;
+  for (uint32_t at = g_message_buffer; (at = find_record(at, player, id, subject)) < buffer_end(); at = next_record(at), deleted++)
+    record_at(at)->id_arg_sizes |= MSG_ID_DELETED;
+  return deleted;
+}
+
+/* has_message: was a player told this about the subject?
+ * Tag: 6:0x8154 FUN_1028_8154, FAR CDECL (player, id, subject); AX = 1 or 0. Nothing in the game calls it. */
+DECOMP(6, 0x8154, has_message, FAR_CDECL)
+uint16_t has_message(uint16_t player, uint16_t id, uint16_t subject)
+{
+  return find_record(g_message_buffer, player, id, subject) < buffer_end();
+}
+
+/* The second value of a message. */
+static uint16_t second_value(uint32_t record)
+{
+  uint16_t words = record_at(record)->id_arg_sizes >> MSG_WORD_FLAG_SHIFT;
+  uint32_t value = further(record, sizeof(struct MessageRecord5) + ((words & 1) != 0 ? 2 : 1));
+  return (words & 2) != 0 ? *FAR_AT(uint16_ua, value) : *FAR_AT(uint8_t, value);
+}
+
+/* show_message_planets: put the planets that changed hands, as the player's messages tell, into the turn file of the player.
+ * Tag: 6:0x81b4 FUN_1028_81b4, FAR CDECL (player); no result. */
+DECOMP(6, 0x81b4, show_message_planets, FAR_CDECL)
+void show_message_planets(uint16_t player)
+{
+  enum { FRAME = 16, KNOWN_FROM_ORBIT = 3 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  for (uint32_t at = g_message_buffer, end = buffer_end(); at < end; at = next_record(at)) {
+    if (!is_for(at, player)) continue;
+    uint16_t id = record_id(at), planet_id;
+    if (id == MSG_COLONISTS_LEFT || id == MSG_PLANET_INVADED || id == MSG_COLONISTS_DIED) planet_id = record_at(at)->subject;
+    else if (id == MSG_PLANET_BOMBED_EMPTY) planet_id = second_value(at);
+    else continue;
+    uint32_t planet = CALL(planet_by_id, planet_id);
+    if (planet != 0) CALL(show_planet_to_player, ARG32(planet), player, KNOWN_FROM_ORBIT);
+  }
+  FRAME_LEAVE();
+}
+
+static struct Comment *comment_at(uint32_t at) { return FAR_AT(struct Comment, at); }
+
+/* mark_comment_authors: put the players who wrote to a player into the turn file of that player, so that their names are known there.
+ * Tag: 6:0x829a FUN_1028_829a, FAR CDECL (player); no result. */
+DECOMP(6, 0x829a, mark_comment_authors, FAR_CDECL)
+void mark_comment_authors(uint16_t player)
+{
+  enum { NAMES_ONLY = 3 };
+  if (player == NO_PLAYER) return;
+  for (uint32_t comment = g_own_comment_list; comment != 0; comment = comment_at(comment)->next) {
+    uint16_t to = comment_at(comment)->to;
+    struct Player *author = player_row(comment_at(comment)->from);
+    bool to_all = to == 0 && comment_at(comment)->from != player;
+    if (!to_all && (to != (uint16_t)(player + 1) || (author->status_flags & PLAYER_STATUS_BIT_0) != 0)) continue;
+    author->status_flags |= PLAYER_STATUS_BIT_0;
+    author->record_flags = (uint8_t)((author->record_flags & ~PLAYER_RECORD_LONG_MASK) | NAMES_ONLY);
+  }
+}
+
+/* write_player_messages: write the messages and the comments for a player into the turn file.
+ * Tag: 6:0x8308 FUN_1028_8308, FAR CDECL (player, 0xffff = the host's file, which has none); no result. The messages lose the byte with the player. */
+DECOMP(6, 0x8308, write_player_messages, FAR_CDECL)
+void write_player_messages(uint16_t player)
+{
+  enum { FRAME = 1032, BLOCK_AT = -1032, BLOCK_LIMIT = 1024 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  if (player != NO_PLAYER) {
+    uint16_t length = 0;
+    for (uint32_t at = g_message_buffer, end = buffer_end(); at < end; at = next_record(at)) {
+      if (length + LONGEST_RECORD >= BLOCK_LIMIT) {
+        CALL(write_block, BLK_MESSAGE, length, ARG32(bp_far(BLOCK_AT)));
+        length = 0;
+      }
+      if (!is_for(at, player) || record_id(at) == MSG_ID_DELETED) continue;
+      uint16_t size = (uint16_t)(sizeof(struct MessageHeader) + values_length(at));
+      CALL(crt_far_memmove, ARG32(bp_far((int16_t)(BLOCK_AT + length))), ARG32(further(at, 1)), size);
+      length += size;
+    }
+    if (length != 0) CALL(write_block, BLK_MESSAGE, length, ARG32(bp_far(BLOCK_AT)));
+    for (uint32_t at = g_own_comment_list; at != 0; at = comment_at(at)->next) {
+      const struct Comment *comment = comment_at(at);
+      if ((comment->to == 0 && comment->from != player) || comment->to == (uint16_t)(player + 1))
+        CALL(write_block, BLK_MESSAGE_OUT, abs16(comment->length) + sizeof *comment, ARG32(at));
+    }
+  }
+  FRAME_LEAVE();
+}
+
+/* clear_message_store: forget all messages and comments.
+ * Tag: 6:0x841c FUN_1028_841c, FAR CDECL (); AX = 0 (left over). */
+DECOMP(6, 0x841c, clear_message_store, FAR_CDECL)
+uint16_t clear_message_store(void)
+{
+  g_message_current_index = NO_MESSAGE;
+  memset(g_message_kinds, 0, MESSAGE_KIND_BYTES);
+  memset(g_message_filter, 0, MESSAGE_KIND_BYTES);
+  g_comment_chain = 0;
+  g_own_comment_list = 0;
+  g_message_buffer_used = 0;
+  g_message_count = 0;
+  g_comment_current_index = 0;
+  g_comment_chain_count = 0;
+  g_own_comment_count = 0;
+  return 0;
+}
+
+/* Counts the messages from `at` on and notes their kinds. */
+static void count_messages(uint32_t at, uint32_t end)
+{
+  while (at < end) {
+    uint16_t header = FAR_AT(struct MessageHeader, at)->id_arg_sizes, id = header & MSG_ID_MASK, words = header >> MSG_WORD_FLAG_SHIFT;
+    note_kind(id);
+    g_message_count++;
+    at = further(at, sizeof(struct MessageHeader));
+    for (int16_t n = 0; n < value_count(id); n++, words >>= 1) at = further(at, (words & 1) != 0 ? 2 : 1);
+  }
+}
+
+/* load_player_messages: read the messages and then the comments out of the turn file, and show the first message.
+ * Tag: 6:0x8460 FUN_1028_8460, FAR CDECL (); AX = its number. The first of these blocks was read already, and the block behind them stays read. When there
+ * is no memory for a comment the others are skipped. The catch point set here is only taken back in that case. */
+DECOMP(6, 0x8460, load_player_messages, FAR_CDECL)
+uint16_t load_player_messages(void)
+{
+  enum { FRAME = 42, CATCH_AT = -40 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  uint32_t start = buffer_end();
+  uint16_t added = 0;
+  while (BLOCK_TYPE(g_block_header_word) == BLK_MESSAGE) {
+    uint16_t size = BLOCK_SIZE(g_block_header_word);
+    if (size != 0 && BUFFER_LIMIT - size > (uint16_t)(g_message_buffer_used + added)) {
+      CALL(crt_far_memmove, ARG32(further(start, added)), ARG32(ds_far(DS_BLOCK)), size);
+      added += size;
+    }
+    CALL(read_block);
+  }
+  g_message_buffer_used += added;
+  count_messages(start, further(start, added));
+
+  volatile uint32_t link = ds_far(DS_RECEIVED_COMMENTS); /* the place of the next comment's address */
+  while (*FAR_AT(uint32_ua, link) != 0) link = *FAR_AT(uint32_ua, link);
+  volatile bool failed = false;
+  uint16_t catcher = g_catch_buffer;
+  g_catch_buffer = bp_near(CATCH_AT);
+  if (CATCH_ERRORS(bp_near(CATCH_AT))) {
+    g_catch_buffer = catcher;
+    failed = true;
+    CALL(read_block);
+  }
+  while (BLOCK_TYPE(g_block_header_word) == BLK_MESSAGE_OUT) {
+    if (!failed) {
+      uint32_t comment = CALL(heap_alloc, BLOCK_SIZE(g_block_header_word), COMMENT_HEAP);
+      *FAR_AT(uint32_ua, link) = comment;
+      link = comment;
+      memcpy(LIN(comment), &g_block_data, BLOCK_SIZE(g_block_header_word));
+      comment_at(comment)->next = 0;
+      g_comment_chain_count++;
+    }
+    CALL(read_block);
+  }
+  uint16_t shown = show_first_message();
+  FRAME_LEAVE();
+  return shown;
+}
+
+/* The place of the address of the written comment that is being edited. */
+static uint32_t edited_comment_link(void)
+{
+  uint32_t link = ds_far(DS_OWN_COMMENTS);
+  for (int16_t n = (int16_t)g_comment_current_index; n > 0; n--) link = *FAR_AT(uint32_ua, link);
+  return link;
+}
+/* Do the texts have the same `size` bytes? */
+static bool same_bytes(uint32_t a, uint32_t b, uint16_t size)
+{
+  for (uint16_t i = 0; i < size; i++)
+    if (*FAR_AT(uint8_t, further(a, i)) != *FAR_AT(uint8_t, further(b, i))) return false;
+  return true;
+}
+enum { STEP_BACK = 0xffff, STAY = 0, STEP_ON = 1, DELETE_COMMENT = 1000 };
+
+static void delete_edited_comment(uint32_t link)
+{
+  uint32_t comment = *FAR_AT(uint32_ua, link);
+  CALL(set_game_changed, 1);
+  *FAR_AT(uint32_ua, link) = comment_at(comment)->next;
+  CALL(heap_free, ARG32(comment), COMMENT_HEAP);
+  g_own_comment_count--;
+  if ((int16_t)g_comment_current_index > 0) g_comment_current_index--;
+}
+
+/* store_edited_comment: keep the comment that is in the edit control, and go to another one.
+ * Tag: 6:0x8640 FUN_1028_8640, FAR CDECL (step: STEP_* or STAY, or DELETE_COMMENT); AX = 0 when there is no text, which deletes the comment. A plain text
+ * has a length below 0, which the comparison with the old text takes for a number near 65536: such a comment always counts as changed. */
+DECOMP(6, 0x8640, store_edited_comment, FAR_CDECL)
+uint16_t store_edited_comment(uint16_t step)
+{
+  enum { FRAME = 18, LENGTH_AT = -18, PACKED_TEXT = 1024 /* the second part of the text buffer */ };
+  FRAME_ENTER_REGS(FRAME, 2);
+  uint32_t link = edited_comment_link(), comment = *FAR_AT(uint32_ua, link);
+  uint16_t typed = 0;
+  if (step == DELETE_COMMENT) step = STAY;
+  else typed = (uint16_t)GetWindowText(g_hwnd_msg_comment_edit, g_comment_text_buffer, COMMENT_TEXT_SIZE);
+  if (typed == 0) {
+    if (comment != 0) delete_edited_comment(link);
+    if (step == STEP_BACK && (int16_t)g_comment_current_index > 0) g_comment_current_index--;
+    if (step == STEP_ON && (int16_t)g_comment_current_index < (int16_t)g_own_comment_count) g_comment_current_index++;
     FRAME_LEAVE();
     return 0;
   }
-  {
-    /* MOV AX,[BP-0x4A]; XOR AX,DI; AND AH,1; XOR [SI],AX: bits 0-8 become the id */
-    uint16_t ax = (uint16_t)((L16(-0x4a) ^ id) & 0x01ff);
-    L16(-0x4a) = (uint16_t)(L16(-0x4a) ^ ax);
-  }
-  {
-    uint16_t bx = (uint16_t)(int16_t)((int16_t)id >> 3);
-    dwr8((uint16_t)(bx + 0x534e), (uint8_t)(drd8((uint16_t)(bx + 0x534e)) | (uint8_t)(1u << (id & 7))));
-  }
-  L8(-0x49) = (uint8_t)(L8(-0x49) & 1);
-  L16(-0x48) = subject;
-  uint16_t si = bpoff(-0x46);
-  if (nvals(id) > 0) {
-    uint16_t di = bpoff(0x0c);
-    uint16_t bit = 1;
-    int16_t k = 0;
-    do {
-      if (rd8(rt_ss, (uint16_t)(di + 1)) != 0) {
-        L16(-0x4a) = (uint16_t)(L16(-0x4a) | (uint16_t)(bit << 9));
-        wr16(rt_ss, si, rd16(rt_ss, di));
-        si = (uint16_t)(si + 2);
-      } else {
-        wr8(rt_ss, si, rd8(rt_ss, di));
-        si = (uint16_t)(si + 1);
-      }
-      di = (uint16_t)(di + 2);
-      bit = (uint16_t)(bit << 1);
-      k = (int16_t)(uint16_t)(k + 1);
-    } while (nvals(id) > k);
-  }
-  uint16_t len = (uint16_t)(si - bpoff(-0x4a));
-  L16(-2) = len;
-  if (front != 0) {
-    uint16_t seg = drd16(0x0aae), off = drd16(0x0aac);
-    fmemcpy(MK_FP(seg, (uint16_t)(off + len)), MK_FP(seg, off), drd16(0x0ab0));
-    fmemcpy(drd32(0x0aac), bpfp(-0x4a), L16(-2));
+  uint32_t text = further(g_comment_text_buffer, PACKED_TEXT);
+  BP_LOCAL(uint16_ua, LENGTH_AT) = typed;
+  bool is_packed = CALL16(pack_text, ARG32(g_comment_text_buffer), ARG32(text), bp_near(LENGTH_AT)) != 0;
+  int16_t length = is_packed ? BP_LOCAL(int16_ua, LENGTH_AT) : (int16_t)~typed;
+  if (!is_packed) text = g_comment_text_buffer;
+  uint16_t size = (uint16_t)(abs16(length) + sizeof(struct Comment));
+  uint16_t to = (uint16_t)SendMessage(g_hwnd_msg_recipient_combo, CB_GETCURSEL, 0, 0);
+  if (comment != 0) {
+    const struct Comment *old = comment_at(comment);
+    if (old->length != length || old->to != to || !same_bytes(further(comment, sizeof *old), text, (uint16_t)length)) CALL(set_game_changed, 1);
+    comment = CALL(heap_realloc, ARG32(comment), size, COMMENT_HEAP);
   } else {
-    fmemcpy(MK_FP(drd16(0x0aae), (uint16_t)(drd16(0x0aac) + drd16(0x0ab0))), bpfp(-0x4a), len);
+    CALL(set_game_changed, 1);
+    comment = CALL(heap_alloc, size, COMMENT_HEAP);
+    comment_at(comment)->next = 0;
+    g_own_comment_count++;
+    comment_at(comment)->about = g_message_current_index;
   }
-  dwr16(0x0ab0, (uint16_t)(drd16(0x0ab0) + L16(-2)));
-  dwr16(0x0ab4, (uint16_t)(drd16(0x0ab4) + 1));
-  dwr16(0x0ab6, 0xffff);
-  dwr16(0x0ab6, call6_1(0x6ef4, 0));
+  *FAR_AT(uint32_ua, link) = comment;
+  comment_at(comment)->from = g_current_player;
+  comment_at(comment)->to = to;
+  comment_at(comment)->length = length;
+  CALL(crt_far_memmove, ARG32(further(comment, sizeof(struct Comment))), ARG32(text), abs16(length));
+  g_comment_current_index += step;
+  if ((int16_t)g_comment_current_index < 0) g_comment_current_index = 0;
   FRAME_LEAVE();
   return 1;
 }
 
-/* delete_messages: 6:0x80fa (Ghidra FUN_1028_80fa, alias fn_06_80fa).
- * 90 bytes. ENTER 8,0; PUSH DI; PUSH SI. A leaf: ordinary C locals. FAR
- * CDECL (player, id, subject). Over the 5-byte-header records of the buffer: every record of the player
- * (byte 0 low nibble) with that id (word +1 & 0x1ff) and subject (word +3) gets id 0x1ff (OR word +1,
- * 0x1ff: deleted). Returns how many. Record length (byte 0 >> 4) + 5; unsigned compares against the end. */
-DECOMP(6, 0x80fa, delete_messages, FAR_CDECL)
-uint16_t delete_messages(uint16_t player, uint16_t id, uint16_t subject)
+static void set_filter(uint16_t id, bool on)
 {
-  uint16_t cx = 0;
-  uint16_t seg = drd16(0x0aae), si = drd16(0x0aac);
-  uint16_t end = (uint16_t)(si + drd16(0x0ab0));
-  if (end <= si) return 0;
-  do {
-    if ((uint16_t)(rd8(seg, si) & 0x0f) == player && (uint16_t)(rd16(seg, (uint16_t)(si + 1)) & 0x01ff) == id &&
-        rd16(seg, (uint16_t)(si + 3)) == subject) {
-      cx = (uint16_t)(cx + 1);
-      wr16(seg, (uint16_t)(si + 1), (uint16_t)(rd16(seg, (uint16_t)(si + 1)) | 0x01ff));
-    }
-    si = (uint16_t)(si + (uint16_t)(rd8(seg, si) >> 4) + 5);
-  } while (si < end);
-  return cx;
+  uint8_t *bits = &g_message_filter[(int16_t)id >> 3];
+  *bits = (uint8_t)((*bits & ~kind_bit(id)) | (on ? kind_bit(id) : 0));
 }
 
-/* has_message: 6:0x8154 (Ghidra FUN_1028_8154, alias fn_06_8154).
- * 96 bytes. ENTER 8,0; PUSH DI; PUSH SI. A leaf. FAR CDECL (player, id,
- * subject). 1 when the buffer has a 5-byte-header record of the player with that id and subject, else 0.
- * No caller was found (the inventory lists none); tested anyway. */
-DECOMP(6, 0x8154, has_message, FAR_CDECL)
-uint16_t has_message(uint16_t player, uint16_t id, uint16_t subject)
-{
-  uint16_t seg = drd16(0x0aae), si = drd16(0x0aac);
-  uint16_t end = (uint16_t)(si + drd16(0x0ab0));
-  if (end <= si) return 0;
-  do {
-    if ((uint16_t)(rd8(seg, si) & 0x0f) == player && (uint16_t)(rd16(seg, (uint16_t)(si + 1)) & 0x01ff) == id &&
-        rd16(seg, (uint16_t)(si + 3)) == subject)
-      return 1;
-    si = (uint16_t)(si + (uint16_t)(rd8(seg, si) >> 4) + 5);
-  } while (si < end);
-  return 0;
-}
-
-/* visit_message_planets (PLACEHOLDER NAME, see the file header): 6:0x81b4 (Ghidra FUN_1028_81b4, alias fn_06_81b4).
- * 229 bytes. ENTER 0x10,0; PUSH DI; PUSH SI. FAR CDECL (player). Returns
- * nothing (AX is left over). For every 5-byte-header record of the player whose id is 7, 0x23 or 0x40 (the
- * planet is the subject word +3) or 0x8f (the planet is the second value: a word when flag bit 1 is set,
- * else a byte; it follows the first value, one or two bytes by flag bit 0), the planet 7:0x01e4(planet) is
- * looked up and, when found, 14:0x51cc(planet far pointer, player, 3) is called. The other ids go through
- * a switch whose remaining cases all do nothing. */
-DECOMP(6, 0x81b4, visit_message_planets, FAR_CDECL)
-void visit_message_planets(uint16_t player)
-{
-  FRAME_ENTER_REGS(0x10, 2);
-  uint16_t si = drd16(0x0aac);
-  L16(-8) = drd16(0x0aae);
-  uint16_t end = (uint16_t)(si + drd16(0x0ab0));
-  if (end <= si) goto done;
-  L16(-0xe) = end;
-  do {
-    uint16_t seg = L16(-8);
-    if ((uint16_t)(rd8(seg, si) & 0x0f) == player) {
-      uint16_t id = (uint16_t)(rd16(seg, (uint16_t)(si + 1)) & 0x01ff);
-      uint16_t planet;
-      bool hit = false;
-      if (id == 0x40 || id == 7 || id == 0x23) {
-        planet = rd16(seg, (uint16_t)(si + 3));
-        hit = true;
-      } else if (id == 0x8f) {
-        uint16_t fl = (uint16_t)(rd16(seg, (uint16_t)(si + 1)) >> 9);
-        L16(-0x10) = fl;
-        uint16_t p = (uint16_t)(((fl & 1) == 1 ? 1 : 0) + si + 6);
-        planet = (L8(-0x10) & 2) != 0 ? rd16(seg, p) : rd8(seg, p);
-        hit = true;
-      }
-      if (hit) {
-        uint32_t r = CALL(planet_by_id, planet);
-        L16(-2) = (uint16_t)(r >> 16);
-        if (r != 0) CALL(show_planet_to_player, (uint16_t)r, (uint16_t)(r >> 16), player, 3);
-      }
-    }
-    seg = L16(-8);
-    si = (uint16_t)(si + (uint16_t)(rd8(seg, si) >> 4) + 5);
-  } while (si < L16(-0xe));
-done:
-  FRAME_LEAVE();
-}
-
-/* mark_comment_authors (PLACEHOLDER NAME, see the file header): 6:0x829a (Ghidra FUN_1028_829a, alias fn_06_829a).
- * 109 bytes. ENTER 4,0; PUSH DI; PUSH SI. A leaf. FAR CDECL (player).
- * Returns nothing (AX is 0 on every path but player == 0xffff, where it is the caller's AX). Over the
- * comment list DS:0xac0 (far pointer chain: +0 next, +4 a player, +6 a word): a node whose +6 is 0 and +4
- * is not the player, or whose +6 is player + 1 and the row of player +4 does not have bit 0 of byte
- * 0x5a6b + 0xc0 * (+4) set, sets that bit and then bits 0 and 1 (clearing bit 2) of the row byte 0x5a6a. */
-DECOMP(6, 0x829a, mark_comment_authors, FAR_CDECL)
-void mark_comment_authors(uint16_t player)
-{
-  if (player == 0xffff) return;
-  uint16_t bx = drd16(0x0ac0), seg = drd16(0x0ac2);
-  if ((seg | bx) == 0) return;
-  for (;;) {
-    uint16_t w6 = rd16(seg, (uint16_t)(bx + 6)), w4 = rd16(seg, (uint16_t)(bx + 4));
-    bool mark;
-    if (w6 == 0 && w4 != player) {
-      mark = true;
-    } else if ((uint16_t)(w6 - player - 1) != 0) {
-      mark = false;
-    } else {
-      mark = (drd8((uint16_t)((uint16_t)(w4 * 0xc0) + 0x5a6b)) & 1) == 0;
-    }
-    if (mark) {
-      uint16_t si = (uint16_t)(w4 * 0xc0);
-      dwr8((uint16_t)(si + 0x5a6b), (uint8_t)(drd8((uint16_t)(si + 0x5a6b)) | 1));
-      si = (uint16_t)(si + 0x5a6a);
-      uint16_t ax = drd16(si);
-      ax = (uint16_t)((ax & 0xff00) | (uint8_t)(((uint8_t)ax & 0xfb) | 3));
-      dwr16(si, ax);
-    }
-    uint32_t nx = rd32(seg, bx);
-    bx = (uint16_t)nx;
-    seg = (uint16_t)(nx >> 16);
-    if ((seg | bx) == 0) break;
-  }
-}
-
-/* write_player_messages: 6:0x8308 (Ghidra FUN_1028_8308, alias fn_06_8308).
- * 275 bytes. ENTER 0x408,0; PUSH DI; PUSH SI. FAR CDECL (player). Writes the
- * player's messages and comments to the turn file: the player's 5-byte-header records that are not deleted
- * (id 0x1ff) are gathered without their first byte (length (byte 0 >> 4) + 4) into the 1024-byte local
- * buffer at BP-0x408, which is written with 14:0x579a(0xc, length, buffer) whenever another record could
- * overflow it (di + 0x14 >= 0x400, signed) and at the end when not empty. Then each comment node of
- * DS:0xac0 whose +6 is player + 1, or whose +6 is 0 and +4 is not the player, is written with
- * 14:0x579a(0x28, abs(+0xa) + 0xc, node). Nothing for player 0xffff. */
-DECOMP(6, 0x8308, write_player_messages, FAR_CDECL)
-void write_player_messages(uint16_t player)
-{
-  FRAME_ENTER_REGS(0x408, 2);
-  uint16_t di = 0;
-  if (player == 0xffff) goto done;
-  {
-    uint16_t si = drd16(0x0aac);
-    L16(-2) = drd16(0x0aae);
-    uint16_t end = (uint16_t)(si + drd16(0x0ab0));
-    L16(-6) = L16(-2);
-    if (end > si) {
-      L16(-8) = end;
-      do {
-        if ((int16_t)(uint16_t)(di + 0x14) >= 0x400) {
-          CALL(write_block, 0x0c, di, bpoff(-0x408), rt_ss);
-          di = 0;
-        }
-        uint16_t seg = L16(-2);
-        if ((uint16_t)(rd8(seg, si) & 0x0f) == player && (uint16_t)(rd16(seg, (uint16_t)(si + 1)) & 0x01ff) != 0x01ff) {
-          uint16_t n = (uint16_t)((uint16_t)(rd8(seg, si) >> 4) + 4);
-          fmemcpy(MK_FP(rt_ss, (uint16_t)(bpoff(-0x408) + di)), MK_FP(seg, (uint16_t)(si + 1)), n);
-          seg = L16(-2);
-          di = (uint16_t)(di + (uint16_t)(rd8(seg, si) >> 4) + 4);
-        }
-        si = (uint16_t)(si + (uint16_t)(rd8(seg, si) >> 4) + 5);
-      } while (si < L16(-8));
-    }
-  }
-  if (di != 0) CALL(write_block, 0x0c, di, bpoff(-0x408), rt_ss);
-  {
-    uint16_t si = drd16(0x0ac0);
-    L16(-2) = drd16(0x0ac2);
-    if ((L16(-2) | si) == 0) goto done;
-    di = player;
-    do {
-      uint16_t seg = L16(-2);
-      uint16_t w6 = rd16(seg, (uint16_t)(si + 6));
-      bool wr;
-      if (w6 == 0 && rd16(seg, (uint16_t)(si + 4)) != di)
-        wr = true;
-      else
-        wr = (uint16_t)(w6 - di - 1) == 0;
-      if (wr) {
-        int16_t v = (int16_t)rd16(seg, (uint16_t)(si + 0x0a));
-        uint16_t a = (uint16_t)(v < 0 ? (uint16_t)(0u - (uint16_t)v) : (uint16_t)v);
-        CALL(write_block, 0x28, (uint16_t)(a + 0x0c), si, seg);
-      }
-      seg = L16(-2);
-      uint32_t nx = rd32(seg, si);
-      si = (uint16_t)nx;
-      L16(-2) = (uint16_t)(nx >> 16);
-    } while ((L16(-2) | si) != 0);
-  }
-done:
-  FRAME_LEAVE();
-}
-
-/* clear_message_store: 6:0x841c (Ghidra FUN_1028_841c, alias fn_06_841c).
- * 68 bytes. PUSH DI (no frame). A leaf. FAR CDECL, no argument. Empties the
- * message store: DS:0xab6 = 0xffff; the 49 bytes of DS:0x534e and of DS:0x5508 (REP STOSD x12 + STOSB, REP
- * STOSW x24 + STOSB) are cleared; the dwords DS:0xabc and DS:0xac0 and the words DS:0xab0, 0xab4, 0xab8, 0xac4,
- * 0xac6 become 0. AX = 0 (left by XOR EAX,EAX). */
-DECOMP(6, 0x841c, clear_message_store, FAR_CDECL)
-uint16_t clear_message_store(void)
-{
-  dwr16(0x0ab6, 0xffff);
-  for (uint16_t k = 0; k < 49; k++) dwr8((uint16_t)(0x534e + k), 0);
-  for (uint16_t k = 0; k < 49; k++) dwr8((uint16_t)(0x5508 + k), 0);
-  dwr32(0x0abc, 0);
-  dwr32(0x0ac0, 0);
-  dwr16(0x0ab0, 0);
-  dwr16(0x0ab4, 0);
-  dwr16(0x0ab8, 0);
-  dwr16(0x0ac4, 0);
-  dwr16(0x0ac6, 0);
-  return 0;
-}
-
-/* unpack_message_format: 6:0x8864 (Ghidra FUN_1028_8864, alias fn_06_8864).
- * 251 bytes. ENTER 0x14,0; PUSH DI; PUSH SI. A leaf. FAR CDECL (id). The
- * format string of message id, unpacked into DS:0x5276; returns 0x5276. When the signed byte DS:0xbb4 equals
- * id the buffer is returned as it is. The strings are packed in this code segment: group g = id SAR 6, entry
- * e = id & 0x3f; cs:0x104b + 64 g holds the lengths (in nibbles) of the group's entries, cs:0x103d + 2 g the
- * start of the group's nibbles (+ 0x11cc). The entry starts at nibble d = the sum of the earlier lengths
- * (byte cs:[0x11cc + start + d SAR 1], high nibble first when d is even). Each nibble n selects the
- * character cs:0xff5 + acc + n, except n = 15, which adds 15 to acc for the next nibble; acc is 0 again
- * after a character. AX only. */
-DECOMP(6, 0x8864, unpack_message_format, FAR_CDECL)
-uint16_t unpack_message_format(uint16_t id)
-{
-  if ((int16_t)(int8_t)drd8(0x0bb4) == (int16_t)id) return 0x5276;
-  uint16_t bx = (uint16_t)(id & 0x3f);
-  uint16_t g = (uint16_t)(int16_t)((int16_t)id >> 6);
-  uint16_t base = (uint16_t)(rd16(SEG_SEL(6), (uint16_t)(0x103d + (uint16_t)(g + g))) + 0x11cc);
-  uint16_t si = (uint16_t)((uint16_t)(g << 6) + 0x104b);
-  uint16_t d = 0;
-  if ((int16_t)bx > 0) {
-    uint16_t cx = bx;
-    do {
-      d = (uint16_t)(d + cs8(si));
-      si = (uint16_t)(si + 1);
-      cx = (uint16_t)(cx - 1);
-    } while (cx != 0);
-  }
-  base = (uint16_t)(base + (uint16_t)(int16_t)((int16_t)d >> 1));
-  uint16_t count = cs8(si);
-  uint16_t hi = (d & 1) == 0 ? 1 : 0;
-  uint16_t outp = 0x5276;
-  uint16_t acc = 0;
-  uint16_t p = base;
-  for (;;) {
-    uint16_t c = count;
-    count = (uint16_t)(count - 1);
-    if (c == 0) break;
-    uint16_t n;
-    if (hi != 0) {
-      n = (uint16_t)(cs8(p) >> 4);
-    } else {
-      n = (uint16_t)(cs8(p) & 0x0f);
-      p = (uint16_t)(p + 1);
-    }
-    hi = hi == 0 ? 1 : 0;
-    acc = (uint16_t)(acc + n);
-    if (n == 0x0f) continue;
-    dwr8(outp, cs8((uint16_t)(acc + 0x0ff5)));
-    outp = (uint16_t)(outp + 1);
-    acc = 0;
-  }
-  dwr8(outp, 0);
-  return 0x5276;
-}
-
-/* Sets bit (n & 7) of the byte DS:0x5508 + (n SAR 3) to the value v (0 or 1). */
-static void set_filter(uint16_t n, uint8_t v)
-{
-  uint8_t cl = (uint8_t)(n & 7);
-  uint16_t bx = (uint16_t)((uint16_t)(int16_t)((int16_t)n >> 3) + 0x5508);
-  dwr8(bx, (uint8_t)((uint8_t)(v << cl) | (drd8(bx) & (uint8_t)~(1u << cl))));
-}
-/* set_message_filter: 6:0x8960 (Ghidra FUN_1028_8960, alias fn_06_8960).
- * 601 bytes. ENTER 0x10,0; PUSH DI; PUSH SI. A leaf. FAR CDECL (id, on).
- * Sets the filter bit of message id (DS:0x5508, bit id & 7 of byte id SAR 3) to (on != 0), then keeps the
- * related ids in step: 0x35/0x36/0x39/0x3a/0x79/0x7a set the bit of id ^ 3 too, 0x37/0x38 the bit
- * (~id & 7) of byte (id ^ 8) SAR 3, 0x2f/0x30 the bit (~id & 7) of byte (id ^ 0x18) SAR 3, 0x42 .. 0x4d the
- * bit of id ^ 1; the ranges 0x2b-0x2e, 0x60-0x64, 0x6a-0x6e and 0x91-0xa8 get the value on all their ids.
- * Returns nothing. */
+/* set_message_filter: hide or show a kind of message, and with it the kinds that tell the same.
+ * Tag: 6:0x8960 FUN_1028_8960, FAR CDECL (id, on: not 0 = hide); no result. */
 DECOMP(6, 0x8960, set_message_filter, FAR_CDECL)
 void set_message_filter(uint16_t id, uint16_t on)
 {
-  uint8_t v = on != 0 ? 1 : 0;
-  set_filter(id, v);
-  uint16_t lo, hi;
-  switch (id) {
-    case 0x35: case 0x36: case 0x39: case 0x3a: case 0x79: case 0x7a:
-      set_filter((uint16_t)((id & 0xfff8) | ((id ^ 3) & 7)), v);
-      return;
-    case 0x37: case 0x38: {
-      uint16_t bx = (uint16_t)((uint16_t)(int16_t)((int16_t)(id ^ 8) >> 3) + 0x5508);
-      uint8_t cl = (uint8_t)(~id & 7);
-      dwr8(bx, (uint8_t)((uint8_t)(v << cl) | (drd8(bx) & (uint8_t)~(1u << cl))));
-      return;
+  static const struct { uint8_t first, last; } groups[] = {
+    {43, 46},                                                       /* cargo loaded and unloaded */
+    {47, 48},                                                       /* new ships */
+    {53, 54}, {55, 56}, {57, 58},                                   /* factories, mines, defenses built */
+    {66, 67}, {68, 69}, {70, 71}, {72, 73}, {74, 75}, {76, 77},     /* transfers: of minerals, of colonists */
+    {96, 100}, {106, 110},                                          /* bombs dropped, bombs suffered */
+    {121, 122},                                                     /* cargo taken from a fleet */
+    {145, 168}                                                      /* battles */
+  };
+  set_filter(id, on != 0);
+  for (uint16_t group = 0; group < sizeof groups / sizeof groups[0]; group++) {
+    if (id < groups[group].first || id > groups[group].last) continue;
+    for (uint16_t n = groups[group].first; n <= groups[group].last; n++) set_filter(n, on != 0);
+  }
+}
+
+/* ---- The text of a message -------------------------------------------------------------------------------------------------------------------- */
+
+/* unpack_message_format: the format of the text of a message.
+ * Tag: 6:0x8864 FUN_1028_8864, FAR CDECL (id); AX = near pointer to the text in DS:0x5276. The texts are packed as those of segment 8 (unpack_string):
+ * a character is the sum of half bytes up to one that is not 15, and an index into the list of characters. */
+DECOMP(6, 0x8864, unpack_message_format, FAR_CDECL)
+uint16_t unpack_message_format(uint16_t id)
+{
+  enum { CS_CHARACTERS = 4085, CS_BLOCKS = 4157, CS_LENGTHS = 4171, CS_TEXTS = 4556, PER_BLOCK_SHIFT = 6, IN_BLOCK_MASK = 63, MORE = 15 };
+  if ((int8_t)g_message_format_cached_id == (int16_t)id) return DS_FORMAT_TEXT;
+  uint16_t block = (uint16_t)((int16_t)id >> PER_BLOCK_SHIFT), entry = id & IN_BLOCK_MASK;
+  uint32_t lengths = MK_FP(SEG_SEL(6), (uint16_t)(CS_LENGTHS + (block << PER_BLOCK_SHIFT)));
+  uint32_t texts = MK_FP(SEG_SEL(6), (uint16_t)(CS_TEXTS + *FAR_AT(uint16_ua, MK_FP(SEG_SEL(6), (uint16_t)(CS_BLOCKS + 2 * block)))));
+  uint16_t at = 0, out = DS_FORMAT_TEXT, character = 0;
+  for (uint16_t n = 0; n < entry; n++) at += *FAR_AT(uint8_t, further(lengths, n));
+  for (uint16_t left = *FAR_AT(uint8_t, further(lengths, entry)); left != 0; left--, at++) {
+    uint8_t pair = *FAR_AT(uint8_t, further(texts, at / 2)), half = at % 2 == 0 ? pair >> 4 : pair & MORE;
+    character += half;
+    if (half == MORE) continue;
+    NEAR_AT(uint8_t, out++) = *FAR_AT(uint8_t, MK_FP(SEG_SEL(6), (uint16_t)(CS_CHARACTERS + character)));
+    character = 0;
+  }
+  NEAR_AT(uint8_t, out) = 0;
+  return DS_FORMAT_TEXT;
+}
+
+/* A format that is being written out. */
+struct Expansion {
+  uint32_t values; /* far pointer to the next value */
+  uint16_t out;    /* near pointer to the end of the text */
+  uint16_t unit;   /* the CARGO_* kind that was named last; g_cargo_unit_names has the unit it is counted in */
+};
+/* Passes over a value without reading it: the texts about files come with no values at all (null pointer). */
+static void skip_value(struct Expansion *text) { text->values = further(text->values, 2); }
+static uint16_t next_value(struct Expansion *text)
+{
+  uint16_t value = *FAR_AT(uint16_ua, text->values);
+  skip_value(text);
+  return value;
+}
+static void append(struct Expansion *text, uint16_t from)
+{
+  strcpy(LINN(text->out), LINN(from));
+  text->out += (uint16_t)strlen(LINN(from));
+}
+static void append_far(struct Expansion *text, const uint8_t *from)
+{
+  strcpy(LINN(text->out), (const void *)from);
+  text->out += (uint16_t)strlen(LINN(text->out));
+}
+static void append_character(struct Expansion *text, uint8_t character) { NEAR_AT(uint8_t, text->out++) = character; }
+static void append_number(struct Expansion *text, uint16_t format, uint16_t number)
+{
+  text->out += (uint16_t)print_int(ds_far(text->out), format, number);
+}
+
+/* An amount, and unless `bare` its unit. */
+static void append_amount(struct Expansion *text, bool bare, bool of_next_kind)
+{
+  uint32_t amount = *FAR_AT(uint32_ua, text->values);
+  text->values = further(text->values, sizeof amount);
+  text->out += (uint16_t)print_long(ds_far(text->out), g_fmt_long, amount);
+  if (bare) return;
+  if (of_next_kind) text->unit = *FAR_AT(uint16_ua, text->values);
+  append(text, g_cargo_unit_names[(int16_t)text->unit]);
+}
+/* A share in hundredths of a percent; the hundredths are left out from 10 percent on. */
+static void append_percent(struct Expansion *text, int16_t hundredths)
+{
+  enum { FULL_PRECISION_BELOW = 10 };
+  int16_t whole = hundredths / 100;
+  if (whole >= FULL_PRECISION_BELOW) {
+    append_number(text, g_fmt_percent, (uint16_t)whole);
+  } else {
+    push16((uint16_t)(hundredths % 100));
+    append_number(text, g_fmt_ptr_decimal_pair_maybe, (uint16_t)whole);
+    drop_words(1);
+  }
+}
+/* The names of the players of a set of bits: "a, b and c". */
+static void append_players(struct Expansion *text, uint16_t players)
+{
+  enum { DS_AND = 2974 };
+  if ((players & (players - 1)) == 0) {
+    uint16_t player = 0;
+    while ((players >> player & 1) == 0) player++;
+    append(text, CALL16(format_player_name, player, 0, 1, 1, 0, 0));
+    return;
+  }
+  bool is_first = true;
+  for (uint16_t player = 0; (int16_t)player < (int16_t)g_player_count; player++, players >>= 1) {
+    if ((players & 1) == 0) continue;
+    if (!is_first && players > 1) {
+      append_character(text, ',');
+      append_character(text, ' ');
+    } else if (!is_first) {
+      append(text, DS_AND);
     }
-    case 0x2f: case 0x30: {
-      uint16_t bx = (uint16_t)((uint16_t)(int16_t)((int16_t)(id ^ 0x18) >> 3) + 0x5508);
-      uint8_t cl = (uint8_t)(~id & 7);
-      dwr8(bx, (uint8_t)((uint8_t)(v << cl) | (drd8(bx) & (uint8_t)~(1u << cl))));
-      return;
+    append(text, CALL16(format_player_name, player, 0, 1, 1, 0, 0));
+    is_first = false;
+  }
+}
+/* A file of the game. Without a player there is only the file of the host. */
+static void append_file_name(struct Expansion *text, uint8_t which)
+{
+  enum { DS_GAME_FILE = 22372, DS_ORDERS_FILE = 2930, DS_TURN_FILE = 2935, DS_HOST_FILE = 2940, DS_HISTORY_FILE = 2945, DS_MAP_FILE = 2950 };
+  append(text, DS_GAME_FILE);
+  if (which == 'y') {
+    append(text, DS_MAP_FILE);
+  } else if (which == 'h' || (which != 'r' && g_current_player == NO_PLAYER)) {
+    append(text, DS_HOST_FILE);
+  } else {
+    append_number(text, which == 'f' ? DS_ORDERS_FILE : which == 't' ? DS_TURN_FILE : DS_HISTORY_FILE, (uint16_t)(g_current_player + 1));
+    skip_value(text);
+  }
+}
+/* The name of a design: bits 0-4 = its slot, starbases from 16 on, bits 5 and up = the player; with his name when it is not the player here. */
+static void append_design(struct Expansion *text, uint16_t design)
+{
+  enum { OWNER_SHIFT = 5, SLOT_MASK = 31 };
+  uint16_t owner = (uint16_t)((int16_t)design >> OWNER_SHIFT), slot = design & SLOT_MASK, table = DS_SHIP_DESIGNS;
+  if (slot >= STARBASE_DESIGN_BASE) {
+    slot -= STARBASE_DESIGN_BASE;
+    table = DS_SB_DESIGNS;
+  }
+  uint32_t record = further(NEAR_AT(uint32_ua, table + owner * 4), (uint16_t)(slot * sizeof(struct ShipDesign)));
+  if (owner != g_current_player) {
+    append(text, CALL16(format_player_name, owner, 0, 0, 1, 0, 0));
+    append_character(text, ' ');
+  }
+  append_far(text, FAR_AT(struct ShipDesign, record)->name);
+}
+static void append_fleet(struct Expansion *text, uint16_t fleet_id) { append(text, CALL16(fleet_description, fleet_id | SUBJECT_FLEET)); }
+static void append_planet_or_fleet(struct Expansion *text, uint16_t id)
+{
+  if ((id & SUBJECT_FLEET) != 0) append_fleet(text, id);
+  else append(text, CALL16(table_string_text, id));
+}
+/* A place: two words with its position, or what is there: -2 and a map object, -1 and a planet or fleet. */
+static void append_place(struct Expansion *text)
+{
+  enum { A_MAP_OBJECT = 0xfffe, A_PLANET_OR_FLEET = 0xffff };
+  uint16_t first = next_value(text), second = next_value(text);
+  if (first == A_MAP_OBJECT) append(text, CALL16(map_object_description, second));
+  else if (first == A_PLANET_OR_FLEET) append_planet_or_fleet(text, second);
+  else append(text, CALL16(waypoint_target_text, 0, PLANET_NONE, first, second));
+}
+/* The name of a part or hull: two words, its category and its number. */
+static void append_part(struct Expansion *text, int16_t query_at)
+{
+  struct PartQuery *query = &BP_LOCAL(struct PartQuery, query_at);
+  query->part.category = next_value(text);
+  query->part.item = (uint8_t)next_value(text);
+  CALL(check_item_usable, bp_near(query_at));
+  append_far(text, FAR_AT(struct HullRecord, query->record)->name);
+}
+/* A player's name; the bits say how it is written. */
+static void append_player(struct Expansion *text, uint16_t player, bool capital)
+{
+  enum { PLAYER_MASK = 15, PLURAL = 16, WITH_ARTICLE = 32, VERB_SHIFT = 6, VERB_MASK = 3 };
+  append(text, CALL16(format_player_name, player & PLAYER_MASK, capital, (player & PLURAL) != 0, (player & WITH_ARTICLE) != 0,
+                      player >> VERB_SHIFT & VERB_MASK, 0));
+}
+
+/* Writes out what a letter behind a backslash stands for. Answers false when it stands for nothing. */
+static bool append_conversion(struct Expansion *text, uint8_t letter, int16_t query_at)
+{
+  enum {
+    DS_INCREASED = 2954, DS_DECREASED = 2964, DS_OF = 2980, DS_ORIGIN = 2985, DS_UNSIGNED = 2993, DS_MINE_TYPE_NAMES = 1218,
+    FIRST_MAP_OBJECT_TEXT = 1235, FIRST_TECH_FIELD_TEXT = 84, OWNER_SHIFT = 9, OWNER_MASK = 15
+  };
+  uint16_t value;
+  switch (letter) {
+    case 'E': /* a value of the environment: the axis in the high byte */
+      value = next_value(text);
+      append(text, CALL16(environment_text, value >> 8, value & UINT8_MAX));
+      break;
+    case 'F': append(text, CALL16(design_description, next_value(text))); break;
+    case 'G': text->out += CALL16(load_string_near, next_value(text) + FIRST_MAP_OBJECT_TEXT, text->out); break;
+    case 'I': append(text, next_value(text) != 0 ? DS_INCREASED : DS_DECREASED); break;
+    case 'L': case 'l': append_player(text, next_value(text), letter == 'L'); break;
+    case 'M': append(text, NEAR_AT(uint16_ua, DS_MINE_TYPE_NAMES + 2 * next_value(text))); break;
+    case 'O': append(text, CALL16(format_player_name, next_value(text) >> OWNER_SHIFT & OWNER_MASK, 0, 0, 0, 0, 0)); break; /* the owner of a fleet id */
+    case 'P': append_percent(text, (int16_t)next_value(text)); break;
+    case 'S': /* " of ... origin", for what is not the player's own */
+      value = next_value(text);
+      if (value == g_current_player) break;
+      value = CALL16(format_player_name, value, 0, 0, 0, 0, 0);
+      append(text, DS_OF);
+      append(text, value);
+      append(text, DS_ORIGIN);
+      break;
+    case 'U': case 'V': case 'v': append_amount(text, letter == 'v', letter == 'V'); break;
+    case 'X': skip_value(text); break;
+    case 'Z':
+      if (*FAR_AT(uint16_ua, text->values) != 0) append_players(text, next_value(text));
+      break;
+    case 'e': append(text, g_environment_names[next_value(text)]); break;
+    case 'f': case 'h': case 'r': case 't': case 'y': append_file_name(text, letter); break;
+    case 'g': append(text, CALL16(map_object_description, next_value(text))); break;
+    case 'i': append_number(text, g_fmt_int, next_value(text)); break;
+    case 'j': append(text, CALL16(string_by_number, next_value(text) + FIRST_TECH_FIELD_TEXT)); break;
+    case 'k': append_part(text, query_at); break;
+    case 'm':
+      text->unit = next_value(text);
+      append(text, g_cargo_names[text->unit]);
+      break;
+    case 'n': append_place(text); break;
+    case 'o': append_planet_or_fleet(text, next_value(text)); break;
+    case 'p': append(text, CALL16(table_string_text, next_value(text))); break;
+    case 's': append_fleet(text, next_value(text)); break;
+    case 'u': append_number(text, DS_UNSIGNED, next_value(text)); break;
+    case 'w': append(text, DS_TEXT_BUFFER); break;
+    case 'z': append_design(text, next_value(text)); break;
+    default: return false;
+  }
+  return true;
+}
+
+/* format_message: write out the text of a message or another text of the game.
+ * Tag: 6:0x7778 FUN_1028_7778, FAR CDECL (format: near pointer, values: far pointer to words); AX = near pointer to the text, always DS:0x553e. A
+ * backslash and a letter stand for one of the next values, see append_conversion. */
+DECOMP(6, 0x7778, format_message, FAR_CDECL)
+uint16_t format_message(uint16_t format, uint32_t values)
+{
+  enum { FRAME = 500, QUERY_AT = -8, NO_UNIT = 0xffff };
+  FRAME_ENTER_REGS(FRAME, 2);
+  struct Expansion text = {values, DS_MESSAGE_TEXT, NO_UNIT};
+  for (; NEAR_AT(uint8_t, format) != 0; format++) {
+    if (NEAR_AT(uint8_t, format) == '\\' && append_conversion(&text, NEAR_AT(uint8_t, ++format), QUERY_AT)) continue;
+    append_character(&text, NEAR_AT(uint8_t, format));
+  }
+  NEAR_AT(uint8_t, text.out) = 0;
+  FRAME_LEAVE();
+  return DS_MESSAGE_TEXT;
+}
+
+/* format_message_id: the text of a kind of message.
+ * Tag: 6:0x80c8 FUN_1028_80c8, FAR CDECL (id, values: far pointer); AX = near pointer to the text. */
+DECOMP(6, 0x80c8, format_message_id, FAR_CDECL)
+uint16_t format_message_id(uint16_t id, uint32_t values)
+{
+  FRAME_ENTER(0);
+  uint16_t format = CALL16(unpack_message_format, id), text = CALL16(format_message, format, ARG32(values));
+  FRAME_LEAVE();
+  return text;
+}
+
+/* format_string_id: a text of the game with values in it.
+ * Tag: 6:0x80e0 FUN_1028_80e0, FAR CDECL (number of the text, values: far pointer); AX = near pointer to the text. */
+DECOMP(6, 0x80e0, format_string_id, FAR_CDECL)
+uint16_t format_string_id(uint16_t number, uint32_t values)
+{
+  FRAME_ENTER(0);
+  uint16_t format = CALL16(string_by_number, number), text = CALL16(format_message, format, ARG32(values));
+  FRAME_LEAVE();
+  return text;
+}
+
+/* message_text: the text of a message of the buffer.
+ * Tag: 6:0x774a FUN_1028_774a, FAR CDECL (number); AX = near pointer to the text, "" when there is no such message. */
+DECOMP(6, 0x774a, message_text, FAR_CDECL)
+uint16_t message_text(uint16_t number)
+{
+  enum { FRAME = 18, MESSAGE_AT = -18, VALUES_AT = -14 };
+  FRAME_ENTER(FRAME);
+  uint16_t text = DS_MESSAGE_TEXT;
+  if (CALL16(read_message, number, bp_near(MESSAGE_AT)) == 0) NEAR_AT(uint8_t, DS_MESSAGE_TEXT) = 0;
+  else text = CALL16(format_message_id, BP_LOCAL(struct Message, MESSAGE_AT).id, ARG32(bp_far(VALUES_AT)));
+  FRAME_LEAVE();
+  return text;
+}
+
+/* ---- The message window ----------------------------------------------------------------------------------------------------------------------- */
+
+enum { WHITE = 0xffffff, BLACK = 0, FRAME_MARGIN = 4 };
+
+static bool is_writing(void) { return (g_ui_flags_b_maybe & UI_B_WRITING) != 0; }
+static bool shows_comment(void) { return (int16_t)g_message_count <= shown_number(); }
+static bool shows_message(void) { return shown_number() >= 0 && !shows_comment(); }
+static bool shown_is_filtered(void) { return is_filtered(CALL16(message_id, g_message_current_index)); }
+/* With one person in the game there is nobody to write to. */
+static bool can_write(void) { enum { ONE_PERSON = 4 }; return (g_game_flags & ONE_PERSON) == 0; }
+
+/* The parts of the title line that can be clicked. */
+enum { SPOT_NOTHING, SPOT_CHECK_MARK /* hides the kind of the message */, SPOT_MAGNIFIER /* shows the hidden ones */, SPOT_ENVELOPE /* to write */ };
+
+/* hit_test_message_window: what is at a point of the title line?
+ * Tag: 6:0x7294 FUN_1028_7294, FAR CDECL (x, y); AX = SPOT_*. */
+DECOMP(6, 0x7294, hit_test_message_window, FAR_CDECL)
+uint16_t hit_test_message_window(int16_t x, int16_t y)
+{
+  enum { FRAME = 2, ENVELOPE_WIDTH = 24 };
+  FRAME_ENTER_REGS(FRAME, 1);
+  const RectUA *line = &NEAR_AT(RectUA, DS_TITLE_LINE);
+  uint16_t spot = SPOT_NOTHING;
+  if (PtInRect(ds_far(DS_TITLE_LINE), MK_FP((uint16_t)y, (uint16_t)x)) != 0) {
+    int16_t height = (int16_t)(line->bottom - line->top), magnifier = (int16_t)(line->right - height);
+    if ((int16_t)(line->left + height) > x && shows_message() && !is_writing()) spot = SPOT_CHECK_MARK;
+    else if (magnifier <= x && !is_writing()) spot = filters_something() ? SPOT_MAGNIFIER : SPOT_NOTHING;
+    else if (can_write() && (int16_t)(magnifier - ENVELOPE_WIDTH) <= x) spot = SPOT_ENVELOPE;
+  }
+  FRAME_LEAVE();
+  return spot;
+}
+
+/* A picture of the bitmap g_bitmap_msg_icons and its mask, which are below each other in the two bitmaps. */
+struct Icon { int16_t width, height, picture_y, mask_y; };
+/* Answers the bitmap that was selected before the mask. */
+static uint16_t draw_icon(uint16_t dc, int16_t x, int16_t y, uint16_t memory, struct Icon icon)
+{
+  BitBlt(dc, x, y, icon.width, icon.height, memory, 0, icon.picture_y, SRCAND);
+  uint16_t before = SelectObject(memory, g_bitmap_msg_icons_mask);
+  BitBlt(dc, x, y, icon.width, icon.height, memory, 0, icon.mask_y, SRCPAINT);
+  return before;
+}
+/* The top of something of this height in the middle of the line. */
+static int16_t middle(const RectUA *line, int16_t height) { return (int16_t)((int16_t)(line->bottom - line->top - height) / 2 + line->top); }
+
+/* draw_message_icons: draw the check mark, the magnifying glass and the envelope of the title line.
+ * Tag: 6:0x6fc6 FUN_1028_6fc6, FAR CDECL (dc, line: near pointer to its rectangle); no result. When no message is shown the colours that are "put back" at
+ * the end were never read: they are what the stack holds. */
+DECOMP(6, 0x6fc6, draw_message_icons, FAR_CDECL)
+void draw_message_icons(uint16_t dc, uint16_t line_at)
+{
+  enum { FRAME = 22, TEXT_COLOR_AT = -14, BACK_COLOR_AT = -18, ENVELOPE_FROM_RIGHT = 45, ENVELOPE_Y = 56, ENVELOPE_WIDTH = 15, ENVELOPE_HEIGHT = 9 };
+  static const struct Icon check_mark = {15, 14, 28, 0}, no_check_mark = {14, 12, 42, 14}, magnifier = {15, 15, 69, 41}, magnifier_on = {15, 15, 54, 26};
+  FRAME_ENTER_REGS(FRAME, 2);
+  const RectUA *line = &NEAR_AT(RectUA, line_at);
+  uint16_t memory = CreateCompatibleDC(dc);
+  uint16_t old_bitmap = SelectObject(memory, g_bitmap_msg_icons);
+  if (!is_writing()) {
+    if (shows_message()) {
+      int16_t y = middle(line, 11);
+      bool hidden = shown_is_filtered();
+      BP_LOCAL(uint32_ua, TEXT_COLOR_AT) = SetTextColor(dc, BLACK);
+      BP_LOCAL(uint32_ua, BACK_COLOR_AT) = SetBkColor(dc, WHITE);
+      old_bitmap = draw_icon(dc, hidden ? y - 1 : y, hidden ? y : y - 3, memory, hidden ? no_check_mark : check_mark);
     }
+    if (filters_something()) {
+      struct Icon icon = g_show_filtered_messages != 0 ? magnifier_on : magnifier;
+      int16_t height = (int16_t)(line->bottom - line->top), edge = (int16_t)(line->right - height - 1);
+      uint16_t old_brush = SelectObject(dc, g_brush_btnshadow);
+      fill_box(dc, edge, line->top, 1, height);
+      SelectObject(dc, g_brush_btnhighlight);
+      fill_box(dc, edge + 1, line->top, 1, height);
+      SelectObject(dc, old_brush);
+      int16_t y = middle(line, icon.height);
+      SelectObject(memory, g_bitmap_msg_icons);
+      draw_icon(dc, (int16_t)(y - line->bottom + line->right), y, memory, icon);
+    } else {
+      g_show_filtered_messages = 0;
+    }
+  }
+  SetTextColor(dc, BP_LOCAL(uint32_ua, TEXT_COLOR_AT));
+  SetBkColor(dc, BP_LOCAL(uint32_ua, BACK_COLOR_AT));
+  if (can_write()) {
+    SelectObject(memory, g_bitmap_msg_icons_mask);
+    int16_t x = (int16_t)(line->right - ENVELOPE_FROM_RIGHT), y = middle(line, 7);
+    PatBlt(dc, x - 1, y - 1, ENVELOPE_WIDTH + 2, ENVELOPE_HEIGHT + 2, BLACKNESS);
+    BitBlt(dc, x, y, ENVELOPE_WIDTH, ENVELOPE_HEIGHT, memory, 0, ENVELOPE_Y, SRCCOPY);
+  }
+  SelectObject(memory, old_bitmap);
+  DeleteDC(memory);
+  FRAME_LEAVE();
+}
+
+/* Puts the recipient box, the delete button and the edit control of the comment into the text area. place_at: room for a rectangle in the frame. */
+static void place_comment_controls(int16_t place_at, uint16_t show)
+{
+  enum { LABEL_WIDTH = 30, BESIDE_THE_BOX = 84, BUTTON_WIDTH = 50, GAP = 3 };
+  RectUA *place = &BP_LOCAL(RectUA, place_at);
+  *place = NEAR_AT(RectUA, DS_TEXT_AREA);
+  CALL(inflate_rect, bp_near(place_at), -FRAME_MARGIN, -FRAME_MARGIN);
+  SetWindowPos(g_hwnd_msg_recipient_combo, 0, place->left + LABEL_WIDTH, place->top, (int16_t)(place->right - place->left - BESIDE_THE_BOX),
+               (int16_t)(place->bottom - place->top), SWP_NOZORDER | show);
+  SetWindowPos(g_hwnd_msg_delete_button, 0, place->right - BUTTON_WIDTH, place->top, 0, 0, SWP_NOZORDER | SWP_NOSIZE | show);
+  place->top = (int16_t)(place->top + g_combo_height + GAP);
+  SetWindowPos(g_hwnd_msg_comment_edit, 0, place->left, place->top, (int16_t)(place->right - place->left), (int16_t)(place->bottom - place->top),
+               SWP_NOZORDER | show);
+}
+/* Puts the edited comment, or an empty one, into its controls. size_at: a word of the frame. */
+static void show_edited_comment(int16_t size_at)
+{
+  enum { DS_EMPTY = 2899 };
+  uint32_t at = *FAR_AT(uint32_ua, edited_comment_link());
+  uint32_t text = ds_far(DS_EMPTY);
+  SendMessage(g_hwnd_msg_recipient_combo, CB_SETCURSEL, at != 0 ? comment_at(at)->to : g_comment_recipient, 0);
+  if (at != 0) {
+    text = further(at, sizeof(struct Comment));
+    if (comment_at(at)->length >= 0) {
+      BP_LOCAL(uint16_ua, size_at) = COMMENT_TEXT_SIZE;
+      CALL(unpack_text, ARG32(text), (uint16_t)comment_at(at)->length, ARG32(g_comment_text_buffer), bp_near(size_at));
+      text = g_comment_text_buffer;
+    }
+  }
+  SetWindowText(g_hwnd_msg_comment_edit, text);
+}
+/* The title: the year, a star when there are orders that are not saved, and which message of how many. format_at: room in the frame. */
+static void print_title(int16_t format_at)
+{
+  enum { TITLE_TEXT = 552, TITLE_NO_MESSAGES = 553, FIRST_YEAR = 2400 };
+  uint16_t all = all_messages(), words = 2;
+  CALL(load_string_near, all != 0 ? TITLE_TEXT : TITLE_NO_MESSAGES, bp_near(format_at));
+  if (all != 0) {
+    push16(all);
+    push16((uint16_t)(g_message_current_index + 1));
+    words = 4;
+  }
+  push16(g_unsaved_changes == 0 ? ' ' : '*');
+  push16((uint16_t)(g_current_turn + FIRST_YEAR));
+  _wsprintf(ds_far(DS_TEXT_BUFFER), bp_far(format_at), MK_FP(rt_ss, rt_sp));
+  drop_words(words);
+}
+/* Works out where the Goto button leads for this message, and notes the subject. */
+static uint16_t goto_kind(const struct Message *message)
+{
+  uint16_t subject = message->subject;
+  if (subject == SUBJECT_NONE) return GOTO_NOTHING;
+  g_message_goto_subject = subject & SUBJECT_ID_MASK;
+  switch (subject) {
+    case SUBJECT_RESEARCH: return GOTO_RESEARCH;
+    case SUBJECT_SHIP_DESIGN: return GOTO_SHIP_DESIGN;
+    case SUBJECT_SCORE: return GOTO_SCORE;
+    case SUBJECT_SERIAL_NUMBER: return GOTO_SERIAL_NUMBER;
+    case SUBJECT_MAP_OBJECT: g_message_goto_x = message->values[0]; return GOTO_MAP_OBJECT;
+    case SUBJECT_BATTLE_LIST: return GOTO_BATTLE_LIST;
     default: break;
   }
-  if ((int16_t)id >= 0x2b && (int16_t)id <= 0x2e) {
-    lo = 0x2b;
-    hi = 0x2e;
-  } else if ((int16_t)id >= 0x42 && (int16_t)id <= 0x4d) {
-    set_filter((uint16_t)((id & 0xfff8) | ((id ^ 1) & 7)), v);
-    return;
-  } else if ((int16_t)id >= 0x60 && (int16_t)id <= 0x64) {
-    lo = 0x60;
-    hi = 0x64;
-  } else if ((int16_t)id >= 0x6a && (int16_t)id <= 0x6e) {
-    lo = 0x6a;
-    hi = 0x6e;
-  } else if ((int16_t)id >= 0x91 && (int16_t)id <= 0xa8) {
-    lo = 0x91;
-    hi = 0xa8;
-  } else {
-    return;
+  if ((subject & SUBJECT_PART) == SUBJECT_PART) return GOTO_PART;
+  if ((subject & SUBJECT_BATTLE) != 0) {
+    g_message_goto_subject = subject & SUBJECT_BATTLE_MASK;
+    if (subject == SUBJECT_RELATIONS) return GOTO_RELATIONS;
+    g_message_goto_x = message->values[0];
+    g_message_goto_y = message->values[1];
+    return GOTO_BATTLE;
   }
-  for (uint16_t s = lo; (int16_t)s <= (int16_t)hi; s++) set_filter(s, v);
+  if ((subject & SUBJECT_FLEET) == 0) return GOTO_PLANET;
+  return CALL(fleet_by_id, g_message_goto_subject) != 0 ? GOTO_FLEET : GOTO_NOTHING;
 }
 
-/* load_player_messages: 6:0x8460 (Ghidra FUN_1028_8460, alias fn_06_8460).
- * 480 bytes. ENTER 0x2a,0; PUSH DI; PUSH SI. FAR CDECL, no argument. Loads
- * the player's messages and comments from the turn file, block by block: the current block's header word is
- * DS:0x2910 (type in bits 10-15, length in bits 0-9), its data at DS:0x4db2, and 14:0x305a reads the next
- * one. While the type is 12 (high byte & 0xfc = 0x30) the data is appended to the message buffer (when it
- * is not empty and 0xffc8 - length > DS:0xab0 + the bytes taken so far, unsigned); then DS:0xab0 grows by
- * what was taken and the new 4-byte-header records are counted (DS:0xab4) and their "occurred" bits set
- * (DS:0x534e). Then a catch point is set (34:0x0800, a setjmp, into BP-0x28, registered in DS:0x6e: the
- * old DS:0x6e is put back only if a file error throws to it, and the loop then only reads on) and while the
- * type is 40 (0xa0) each block becomes a comment node of the list DS:0xabc: 12:0x0232(length, heap 8), the
- * block copied in, its next pointer (the first dword) cleared, appended at the end of the chain, DS:0xac4
- * counts them. Finally DS:0xab6 = 6:0x6ef4(0) (from 0xffff), which is also AX. */
-DECOMP(6, 0x8460, load_player_messages, FAR_CDECL)
-uint16_t load_player_messages(void)
-{
-  FRAME_ENTER_REGS(0x2a, 2);
-  uint16_t bx = 0, di, si;
-  L16(-0x16) = 0;
-  di = (uint16_t)(drd16(0x0aac) + drd16(0x0ab0));
-  L16(-0xc) = drd16(0x0aae);
-  while ((drd8(0x2911) & 0xfc) == 0x30) {
-    uint16_t len = (uint16_t)(drd16(0x2910) & 0x03ff);
-    L16(-0x2a) = len;
-    if (len != 0 && (uint16_t)(0xffc8 - len) > (uint16_t)(drd16(0x0ab0) + bx)) {
-      L16(-0xe) = di;
-      L16(-2) = bx;
-      fmemcpy(MK_FP(L16(-0xc), (uint16_t)(di + bx)), dsfp(0x4db2), L16(-0x2a));
-      bx = (uint16_t)(L16(-2) + (drd16(0x2910) & 0x03ff));
-      di = L16(-0xe);
-    }
-    L16(-0xe) = di;
-    L16(-2) = bx;
-    CALL(read_block);
-    bx = L16(-2);
-    di = L16(-0xe);
-  }
-  dwr16(0x0ab0, (uint16_t)(drd16(0x0ab0) + bx));
-  {
-    uint16_t end = (uint16_t)(di + bx);
-    uint16_t seg = L16(-0xc);
-    L16(-0x14) = end;
-    L16(-0x12) = seg;
-    L16(-2) = bx;
-    if (end > di) {
-      do {
-        L16(-0xa) = di;
-        L16(-8) = seg;
-        uint8_t cl = (uint8_t)(rd8(seg, di) & 7);
-        uint16_t b = (uint16_t)((rd16(seg, di) & 0x01f8) >> 3);
-        dwr8((uint16_t)(b + 0x534e), (uint8_t)(drd8((uint16_t)(b + 0x534e)) | (uint8_t)(1u << cl)));
-        dwr16(0x0ab4, (uint16_t)(drd16(0x0ab4) + 1));
-        L16(-2) = (uint16_t)(rd16(seg, di) >> 9);
-        di = (uint16_t)(di + 4);
-        int16_t n = nvals((uint16_t)(rd16(seg, L16(-0xa)) & 0x01ff));
-        L16(-0x10) = (uint16_t)n;
-        L16(-6) = 0;
-        if (n > 0) {
-          L16(-4) = (uint16_t)n;
-          si = L16(-2);
-          do {
-            di = (uint16_t)(di + ((si & 1) == 1 ? 1 : 0) + 1);
-            si = (uint16_t)(si >> 1);
-            L16(-6) = (uint16_t)(L16(-6) + 1);
-            L16(-4) = (uint16_t)(L16(-4) - 1);
-          } while (L16(-4) != 0);
-          L16(-2) = si;
-        }
-      } while (di < L16(-0x14));
-    }
-  }
-  L16(-0xe) = di;
-  {
-    /* the last "next" slot of the comment chain DS:0xabc */
-    uint16_t es = MEM_SEL_DGROUP, sb = 0x0abc;
-    if (rd32(es, sb) != 0) {
-      do {
-        uint32_t nx = rd32(es, sb);
-        sb = (uint16_t)nx;
-        es = (uint16_t)(nx >> 16);
-      } while (rd32(es, sb) != 0);
-    }
-    uint16_t dx = drd16(0x006e);
-    dwr16(0x006e, bpoff(-0x28));
-    L16(-4) = es;
-    L16(-6) = sb;
-    L16(-2) = dx;
-  }
-  if (CATCH_ERRORS(bpoff(-0x28))) {
-    dwr16(0x006e, L16(-2));
-    L16(-0x16) = 1;
-    goto L8619;
-  }
-  while ((drd8(0x2911) & 0xfc) == 0xa0) {
-    if (L16(-0x16) == 0) {
-      const uint16_t a[2] = {(uint16_t)(drd16(0x2910) & 0x03ff), 8};
-      uint32_t p = rt_call_far((uint32_t)FN_heap_alloc, FAR_CDECL, a, 2);
-      wr32(L16(-4), L16(-6), p);
-      L32(-6) = rd32(L16(-4), L16(-6));
-      uint16_t cx = (uint16_t)(drd16(0x2910) & 0x03ff);
-      for (uint16_t k = 0; k < cx; k++) wr8(L16(-4), (uint16_t)(L16(-6) + k), drd8((uint16_t)(0x4db2 + k)));
-      wr32((uint16_t)(p >> 16), (uint16_t)p, 0);
-      dwr16(0x0ac4, (uint16_t)(drd16(0x0ac4) + 1));
-    }
-  L8619:
-    CALL(read_block);
-  }
-  dwr16(0x0ab6, 0xffff);
-  uint16_t r = call6_1(0x6ef4, 0);
-  dwr16(0x0ab6, r);
-  FRAME_LEAVE();
-  return r;
-}
-
-/* abs() of a 16-bit word as CWD; XOR AX,DX; SUB AX,DX computes it (-32768 stays). */
-static inline uint16_t abs16u(uint16_t v) { return (int16_t)v < 0 ? (uint16_t)(0u - v) : v; }
-
-/* store_edited_comment: 6:0x8640 (Ghidra FUN_1028_8640, alias fn_06_8640).
- * 547 bytes. ENTER 0x12,0; PUSH DI; PUSH SI. FAR CDECL (dir: -1, 0, 1 or
- * 0x3e8). Stores the comment being edited (the window DS:0x59e6, text buffer DS:0x53ea) into the list
- * DS:0xac0 at position DS:0xab8 and moves by dir. The node at that position (its slot: the "next" field
- * before it) is the one replaced. dir 0x3e8 deletes it (dir becomes 0, no text read); otherwise the text is
- * GetWindowText(DS:0x59e6, DS:0x53ea, 0x3e8). An empty text removes the node (9:0x641c(1) "changed",
- * unlinked, 12:0x04d0 frees it, DS:0xac6 and DS:0xab8 count down) and then dir -1 / 1 moves DS:0xab8 within
- * [0, DS:0xac6]; returns 0. A text is packed by 8:0xa57e into DS:0x53ea + 0x400 (length +0xa > 0) or kept
- * as it is (length +0xa = ~length, negative) and stored: an existing node is re-allocated (12:0x03ec; 9:0x641c
- * only when the length, the subject word +6 or the bytes differ), else a new node (12:0x0232, heap 8, next
- * 0, +8 = DS:0xab6, DS:0xac6 + 1; 9:0x641c). The node gets +4 = DS:0x14c, +6 = SendMessage(DS:0x53e0,
- * 0x407, 0, 0) (the combo box selection), +0xa the length and the bytes at +0xc; DS:0xab8 += dir (0 when it
- * becomes negative). Returns 1. */
-DECOMP(6, 0x8640, store_edited_comment, FAR_CDECL)
-uint16_t store_edited_comment(uint16_t dir)
-{
-  FRAME_ENTER_REGS(0x12, 2);
-  uint16_t si, di, r;
-  {
-    uint16_t es = MEM_SEL_DGROUP, sb = 0x0ac0;
-    uint16_t cx = drd16(0x0ab8);
-    for (;;) {
-      uint16_t ax = cx;
-      cx = (uint16_t)(cx - 1);
-      if (!((int16_t)ax > 0)) break;
-      uint32_t nx = rd32(es, sb);
-      sb = (uint16_t)nx;
-      es = (uint16_t)(nx >> 16);
-    }
-    L16(-2) = es;
-    L16(-4) = sb;
-    si = rd16(es, sb);
-    L16(-6) = rd16(es, (uint16_t)(sb + 2));
-  }
-  if (dir == 0x03e8) {
-    di = 0;
-    dir = 0;
-  } else {
-    di = (uint16_t)GetWindowText(drd16(0x59e6), drd32(0x53ea), 0x03e8);
-  }
-  if (di == 0) {
-    if ((L16(-6) | si) != 0) {
-      CALL(set_game_changed, 1);
-      wr32(L16(-2), L16(-4), rd32(L16(-6), si));
-      const uint16_t a[3] = {si, L16(-6), 8};
-      (void)rt_call_far((uint32_t)FN_heap_free, FAR_CDECL, a, 3);
-      dwr16(0x0ac6, (uint16_t)(drd16(0x0ac6) - 1));
-      if ((int16_t)drd16(0x0ab8) > (int16_t)di) dwr16(0x0ab8, (uint16_t)(drd16(0x0ab8) - 1));
-    }
-    if (dir == 0xffff) {
-      if ((int16_t)drd16(0x0ab8) > (int16_t)di) dwr16(0x0ab8, (uint16_t)(drd16(0x0ab8) - 1));
-    } else if (dir == 1) {
-      if ((int16_t)drd16(0x0ab8) < (int16_t)drd16(0x0ac6)) dwr16(0x0ab8, (uint16_t)(drd16(0x0ab8) + 1));
-    }
-    r = 0;
-    goto done;
-  }
-  L16(-8) = si;
-  L16(-0x12) = di;
-  {
-    uint16_t lo = drd16(0x53ea), hi = drd16(0x53ec);
-    uint16_t packed = CALL16(pack_text, lo, hi, (uint16_t)(lo + 0x400), hi, bpoff(-0x12));
-    if (packed != 0) {
-      L16(-0xc) = L16(-0x12);
-      L16(-0x10) = (uint16_t)(drd16(0x53ea) + 0x400);
-      L16(-0xe) = drd16(0x53ec);
-    } else {
-      L16(-0xc) = di;
-      L16(-0xc) = (uint16_t)(0xffff - di);
-      L16(-0x10) = drd16(0x53ea);
-      L16(-0xe) = drd16(0x53ec);
-    }
-  }
-  L16(-0x12) = (uint16_t)(abs16u(L16(-0xc)) + 0x0c);
-  L16(-0xa) = (uint16_t)SendMessage(drd16(0x53e0), 0x0407, 0, 0);
-  if (L32(-8) != 0) {
-    uint16_t nseg = L16(-6), noff = L16(-8);
-    bool same = false;
-    if (rd16(nseg, (uint16_t)(noff + 0x0a)) == L16(-0xc) && rd16(nseg, (uint16_t)(noff + 6)) == L16(-0xa)) {
-      /* REPE CMPSW / CMPSB over L16(-0xc) bytes: the node's text against the new one */
-      uint16_t n = L16(-0xc);
-      uint16_t a = (uint16_t)(noff + 0x0c), b = L16(-0x10);
-      uint16_t bseg = L16(-0xe);
-      same = true;
-      for (uint16_t w = 0; w < (uint16_t)(n >> 1); w++) {
-        if (rd16(nseg, (uint16_t)(a + 2 * w)) != rd16(bseg, (uint16_t)(b + 2 * w))) {
-          same = false;
-          break;
-        }
-      }
-      if (same && (n & 1) != 0 && rd8(nseg, (uint16_t)(a + (n & 0xfffe))) != rd8(bseg, (uint16_t)(b + (n & 0xfffe))))
-        same = false;
-    }
-    if (!same) CALL(set_game_changed, 1);
-    const uint16_t a[4] = {L16(-8), L16(-6), L16(-0x12), 8};
-    uint32_t p = rt_call_far((uint32_t)FN_heap_realloc, FAR_CDECL, a, 4);
-    L16(-8) = (uint16_t)p;
-    L16(-6) = (uint16_t)(p >> 16);
-  } else {
-    CALL(set_game_changed, 1);
-    const uint16_t a[2] = {L16(-0x12), 8};
-    uint32_t p = rt_call_far((uint32_t)FN_heap_alloc, FAR_CDECL, a, 2);
-    L16(-8) = (uint16_t)p;
-    L16(-6) = (uint16_t)(p >> 16);
-    wr32((uint16_t)(p >> 16), (uint16_t)p, 0);
-    dwr16(0x0ac6, (uint16_t)(drd16(0x0ac6) + 1));
-    wr16((uint16_t)(p >> 16), (uint16_t)((uint16_t)p + 8), drd16(0x0ab6));
-  }
-  {
-    uint16_t nseg = L16(-6), noff = L16(-8);
-    wr32(L16(-2), L16(-4), L32(-8));
-    wr16(nseg, (uint16_t)(noff + 4), drd16(0x014c));
-    wr16(nseg, (uint16_t)(noff + 6), L16(-0xa));
-    wr16(nseg, (uint16_t)(noff + 0x0a), L16(-0xc));
-    fmemcpy(MK_FP(nseg, (uint16_t)(noff + 0x0c)), MK_FP(L16(-0xe), L16(-0x10)), abs16u(L16(-0xc)));
-  }
-  dwr16(0x0ab8, (uint16_t)(drd16(0x0ab8) + dir));
-  if ((int16_t)drd16(0x0ab8) < 0) dwr16(0x0ab8, 0);
-  r = 1;
-done:
-  FRAME_LEAVE();
-  return r;
-}
-
-/* DGROUP string helpers in the way the original's REPNE SCASB / REP MOVSW sequences work (DS = SS = ES =
- * DGROUP). */
-static uint16_t ds_strlen(uint16_t p)
-{
-  uint16_t n = 0;
-  while (drd8((uint16_t)(p + n)) != 0) n = (uint16_t)(n + 1);
-  return n;
-}
-/* strcpy(dst, src) including the NUL; returns strlen(src). */
-static uint16_t ds_strcpy(uint16_t dst, uint16_t src)
-{
-  uint16_t n = (uint16_t)(ds_strlen(src) + 1);
-  for (uint16_t k = 0; k < n; k++) dwr8((uint16_t)(dst + k), drd8((uint16_t)(src + k)));
-  return (uint16_t)(n - 1);
-}
-/* strcat(dst, src). */
-static void ds_strcat(uint16_t dst, uint16_t src)
-{
-  uint16_t n = (uint16_t)(ds_strlen(src) + 1);
-  uint16_t d = (uint16_t)(dst + ds_strlen(dst));
-  for (uint16_t k = 0; k < n; k++) dwr8((uint16_t)(d + k), drd8((uint16_t)(src + k)));
-}
-/* strcpy(DS:dst, seg:src) including the NUL; returns strlen(src). */
-static uint16_t far_strcpy(uint16_t dst, uint16_t seg, uint16_t src)
-{
-  uint16_t n = 0;
-  while (rd8(seg, (uint16_t)(src + n)) != 0) n = (uint16_t)(n + 1);
-  for (uint16_t k = 0; k <= n; k++) dwr8((uint16_t)(dst + k), rd8(seg, (uint16_t)(src + k)));
-  return n;
-}
-
-/* format_message: 6:0x7778 (Ghidra FUN_1028_7778, alias fn_06_7778;
- * the inventory's size 73 is only the part before the jump table: the
- * function runs to 0x7ecf, 1880 bytes, with a 54-word jump table at cs:0x77c2). ENTER 0x1f4,0; PUSH DI;
- * PUSH SI. FAR CDECL (fmt [BP+6], a near string; args [BP+8], a far pointer to the argument words). Expands
- * a message format into DS:0x553e and returns 0x553e (AX). A plain character is copied; '\' followed by a
- * letter from 'E' to 'z' is a conversion (other characters after '\' are copied as they are). Most
- * conversions take one argument word and append a string:
- *   E  9:0x3e72(high byte, low byte)      F  7:0x1c00(w)         G  8:0x8dc0(w + 0x4d3, out): loaded in place
- *   I  w ? DS:0xb8a : DS:0xb94             M  the word DS:0x4c2 + 2w (a near string)    e  DS:0x48e + 2w
- *   L, l  7:0x0b84(w & 0xf, fmt is 'L', w & 0x10, w & 0x20, (w & 0xc0) >> 6, 0) (the flags as 0/1)
- *   O  7:0x0b84((w >> 9) & 0xf, 0 ...)       S  "the" (DS:0xba4, 5 bytes) + 7:0x0b84(w) + DS:0xba9, nothing for
- *      the current player DS:0x14c        P  w / 100 with _wsprintf(DS:0x178) when w / 100 >= the double
- *      DS:0x1ff8 (FILD, FCOM m64, JB), else w / 100 and w % 100 with _wsprintf(DS:0x18a)
- *   U, V, v  a dword with _wsprintf(DS:0x170) (two words); then, except for 'v', the plural ending
- *      DS:0xb66 + 2 * DS-local "count" (BP-0x10; 'V' takes it from the next word, which stays unread)
- *   X  nothing (the word is skipped)       Z  a set of player bits: one name (7:0x0b84(bit, 0, 1, 1, 0, 0)) or
- *      the list "a, b and c" (", " and DS:0xb9e between names; players below DS:0x78); 0 takes no word
- *   f, h, r, t, y  the game name DS:0x5764, then f "%d"-like DS:0xb72 with DS:0x14c + 1 (t when it is not
- *      0xffff: DS:0xb77; both fall back to h), h ".hst"-like DS:0xb7c, r DS:0xb81, y DS:0xb86 (h and y take no
- *      word)
- *   i  _wsprintf(DS:0x16a, w)               j  8:0x8df4(w + 0x54)    u  _wsprintf(DS:0xbb1, w)
- *   k  two words (kind, index byte) as a request for 2:0x50f8; the name at the record's table pointer + 8
- *   m  the word DS:0x464 + 2w, and w becomes the count of BP-0x10
- *   n  0xfffe w: 7:0x1902(w); 0xffff w: 'o' on w; else 7:0x25ce(0, 0xffff, w0, w1) (two words)
- *   g  7:0x1902(w)    o  the high bit of w: 's', else 7:0x1cce(w)    p  7:0x1cce(w)    s  7:0x1a70(w | 0x8000)
- *   w  the text DS:0x5866 (no word)       z  a design (w >> 5 the player, w & 0x1f the slot, of the tables
- *      DS:0xbe / DS:0x10c, 0x8d bytes each), preceded by the owner's name and a space when not the current
- *      player.
- * The locals live in the mirrored frame (BP-0x10 .. BP-2 and the buffer at BP-0x1f0): some conversions read
- * what an earlier one left there ('k' reads the high byte of BP-6, and the table pointer at BP-4 / BP-2 when
- * 2:0x50f8 does not set it). */
-#define F_OUT L16(-0xe)
-DECOMP(6, 0x7778, format_message, FAR_CDECL)
-uint16_t format_message(uint16_t fmt, uint32_t args)
-{
-  FRAME_ENTER_REGS(0x1f4, 2);
-  uint16_t aseg = (uint16_t)(args >> 16), aoff = (uint16_t)args;
-#define ARG(k) rd16(aseg, (uint16_t)(aoff + (k)))
-  L16(-0x10) = 0xffff;
-  F_OUT = 0x553e;
-  if (drd8(fmt) == 0) goto L7ec3;
-  for (;;) {
-    uint16_t ax;
-    if (drd8(fmt) != 0x5c) goto L7797;
-    fmt = (uint16_t)(fmt + 1);
-    {
-      uint8_t c = drd8(fmt);
-      uint16_t sel = (uint16_t)((uint16_t)(int16_t)(int8_t)c - 0x45);
-      if (sel > 0x35) goto L7797;
-      switch (c) {
-        case 'E':
-          ax = CALL16(environment_text, rd8(aseg, (uint16_t)(aoff + 1)), rd8(aseg, aoff));
-          goto L7e84;
-        case 'F':
-          ax = CALL16(design_description, ARG(0));
-          goto L7e84;
-        case 'G':
-          ax = CALL16(load_string_near, (uint16_t)(ARG(0) + 0x4d3), F_OUT);
-          goto L7d62;
-        case 'I':
-          ax = ARG(0) != 0 ? 0x0b8a : 0x0b94;
-          goto L7e84;
-        case 'L':
-        case 'l': {
-          uint16_t w = ARG(0);
-          L16(-0x1f2) = w;
-          ax = CALL16(format_player_name, (uint16_t)(w & 0x0f), drd8(fmt) == 0x4c ? 1 : 0, (w & 0x10) != 0 ? 1 : 0, (w & 0x20) != 0 ? 1 : 0, (uint16_t)((int16_t)(w & 0xc0) >> 6), 0);
-          goto L7e84;
-        }
-        case 'M':
-          ax = drd16((uint16_t)((uint16_t)(ARG(0) * 2) + 0x4c2));
-          goto L7e84;
-        case 'O':
-          ax = CALL16(format_player_name, (uint16_t)((ARG(0) & 0x1e00) >> 9), 0, 0, 0, 0, 0);
-          goto L7e84;
-        case 'P': {
-          int16_t w = (int16_t)ARG(0);
-          int16_t q = (int16_t)(w / 100);
-          L16(-0x1f4) = (uint16_t)q;
-          double lim;
-          memcpy(&lim, LIN(dsfp(0x1ff8)), 8);
-          /* FILD m16; FCOM m64; FSTP ST(0); FNSTSW AX; SAHF; JB: taken when q < lim or unordered */
-          if (!extF80_le(fp80_from_f64(lim), fp80_from_i32(q))) {
-            /* IDIV by -100, IMUL 100, ADD: w % 100 with the sign of w */
-            int16_t r = (int16_t)(uint16_t)((uint16_t)w + (uint16_t)((uint16_t)(int16_t)(w / -100) * 100));
-            pushw((uint16_t)r);
-            pushw((uint16_t)(int16_t)(w / 100));
-            ax = (uint16_t)_wsprintf(dsfp(F_OUT), dsfp(drd16(0x018a)), MK_FP(rt_ss, rt_sp));
-            popw(2);
-          } else {
-            pushw((uint16_t)(int16_t)(w / 100));
-            ax = (uint16_t)_wsprintf(dsfp(F_OUT), dsfp(drd16(0x0178)), MK_FP(rt_ss, rt_sp));
-            popw(1);
-          }
-          F_OUT = (uint16_t)(F_OUT + ax);
-          goto L7eb2;
-        }
-        case 'S': {
-          if (ARG(0) == drd16(0x014c)) goto L7eb2;
-          L32(-0x1f0) = drd32(0x0ba4);
-          L8(-0x1ec) = drd8(0x0ba8);
-          L16(-6) = CALL16(format_player_name, ARG(0), 0, 0, 0, 0, 0);
-          ds_strcat(bpoff(-0x1f0), L16(-6));
-          ds_strcat(bpoff(-0x1f0), 0x0ba9);
-          ax = bpoff(-0x1f0);
-          goto L7e84;
-        }
-        case 'U':
-        case 'V':
-        case 'v': {
-          uint32_t v = rd32(aseg, aoff);
-          L32(-4) = v;
-          aoff = (uint16_t)(aoff + 4);
-          pushd(v);
-          ax = (uint16_t)_wsprintf(dsfp(F_OUT), dsfp(drd16(0x0170)), MK_FP(rt_ss, rt_sp));
-          popw(2);
-          F_OUT = (uint16_t)(F_OUT + ax);
-          if (drd8(fmt) == 0x76) goto L7eb6;
-          if (drd8(fmt) == 0x56) L16(-0x10) = ARG(0);
-          L16(-6) = drd16((uint16_t)((uint16_t)(L16(-0x10) * 2) + 0x0b66));
-          ds_strcpy(F_OUT, L16(-6));
-          F_OUT = (uint16_t)(F_OUT + ds_strlen(L16(-6)));
-          goto L7eb6;
-        }
-        case 'X':
-          goto L7eb2;
-        case 'Z': {
-          uint16_t si = ARG(0);
-          if (si == 0) goto L7eb6;
-          if ((si & (uint16_t)(si - 1)) == 0) {
-            uint16_t di = 0;
-            while ((si & 1) == 0) {
-              di = (uint16_t)(di + 1);
-              si = (uint16_t)(si >> 1);
-            }
-            ax = CALL16(format_player_name, di, 0, 1, 1, 0, 0);
-            goto L7e84;
-          }
-          L16(-0xc) = si;
-          L32(-4) = 0;
-          if ((int16_t)drd16(0x0078) <= 0) goto L7eb2;
-          do {
-            if ((L8(-0xc) & 1) != 0) {
-              if ((int16_t)L16(-2) > 0) {
-                if ((L16(-0xc) & 0xfffe) != 0) {
-                  dwr8(F_OUT, 0x2c);
-                  F_OUT = (uint16_t)(F_OUT + 1);
-                  dwr8(F_OUT, 0x20);
-                  F_OUT = (uint16_t)(F_OUT + 1);
-                } else {
-                  for (uint16_t k = 0; k < 6; k++) dwr8((uint16_t)(F_OUT + k), drd8((uint16_t)(0x0b9e + k)));
-                  F_OUT = (uint16_t)(F_OUT + 5);
-                }
-              }
-              L16(-6) = CALL16(format_player_name, L16(-4), 0, 1, 1, 0, 0);
-              ds_strcpy(F_OUT, L16(-6));
-              F_OUT = (uint16_t)(F_OUT + ds_strlen(L16(-6)));
-              L16(-2) = (uint16_t)(L16(-2) + 1);
-            }
-            L16(-0xc) = (uint16_t)(L16(-0xc) >> 1);
-            L16(-4) = (uint16_t)(L16(-4) + 1);
-          } while ((int16_t)L16(-4) < (int16_t)drd16(0x0078));
-          goto L7eb2;
-        }
-        case 'e':
-          ax = drd16((uint16_t)((uint16_t)(ARG(0) * 2) + 0x48e));
-          goto L7e84;
-        case 'f':
-        case 'h':
-        case 'r':
-        case 't':
-        case 'y': {
-          ds_strcpy(F_OUT, 0x5764);
-          F_OUT = (uint16_t)(F_OUT + ds_strlen(0x5764));
-          uint8_t k = drd8(fmt);
-          uint16_t f;
-          if (k == 'y') {
-            ds_strcat(F_OUT, 0x0b86);
-            F_OUT = (uint16_t)(F_OUT + 3);
-            goto L7eb6;
-          }
-          if (k == 'f') {
-            if (drd16(0x014c) == 0xffff) goto Lt;
-            f = 0x0b72;
-            goto Lfmt;
-          }
-          if (k == 'h') goto Lh;
-          if (k == 'r') {
-            f = 0x0b81;
-            goto Lfmt;
-          }
-          /* 't' */
-        Lt:
-          if (drd16(0x014c) == 0xffff) goto Lh;
-          f = 0x0b77;
-        Lfmt:
-          pushw((uint16_t)(drd16(0x014c) + 1));
-          ax = (uint16_t)_wsprintf(dsfp(F_OUT), dsfp(f), MK_FP(rt_ss, rt_sp));
-          popw(1);
-          L16(-2) = ax;
-          goto L7d62;
-        Lh:
-          ds_strcat(F_OUT, 0x0b7c);
-          F_OUT = (uint16_t)(F_OUT + 4);
-          goto L7eb6;
-        }
-        case 'i':
-          pushw(ARG(0));
-          ax = (uint16_t)_wsprintf(dsfp(F_OUT), dsfp(drd16(0x016a)), MK_FP(rt_ss, rt_sp));
-          popw(1);
-          L16(-2) = ax;
-          goto L7d62;
-        case 'j':
-          ax = CALL16(string_by_number, (uint16_t)(ARG(0) + 0x54));
-          goto L7e84;
-        case 'k': {
-          L16(-8) = ARG(0);
-          aoff = (uint16_t)(aoff + 2);
-          L16(-6) = (uint16_t)((L16(-6) & 0xff00) | rd8(aseg, aoff));
-          const uint16_t a[1] = {bpoff(-8)};
-          (void)rt_call_far((uint32_t)FN_check_item_usable, FAR_CDECL, a, 1);
-          uint16_t n = far_strcpy(F_OUT, L16(-2), (uint16_t)(L16(-4) + 8));
-          F_OUT = (uint16_t)(F_OUT + n);
-          goto L7eb2;
-        }
-        case 'm': {
-          uint16_t bx = ARG(0);
-          L16(-6) = drd16((uint16_t)((uint16_t)(bx + bx) + 0x464));
-          L16(-0x10) = bx;
-          goto L7e87;
-        }
-        case 'n': {
-          uint16_t w0 = ARG(0);
-          if (w0 == 0xfffe) {
-            aoff = (uint16_t)(aoff + 2);
-            ax = CALL16(map_object_description, ARG(0));
-            goto L7e84;
-          }
-          if (w0 == 0xffff) {
-            aoff = (uint16_t)(aoff + 2);
-            goto Lo;
-          }
-          L16(-6) = CALL16(waypoint_target_text, 0, 0xffff, w0, ARG(2));
-          aoff = (uint16_t)(aoff + 2);
-          goto L7e87;
-        }
-        case 'g':
-          ax = CALL16(map_object_description, ARG(0));
-          goto L7e84;
-        case 'o':
-        Lo:
-          if ((rd8(aseg, (uint16_t)(aoff + 1)) & 0x80) != 0) goto Ls;
-          ax = CALL16(table_string_text, ARG(0));
-          goto L7e84;
-        case 'p':
-          ax = CALL16(table_string_text, ARG(0));
-          goto L7e84;
-        case 'u':
-          pushw(ARG(0));
-          ax = (uint16_t)_wsprintf(dsfp(F_OUT), dsfp(0x0bb1), MK_FP(rt_ss, rt_sp));
-          popw(1);
-          goto L7d62;
-        case 'w':
-          ds_strcpy(F_OUT, 0x5866);
-          F_OUT = (uint16_t)(F_OUT + ds_strlen(0x5866));
-          goto L7eb6;
-        case 'z': {
-          uint16_t w = ARG(0);
-          uint16_t pl = (uint16_t)((int16_t)w >> 5);
-          L16(-2) = pl;
-          uint16_t bx = (uint16_t)(w & 0x1f);
-          uint16_t si = (uint16_t)(pl << 2);
-          if (bx >= 0x10) {
-            L16(-0xa) = (uint16_t)(drd16((uint16_t)(si + 0x10c)) + (uint16_t)(bx * 0x8d) - 0x8d0);
-            L16(-8) = drd16((uint16_t)(si + 0x10e));
-          } else {
-            L16(-0xa) = (uint16_t)(drd16((uint16_t)(si + 0xbe)) + (uint16_t)(bx * 0x8d));
-            L16(-8) = drd16((uint16_t)(si + 0xc0));
-          }
-          if (L16(-2) != drd16(0x014c)) {
-            L16(-6) = CALL16(format_player_name, L16(-2), 0, 0, 1, 0, 0);
-            ds_strcpy(F_OUT, L16(-6));
-            F_OUT = (uint16_t)(F_OUT + ds_strlen(L16(-6)));
-            dwr8(F_OUT, 0x20);
-            F_OUT = (uint16_t)(F_OUT + 1);
-          }
-          {
-            uint16_t n = far_strcpy(F_OUT, L16(-8), (uint16_t)(L16(-0xa) + 8));
-            (void)n;
-            F_OUT = (uint16_t)(F_OUT + ds_strlen(F_OUT));
-          }
-          goto L7eb2;
-        }
-        case 's':
-        Ls:
-          ax = CALL16(fleet_description, (uint16_t)(ARG(0) | 0x8000));
-          goto L7e84;
-        default:
-          goto L7797;
-      }
-    }
-  L7797:
-    dwr8(F_OUT, drd8(fmt));
-    F_OUT = (uint16_t)(F_OUT + 1);
-    goto L7eb6;
-  L7d62:
-    F_OUT = (uint16_t)(F_OUT + ax);
-    goto L7eb2;
-  L7e84:
-    L16(-6) = ax;
-  L7e87:
-    ds_strcpy(F_OUT, L16(-6));
-    F_OUT = (uint16_t)(F_OUT + ds_strlen(L16(-6)));
-  L7eb2:
-    aoff = (uint16_t)(aoff + 2);
-  L7eb6:
-    fmt = (uint16_t)(fmt + 1);
-    if (drd8(fmt) == 0) break;
-  }
-L7ec3:
-  dwr8(F_OUT, 0);
-  FRAME_LEAVE();
-  return 0x553e;
-#undef ARG
-}
-#undef F_OUT
-
-/* format_message_id: 6:0x80c8 (Ghidra FUN_1028_80c8, alias fn_06_80c8).
- * 24 bytes. PUSH BP; MOV BP,SP. FAR CDECL (id, args far pointer): the text of
- * message id, 6:0x7778(6:0x8864(id), args). AX = 0x553e. */
-DECOMP(6, 0x80c8, format_message_id, FAR_CDECL)
-uint16_t format_message_id(uint16_t id, uint32_t args)
-{
-  FRAME_ENTER(0);
-  pushd(args);
-  uint16_t f = call6_1(0x8864, id);
-  popw(2);
-  const uint16_t a[3] = {f, (uint16_t)args, (uint16_t)(args >> 16)};
-  uint16_t r = (uint16_t)call6(0x7778, a, 3);
-  FRAME_LEAVE();
-  return r;
-}
-
-/* format_string_id: 6:0x80e0 (Ghidra FUN_1028_80e0, alias fn_06_80e0).
- * 25 bytes. PUSH BP; MOV BP,SP. FAR CDECL (string id, args far pointer):
- * 6:0x7778(8:0x8df4(id), args), a format from the string table. AX = 0x553e. */
-DECOMP(6, 0x80e0, format_string_id, FAR_CDECL)
-uint16_t format_string_id(uint16_t id, uint32_t args)
-{
-  FRAME_ENTER(0);
-  pushd(args);
-  uint16_t f = CALL16(string_by_number, id);
-  popw(2);
-  const uint16_t a[3] = {f, (uint16_t)args, (uint16_t)(args >> 16)};
-  uint16_t r = (uint16_t)call6(0x7778, a, 3);
-  FRAME_LEAVE();
-  return r;
-}
-
-/* message_text: 6:0x774a (Ghidra FUN_1028_774a, alias fn_06_774a).
- * 46 bytes. ENTER 0x12,0. FAR CDECL (idx). The text of message idx: reads it
- * with 6:0x7668 into BP-0x12 (id, subject, values) and returns 6:0x80c8(id, the values at BP-0xe); when the
- * message does not exist DS:0x553e becomes "" and 0x553e is returned. AX only. */
-DECOMP(6, 0x774a, message_text, FAR_CDECL)
-uint16_t message_text(uint16_t idx)
-{
-  FRAME_ENTER(0x12);
-  const uint16_t a[2] = {idx, bpoff(-0x12)};
-  uint16_t r;
-  if ((uint16_t)call6(0x7668, a, 2) == 0) {
-    dwr8(0x553e, 0);
-    r = 0x553e;
-  } else {
-    const uint16_t b[3] = {L16(-0x12), bpoff(-0xe), rt_ss};
-    r = (uint16_t)call6(0x80c8, b, 3);
-  }
-  FRAME_LEAVE();
-  return r;
-}
-
-/* (a - b - k) / 2 + b as CWD; SUB AX,DX; SAR AX,1 computes it: a signed division by 2 that rounds toward 0. */
-static inline uint16_t mid16(uint16_t a, uint16_t b, uint16_t k)
-{
-  int16_t v = (int16_t)(uint16_t)(a - b - k);
-  return (uint16_t)((uint16_t)(int16_t)(v / 2) + b);
-}
-
-/* draw_message_icons: 6:0x6fc6 (Ghidra FUN_1028_6fc6, alias fn_06_6fc6).
- * 717 bytes. ENTER 0x16,0; PUSH DI; PUSH SI. FAR CDECL (hdc, rect, a near
- * pointer to a RECT: +2 top, +4 right, +6 bottom). Draws the small pictures of the message window from the
- * bitmap DS:0x5a54 (and its mask DS:0x2884) through a memory DC: with a message shown (0 <= DS:0xab6 <
- * DS:0xab4) its "filtered" (14 x 12 from y 0x2a, mask y 0xe) or plain (15 x 14 from y 0x1c, mask y 0)
- * picture at the left, colours set to black on white (SetTextColor / SetBkColor, restored at the end); when
- * some id is both occurred and filtered, the filter button at the right (two PatBlt lines with the brushes
- * DS:0x16 / DS:0x14 and a 15 x 15 picture, y 0x36 / mask 0x1a when DS:0xaba is set, else 0x45 / 0x29),
- * otherwise DS:0xaba becomes 0. Bit 0 of DS:0x791 (the comment mode) skips both. Unless bit 2 of DS:0x80 is
- * set, a black 0x11 x 0xb box and a 15 x 9 picture (y 0x38) at the right end. The BitBlt destination is
- * (BP-2, BP-4) as pushed (PUSH DWORD [BP-4]): the "x" is the word at BP-2. In the comment mode and when no
- * message is shown the colours restored are the uninitialised words at BP-0xe / BP-0x12 (the mirrored frame
- * keeps them the same as the original's). Returns nothing. */
-DECOMP(6, 0x6fc6, draw_message_icons, FAR_CDECL)
-void draw_message_icons(uint16_t hdc, uint16_t rect)
-{
-  FRAME_ENTER_REGS(0x16, 2);
-  uint16_t di, si;
-  L16(-0x16) = CreateCompatibleDC(hdc);
-  L16(-0x14) = SelectObject(L16(-0x16), drd16(0x5a54));
-  if ((drd8(0x0791) & 1) != 0) goto L7052;
-  si = mid16(drd16((uint16_t)(rect + 6)), drd16((uint16_t)(rect + 2)), 0x0b);
-  if ((int16_t)drd16(0x0ab6) >= 0 && (int16_t)drd16(0x0ab4) > (int16_t)drd16(0x0ab6)) {
-    uint16_t v = call6_1(0x7646, drd16(0x0ab6));
-    if (filter_bit(v) != 0) {
-      di = 0x0e;
-      L16(-8) = 0x0e;
-      L16(-6) = 0x0c;
-      L16(-2) = (uint16_t)(si - 1);
-      L16(-4) = si;
-      L16(-0xa) = 0x2a;
-    } else {
-      L16(-8) = 0;
-      di = 0x0f;
-      L16(-6) = 0x0e;
-      L16(-2) = si;
-      L16(-4) = (uint16_t)(si - 3);
-      L16(-0xa) = 0x1c;
-    }
-    L32(-0xe) = SetTextColor(hdc, 0);
-    L32(-0x12) = SetBkColor(hdc, 0x00ffffff);
-    (void)BitBlt(hdc, (int16_t)L16(-2), (int16_t)L16(-4), (int16_t)di, (int16_t)L16(-6), L16(-0x16), 0,
-                 (int16_t)L16(-0xa), 0x008800c6);
-    L16(-0x14) = SelectObject(L16(-0x16), drd16(0x2884));
-    (void)BitBlt(hdc, (int16_t)L16(-2), (int16_t)L16(-4), (int16_t)di, (int16_t)L16(-6), L16(-0x16), 0,
-                 (int16_t)L16(-8), 0x00ee0086);
-  }
-  {
-    uint16_t k = 0;
-    di = rect;
-    while (k < 0x31 && (drd8((uint16_t)(k + 0x534e)) & drd8((uint16_t)(k + 0x5508))) == 0) k++;
-    L16(-2) = k;
-    if (k == 0x31) {
-      dwr16(0x0aba, 0);
-      goto L7055;
-    }
-  }
-  if (drd16(0x0aba) != 0) {
-    L16(-8) = 0x1a;
-    L16(-0xa) = 0x36;
-  } else {
-    L16(-8) = 0x29;
-    L16(-0xa) = 0x45;
-  }
-  si = hdc;
-  {
-    uint16_t top = drd16((uint16_t)(di + 2)), right = drd16((uint16_t)(di + 4)), bottom = drd16((uint16_t)(di + 6));
-    L16(-2) = (uint16_t)(top - bottom + right - 1);
-    L16(-6) = SelectObject(si, drd16(0x0016));
-    (void)PatBlt(si, (int16_t)L16(-2), (int16_t)drd16((uint16_t)(di + 2)), 1,
-                 (int16_t)(uint16_t)(drd16((uint16_t)(di + 6)) - drd16((uint16_t)(di + 2))), 0x00f00021);
-    (void)SelectObject(si, drd16(0x0014));
-    (void)PatBlt(si, (int16_t)(uint16_t)(L16(-2) + 1), (int16_t)drd16((uint16_t)(di + 2)), 1,
-                 (int16_t)(uint16_t)(drd16((uint16_t)(di + 6)) - drd16((uint16_t)(di + 2))), 0x00f00021);
-    (void)SelectObject(si, L16(-6));
-    L16(-4) = mid16(drd16((uint16_t)(di + 6)), drd16((uint16_t)(di + 2)), 0x0f);
-    L16(-2) = (uint16_t)(L16(-4) - drd16((uint16_t)(di + 6)) + drd16((uint16_t)(di + 4)));
-    (void)SelectObject(L16(-0x16), drd16(0x5a54));
-    (void)BitBlt(si, (int16_t)L16(-2), (int16_t)L16(-4), 0x0f, 0x0f, L16(-0x16), 0, (int16_t)L16(-0xa), 0x008800c6);
-    (void)SelectObject(L16(-0x16), drd16(0x2884));
-    (void)BitBlt(si, (int16_t)L16(-2), (int16_t)L16(-4), 0x0f, 0x0f, L16(-0x16), 0, (int16_t)L16(-8), 0x00ee0086);
-  }
-  goto L7207;
-L7052:
-L7055:
-  di = rect;
-  si = hdc;
-L7207:
-  (void)SetTextColor(si, L32(-0xe));
-  (void)SetBkColor(si, L32(-0x12));
-  if ((drd8(0x0080) & 4) == 0) {
-    (void)SelectObject(L16(-0x16), drd16(0x2884));
-    L16(-2) = (uint16_t)(drd16((uint16_t)(di + 4)) - 0x2d);
-    uint16_t cx = L16(-2);
-    L16(-4) = mid16(drd16((uint16_t)(di + 6)), drd16((uint16_t)(di + 2)), 7);
-    (void)PatBlt(si, (int16_t)(uint16_t)(cx - 1), (int16_t)(uint16_t)(L16(-4) - 1), 0x11, 0x0b, 0x00000042);
-    (void)BitBlt(si, (int16_t)L16(-2), (int16_t)L16(-4), 0x0f, 9, L16(-0x16), 0, 0x38, 0x00cc0020);
-  }
-  (void)SelectObject(L16(-0x16), L16(-0x14));
-  (void)DeleteDC(L16(-0x16));
-  FRAME_LEAVE();
-}
-
-/* update_message_controls: 6:0x6a68 (Ghidra FUN_1028_6a68, alias fn_06_6a68).
- * 1164 bytes. ENTER 0x70,0; PUSH DI; PUSH SI. FAR CDECL (hwnd). Brings the
- * controls of the message window in step with the store; nothing when hwnd is 0 or DS:0x15fe is set. The
- * comment controls (edit DS:0x59e6, combo box DS:0x53e0, button DS:0x4da4) are shown in the comment mode
- * (bit 0 of DS:0x791), hidden otherwise; the "goto" button DS:0x54fe is hidden in it. The button DS:0x4da0
- * reads "Done" in the comment mode, "Reply" past the messages, "View" with bit 4 of DS:0x791, else the
- * text DS:0xae2. Comment mode: the title DS:0x5866 is the string 0x508 of 8:0x8df4 with DS:0xab8 + 1 and
- * DS:0xac6; the controls are laid out in the rectangle DS:0x2532 shrunk by 4 (8:0x96e6) (SetWindowPos; the
- * edit control below the font height DS:0x2686 + 3); "previous" (DS:0x4d9e) is enabled when DS:0xab8 > 0,
- * DS:0x4da0 and DS:0x4da2 always; the comment at DS:0xab8 (list DS:0xac0) is shown: the combo box gets its
- * subject (CB_SETCURSEL), the edit control its text (unpacked by 8:0xa666 into DS:0x53ea when its length
- * +0xa is not negative); without one the selection DS:0xac8 and an empty text. Message mode: the title is
- * the string 0x228 (with the turn DS:0x82 + 2400, the mark '*' or ' ' of DS:0x7e, the message number
- * DS:0xab6 + 1 and the count DS:0xab4 + DS:0xac4) or 0x229 (no messages) of 8:0x8dc0, formatted into
- * DS:0x5866; "previous" / "next" are enabled when 6:0x6f66(0) / 6:0x6ef4(0) find one; and past the messages
- * DS:0x4da0 is enabled, else the "goto" kind of the shown message is worked out from its subject word
- * (6:0x7668 into BP-0x20) into DS:0x415c (0 none, 1 a planet, 2 a fleet that 7:0x14a8 finds, 3 .. 0xb the
- * special subjects 0xfffe .. 0xfff9 and the 0xc000 / 0x4000 kinds, with DS:0x4160 / 0x4156 / 0x4158 the
- * object) and it is 0 for a filtered message (unless DS:0xaba) or none shown; DS:0x4da0 is enabled when it is
- * not 0. Finally the title is copied to DS:0x4a66 and the rectangle DS:0x4b64 of the window DS:0x158 is
- * invalidated. Returns nothing. */
+/* update_message_controls: bring the buttons, the edit controls and the title of the message window up to date.
+ * Tag: 6:0x6a68 FUN_1028_6a68, FAR CDECL (window, 0 = there is none); no result. */
 DECOMP(6, 0x6a68, update_message_controls, FAR_CDECL)
-void update_message_controls(uint16_t hwnd)
+void update_message_controls(uint16_t window)
 {
-  FRAME_ENTER_REGS(0x70, 2);
-  uint16_t si, cx;
-  if (hwnd == 0 || drd16(0x15fe) != 0) goto out;
-  L8(-1) = drd16(0x007e) == 0 ? 0x20 : 0x2a;
-  si = (drd8(0x0791) & 1) != 0 ? 5 : 0;
-  (void)ShowWindow(drd16(0x59e6), (int16_t)si);
-  (void)ShowWindow(drd16(0x53e0), (int16_t)si);
-  (void)ShowWindow(drd16(0x4da4), (int16_t)si);
-  if ((drd8(0x0791) & 1) != 0) (void)ShowWindow(drd16(0x54fe), 0);
-  si = (uint16_t)(drd16(0x0ab4) + drd16(0x0ac4));
-  if ((drd8(0x0791) & 1) != 0)
-    cx = 0x0b43;
-  else if ((int16_t)drd16(0x0ab4) <= (int16_t)drd16(0x0ab6))
-    cx = 0x0b4d;
-  else if ((drd8(0x0791) & 0x10) != 0)
-    cx = 0x0b48;
-  else
-    cx = drd16(0x0ae2);
-  SetWindowText(drd16(0x4da0), dsfp(cx));
-  if ((drd8(0x0791) & 1) != 0) {
-    pushw(drd16(0x0ac6));
-    pushw((uint16_t)(drd16(0x0ab8) + 1));
-    uint16_t f = CALL16(string_by_number, 0x0508);
-    (void)_wsprintf(dsfp(0x5866), dsfp(f), MK_FP(rt_ss, rt_sp));
-    popw(2);
-    L32(-0xe) = drd32(0x2532);
-    L32(-0xa) = drd32(0x2536);
-    CALL(inflate_rect, bpoff(-0xe), 0xfffc, 0xfffc);
-    (void)SetWindowPos(drd16(0x53e0), 0, (int16_t)(uint16_t)(L16(-0xe) + 0x1e), (int16_t)L16(-0xc),
-                       (int16_t)(uint16_t)(L16(-0xa) - L16(-0xe) - 0x54), (int16_t)(uint16_t)(L16(-8) - L16(-0xc)), 0x44);
-    (void)SetWindowPos(drd16(0x4da4), 0, (int16_t)(uint16_t)(L16(-0xa) - 0x32), (int16_t)L16(-0xc), 0, 0, 0x45);
-    L16(-0xc) = (uint16_t)(L16(-0xc) + drd16(0x2686) + 3);
-    (void)SetWindowPos(drd16(0x59e6), 0, (int16_t)L16(-0xe), (int16_t)L16(-0xc), (int16_t)(uint16_t)(L16(-0xa) - L16(-0xe)),
-                       (int16_t)(uint16_t)(L16(-8) - L16(-0xc)), 0x44);
-    (void)EnableWindow(drd16(0x4d9e), (int16_t)drd16(0x0ab8) > 0 ? 1 : 0);
-    (void)EnableWindow(drd16(0x4da0), 1);
-    (void)EnableWindow(drd16(0x4da2), 1);
-    uint16_t nseg, noff;
-    noff = drd16(0x0ac0);
-    nseg = drd16(0x0ac2);
-    L16(-2) = nseg;
-    L16(-6) = drd16(0x0ab8);
-    for (;;) {
-      uint16_t ax = L16(-6);
-      L16(-6) = (uint16_t)(L16(-6) - 1);
-      if (!((int16_t)ax > 0)) break;
-      uint32_t nx = rd32(L16(-2), noff);
-      noff = (uint16_t)nx;
-      L16(-2) = (uint16_t)(nx >> 16);
-    }
-    nseg = L16(-2);
-    if ((nseg | noff) != 0) {
-      (void)SendMessage(drd16(0x53e0), 0x040e, rd16(nseg, (uint16_t)(noff + 6)), 0);
-      nseg = L16(-2);
-      if ((int16_t)rd16(nseg, (uint16_t)(noff + 0x0a)) < 0) {
-        SetWindowText(drd16(0x59e6), MK_FP(nseg, (uint16_t)(noff + 0x0c)));
-      } else {
-        L16(-6) = 0x03e8;
-        CALL(unpack_text, (uint16_t)(noff + 0x0c), nseg, rd16(nseg, (uint16_t)(noff + 0x0a)), drd16(0x53ea), drd16(0x53ec), bpoff(-6));
-        SetWindowText(drd16(0x59e6), drd32(0x53ea));
-      }
-    } else {
-      (void)SendMessage(drd16(0x53e0), 0x040e, drd16(0x0ac8), 0);
-      SetWindowText(drd16(0x59e6), dsfp(0x0b53));
-    }
-    goto L6ec2;
+  enum { FRAME = 112, FORMAT_AT = -112, MESSAGE_AT = -32, PLACE_AT = -14, SIZE_AT = -6, COMMENT_TITLE = 1288, DS_DONE = 2883, DS_VIEW = 2888, DS_REPLY = 2893 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  if (window == 0 || g_busy_flag_maybe != 0) {
+    FRAME_LEAVE();
+    return;
   }
-  if (si != 0) {
-    (void)CALL(load_string_near, 0x0228, bpoff(-0x70));
-    pushw(si);
-    pushw((uint16_t)(drd16(0x0ab6) + 1));
-    pushw((uint16_t)(int16_t)(int8_t)L8(-1));
-    pushw((uint16_t)(drd16(0x0082) + 0x0960));
-    (void)_wsprintf(dsfp(0x5866), bpfp(-0x70), MK_FP(rt_ss, rt_sp));
-    popw(4);
+  int16_t show = is_writing() ? SW_SHOW : SW_HIDE;
+  ShowWindow(g_hwnd_msg_comment_edit, show);
+  ShowWindow(g_hwnd_msg_recipient_combo, show);
+  ShowWindow(g_hwnd_msg_delete_button, show);
+  if (is_writing()) ShowWindow(g_hwnd_msg_long_edit, SW_HIDE);
+  SetWindowText(g_hwnd_msg_goto_button, ds_far(is_writing()                                      ? DS_DONE
+                                               : shows_comment()                                  ? DS_REPLY
+                                               : (g_ui_flags_b_maybe & UI_B_GOTO_VIEWS) != 0 ? DS_VIEW
+                                                                                                  : g_message_goto_text));
+  if (is_writing()) {
+    print_two(game_text(COMMENT_TITLE), (uint16_t)(g_comment_current_index + 1), g_own_comment_count);
+    place_comment_controls(PLACE_AT, SWP_SHOWWINDOW);
+    EnableWindow(g_hwnd_msg_prev_button, (int16_t)g_comment_current_index > 0);
+    EnableWindow(g_hwnd_msg_goto_button, 1);
+    EnableWindow(g_hwnd_msg_next_button, 1);
+    show_edited_comment(SIZE_AT);
   } else {
-    (void)CALL(load_string_near, 0x0229, bpoff(-0x70));
-    pushw((uint16_t)(int16_t)(int8_t)L8(-1));
-    pushw((uint16_t)(drd16(0x0082) + 0x0960));
-    (void)_wsprintf(dsfp(0x5866), bpfp(-0x70), MK_FP(rt_ss, rt_sp));
-    popw(2);
-  }
-  {
-    uint16_t h = drd16(0x4d9e);
-    pushw(h);
-    uint16_t r = call6_1(0x6f66, 0);
-    popw(1);
-    (void)EnableWindow(h, r != 0xffff ? 1 : 0);
-  }
-  {
-    uint16_t h = drd16(0x4da2);
-    pushw(h);
-    uint16_t r = call6_1(0x6ef4, 0);
-    popw(1);
-    (void)EnableWindow(h, r != 0xffff ? 1 : 0);
-  }
-  if ((int16_t)drd16(0x0ab4) <= (int16_t)drd16(0x0ab6)) {
-    (void)EnableWindow(drd16(0x4da0), 1);
-    goto L6ec2;
-  }
-  if (drd16(0x0ab4) == 0 || (int16_t)drd16(0x0ab4) <= (int16_t)drd16(0x0ab6)) goto L6e64;
-  {
-    const uint16_t a[2] = {drd16(0x0ab6), bpoff(-0x20)};
-    if ((uint16_t)call6(0x7668, a, 2) == 0) goto L6e64;
-  }
-  {
-    uint16_t w = L16(-0x1e);
-    if (w == 0xffff) {
-      dwr16(0x415c, 0);
-      goto L6e64;
+    print_title(FORMAT_AT);
+    EnableWindow(g_hwnd_msg_prev_button, CALL16(prev_message_index, 0) != NO_MESSAGE);
+    EnableWindow(g_hwnd_msg_next_button, CALL16(next_message_index, 0) != NO_MESSAGE);
+    if (!shows_comment()) {
+      if (CALL16(read_message, g_message_current_index, bp_near(MESSAGE_AT)) != 0)
+        g_message_goto_kind = goto_kind(&BP_LOCAL(struct Message, MESSAGE_AT));
+      if (g_message_goto_kind != GOTO_NOTHING && (shown_number() < 0 || (g_show_filtered_messages == 0 && shown_is_filtered())))
+        g_message_goto_kind = GOTO_NOTHING;
     }
-    dwr16(0x4160, (uint16_t)(w & 0x7fff));
-    if (w == 0xfffe) {
-      dwr16(0x415c, 3);
-    } else if (w == 0xfffd) {
-      dwr16(0x415c, 5);
-    } else if (w == 0xfffc) {
-      dwr16(0x415c, 8);
-    } else if (w == 0xfffb) {
-      dwr16(0x415c, 9);
-    } else if (w == 0xfffa) {
-      dwr16(0x415c, 0x0a);
-      dwr16(0x4156, L16(-0x1c));
-    } else if (w == 0xfff9) {
-      dwr16(0x415c, 0x0b);
-    } else if ((L8(-0x1d) & 0xc0) == 0xc0) {
-      dwr16(0x415c, 4);
-    } else if ((L8(-0x1d) & 0x40) != 0) {
-      uint16_t o = (uint16_t)(L16(-0x1e) & 0x3fff);
-      dwr16(0x4160, o);
-      if (o == 0x0800) {
-        dwr16(0x415c, 7);
-      } else {
-        dwr16(0x415c, 6);
-        dwr16(0x4156, L16(-0x1c));
-        dwr16(0x4158, L16(-0x1a));
-      }
-    } else if ((int16_t)L16(-0x1e) >= 0) {
-      dwr16(0x415c, 1);
-    } else {
-      uint32_t r = CALL(fleet_by_id, drd16(0x4160));
-      dwr16(0x415c, r != 0 ? 2 : 0);
-    }
+    EnableWindow(g_hwnd_msg_goto_button, shows_comment() || g_message_goto_kind != GOTO_NOTHING);
   }
-L6e64:
-  if (drd16(0x415c) != 0) {
-    if ((int16_t)drd16(0x0ab6) < 0) {
-      dwr16(0x415c, 0);
-    } else if (drd16(0x0aba) == 0) {
-      uint16_t v = call6_1(0x7646, drd16(0x0ab6));
-      uint16_t b = drd8((uint16_t)((uint16_t)(int16_t)((int16_t)v >> 3) + 0x5508));
-      uint16_t v2 = call6_1(0x7646, drd16(0x0ab6));
-      if (((uint16_t)(1u << (v2 & 7)) & b) != 0) dwr16(0x415c, 0);
-    }
-  }
-  (void)EnableWindow(drd16(0x4da0), drd16(0x415c) != 0 ? 1 : 0);
-L6ec2:
-  (void)ds_strcpy(0x4a66, 0x5866);
-  InvalidateRect(drd16(0x0158), dsfp(0x4b64), 1);
-out:
+  strcpy(LINN(DS_TITLE_TEXT), LINN(DS_TEXT_BUFFER));
+  InvalidateRect(g_hwnd_message_window, ds_far(DS_TITLE_LINE), 1);
   FRAME_LEAVE();
 }
 
-/* 6:0x7ed0 MSGDLG (exported; Ghidra MSGDLG), 504 bytes. ENTER 0x130,0; PUSH DI; PUSH SI. FAR PASCAL (hwnd, msg, wParam,
- * lParam); RETF 0xa. The dialog that asks for a number (the "goto" dialog of the message window):
- *   WM_PAINT: the string 0x4b9 + (signed byte DS:0x588e) of 8:0x8dc0 drawn (DrawText 0x810) in the font
- *     DS:0x2930, black on DS:0x253a, in the rectangle from x 8 to the client width - 8, y from 8 below the
- *     bottom of the control 0x10c (GetWindowRect + ScreenToClient of its bottom-right corner) 0x64 high
- *   WM_ERASEBKGND: FillRect of the client area with the brush DS:0x10 (wParam is the DC)
- *   WM_CTLCOLOR: for HIWORD(lParam) 6 (static) SetBkColor(wParam, DS:0x253a) and the brush DS:0x10
- *   WM_INITDIALOG: control 0x10c limited to 8 characters (0x415), its text DS:0x5866 = "", 8:0x97a2(hwnd,
- *     &(-1, -1), 1) (the dialog's position)
- *   WM_COMMAND: IDOK reads the text of 0x10c (9 bytes into DS:0x5866) and asks 7:0x3ef4(DS:0x5866, 0); when
- *     it refuses, 8:0x8d94(0x4bc, 0x10) (a message box) and the focus back to 0x10c (result 0); else, and
- *     for IDCANCEL, EndDialog(hwnd, wParam == IDOK). 0x76 opens the help (WinHelp(hwnd, DS:0x10a, 1, 0xdbc)).
- * Returns 1 for a handled message, else 0 (AX). */
+/* MSGDLG: the dialog that asks for the serial number.
+ * Tag: 6:0x7ed0 MSGDLG, FAR PASCAL (window, message, wParam, lParam); AX = 1 when it handled the message, or a brush. g_msgdlg_text_index says why it
+ * asks. OK is refused until the number is valid. */
 DECOMP(6, 0x7ed0, MSGDLG, FAR_PASCAL)
-uint16_t MSGDLG(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lParam)
+uint16_t MSGDLG(uint16_t window, uint16_t message, uint16_t wParam, uint32_t lParam)
 {
-  FRAME_ENTER_REGS(0x130, 2);
-  uint16_t r = 1;
-  uint16_t si, di;
-  switch (msg) {
-    case 0x000f:
-      di = hwnd;
-      si = BeginPaint(di, bpfp(-0x30));
-      GetClientRect(di, bpfp(-0x10));
-      GetWindowRect(GetDlgItem(di, 0x010c), bpfp(-8));
-      ScreenToClient(di, bpfp(-4));
-      L16(-8) = 8;
-      L16(-4) = (uint16_t)(L16(-0xc) - 8);
-      L16(-6) = (uint16_t)(L16(-2) + 8);
-      L16(-2) = (uint16_t)(L16(-6) + 0x64);
-      (void)SelectObject(si, drd16(0x2930));
-      (void)SetBkColor(si, drd32(0x253a));
-      (void)SetTextColor(si, 0);
-      {
-        pushw(si);
-        pushw(rt_ss);
-        pushw(bpoff(-0x130));
-        uint16_t n = CALL16(load_string_near, (uint16_t)((uint16_t)(int16_t)(int8_t)drd8(0x588e) + 0x04b9),
-                                         bpoff(-0x130));
-        popw(3);
-        (void)DrawText(si, bpfp(-0x130), (int16_t)n, bpfp(-8), 0x0810);
-      }
-      EndPaint(di, bpfp(-0x30));
+  enum {
+    FRAME = 304, TEXT_AT = -304, PAINT_AT = -48, CLIENT_AT = -16, PLACE_AT = -8, CORNER_AT = -4, ANYWHERE = 0xffff,
+    NUMBER_BOX = 268, HELP_BUTTON = 118, NUMBER_LENGTH = 8, MARGIN = 8, TEXT_HEIGHT = 100, FIRST_REASON = 1209, NOT_VALID = 1212, HELP_ON_NUMBER = 3516
+  };
+  FRAME_ENTER_REGS(FRAME, 2);
+  uint16_t answer = 1;
+  switch (message) {
+    case WM_PAINT: {
+      uint16_t dc = BeginPaint(window, bp_far(PAINT_AT));
+      RectUA *place = &BP_LOCAL(RectUA, PLACE_AT);
+      GetClientRect(window, bp_far(CLIENT_AT));
+      GetWindowRect(GetDlgItem(window, NUMBER_BOX), bp_far(PLACE_AT));
+      ScreenToClient(window, bp_far(CORNER_AT));
+      place->left = MARGIN;
+      place->right = (int16_t)(BP_LOCAL(RectUA, CLIENT_AT).right - MARGIN);
+      place->top = (int16_t)(place->bottom + MARGIN);
+      place->bottom = (int16_t)(place->top + TEXT_HEIGHT);
+      SelectObject(dc, g_font_arial_bold_8pt);
+      SetBkColor(dc, g_color_btnface);
+      SetTextColor(dc, BLACK);
+      uint16_t length = CALL16(load_string_near, (int8_t)g_msgdlg_text_index + FIRST_REASON, bp_near(TEXT_AT));
+      DrawText(dc, bp_far(TEXT_AT), (int16_t)length, bp_far(PLACE_AT), DT_NOPREFIX | DT_WORDBREAK);
+      EndPaint(window, bp_far(PAINT_AT));
       break;
-    case 0x0014:
-      GetClientRect(hwnd, bpfp(-0x10));
-      (void)FillRect(wParam, bpfp(-0x10), drd16(0x0010));
+    }
+    case WM_ERASEBKGND:
+      GetClientRect(window, bp_far(CLIENT_AT));
+      FillRect(wParam, bp_far(CLIENT_AT), g_brush_btnface);
       break;
-    case 0x0019:
-      if ((uint16_t)(lParam >> 16) != 6) {
-        r = 0;
+    case WM_CTLCOLOR:
+      answer = 0;
+      if (FP_SEG(lParam) != CTLCOLOR_STATIC) break;
+      SetBkColor(wParam, g_color_btnface);
+      answer = g_brush_btnface;
+      break;
+    case WM_INITDIALOG:
+      BP_LOCAL(uint16_ua, CORNER_AT) = ANYWHERE;
+      BP_LOCAL(uint16_ua, CORNER_AT + 2) = ANYWHERE;
+      NEAR_AT(uint8_t, DS_TEXT_BUFFER) = 0;
+      SendDlgItemMessage(window, NUMBER_BOX, EM_LIMITTEXT, NUMBER_LENGTH, 0);
+      SetWindowText(GetDlgItem(window, NUMBER_BOX), ds_far(DS_TEXT_BUFFER));
+      CALL(window_place, window, bp_near(CORNER_AT), 1);
+      break;
+    case WM_COMMAND:
+      if (wParam == HELP_BUTTON) {
+        enum { HELP_CONTEXT = 1 };
+        WinHelp(window, ds_far(g_help_file_name), HELP_CONTEXT, HELP_ON_NUMBER);
         break;
       }
-      (void)SetBkColor(wParam, drd32(0x253a));
-      r = drd16(0x0010);
-      break;
-    case 0x0110:
-      si = hwnd;
-      L16(-4) = 0xffff;
-      L16(-2) = 0xffff;
-      dwr8(0x5866, 0);
-      (void)SendDlgItemMessage(si, 0x010c, 0x0415, 8, 0);
-      SetWindowText(GetDlgItem(si, 0x010c), dsfp(0x5866));
-      CALL(window_place, si, bpoff(-4), 1);
-      break;
-    case 0x0111:
-      si = wParam;
-      if (si != 1 && si != 2) {
-        if (si != 0x76) {
-          r = 0;
-          break;
-        }
-        (void)WinHelp(hwnd, dsfp(drd16(0x010a)), 1, 0x00000dbc);
-        break;
-      }
-      if (si == 1) {
-        (void)GetDlgItemText(hwnd, 0x010c, dsfp(0x5866), 9);
-        if (CALL16(check_registration_key, 0x5866, 0) == 0) {
-          CALL(show_message, 0x04bc, 0x0010);
-          (void)SetFocus(GetDlgItem(hwnd, 0x010c));
-          r = 0;
-          break;
+      answer = wParam == IDOK || wParam == IDCANCEL;
+      if (wParam == IDOK) {
+        GetDlgItemText(window, NUMBER_BOX, ds_far(DS_TEXT_BUFFER), NUMBER_LENGTH + 1);
+        if (CALL16(check_registration_key, DS_TEXT_BUFFER, 0) == 0) {
+          CALL(show_message, NOT_VALID, MB_ICONHAND);
+          SetFocus(GetDlgItem(window, NUMBER_BOX));
+          answer = 0;
         }
       }
-      (void)EndDialog(hwnd, si == 1 ? 1 : 0);
+      if (answer != 0) EndDialog(window, wParam == IDOK);
       break;
-    default:
-      r = 0;
-      break;
+    default: answer = 0; break;
   }
   FRAME_LEAVE();
-  return r;
+  return answer;
 }
 
-/* The two "is the shown message's filter bit set" tests of MESSAGEWNDPROC: 6:0x7646 called twice, the byte
- * from the first id and the bit from the second (they are the same message). */
-static uint16_t shown_filtered(void)
+/* The frame of MESSAGEWNDPROC, whose cases are the functions below. */
+enum {
+  WINDOW_FRAME = 74, WINDOW_PAINT_AT = -68, NEEDED_AT = -36, HIT_AT = -36, TEXT_AREA_AT = -28, UNPACKED_SIZE_AT = -20, CONTROLS_AT = -12, CLIENT_AT = -8,
+  CURSOR_AT = -4, SERIAL_AT = -4
+};
+enum { BUTTON_COUNT = 4, FIRST_BUTTONS = 3 /* those that are always there */ };
+static uint16_t *button_window(uint16_t n) { return &g_hwnd_msg_prev_button + n; }
+/* The height of a button and the room above the text area. */
+static int16_t line_and_a_half(void) { return (int16_t)(uint16_t)(g_text_line_height * 3) >> 1; }
+
+static uint16_t create_control(uint16_t class_name, uint16_t text, uint32_t style, int16_t width, int16_t height, uint16_t parent)
 {
-  uint16_t v = call6_1(0x7646, drd16(0x0ab6));
-  uint16_t b = drd8((uint16_t)((uint16_t)(int16_t)((int16_t)v >> 3) + 0x5508));
-  uint16_t v2 = call6_1(0x7646, drd16(0x0ab6));
-  return (uint16_t)((uint16_t)(1u << (v2 & 7)) & b);
+  enum { SOMEWHERE = 100 };
+  return CreateWindow(ds_far(class_name), text != 0 ? ds_far(text) : 0, WS_CHILD | style, SOMEWHERE, SOMEWHERE, width, height, parent, 0, g_app_instance, 0);
+}
+static void use_bold_font(uint16_t window) { SendMessage(window, WM_SETFONT, g_font_arial_bold_8pt, 0); }
+
+static void create_controls(uint16_t window)
+{
+  enum {
+    DS_BUTTON = 2792, DS_BOX_TITLE = 2799, DS_COMBOBOX = 2805, DS_EDIT = 2814, DS_EDIT_2 = 2819, DS_EVERYBODY = 2824, DS_BUTTON_TEXTS = 2784,
+    DELETE_BUTTON = 3, BUTTON_WIDTH = 44, DELETE_WIDTH = 50, BOX_WIDTH = 200, BOX_HEIGHT = 80, EDIT_HEIGHT = 50, LONGEST_COMMENT = 968
+  };
+  g_hwnd_message_window = window;
+  for (uint16_t n = 0; n < BUTTON_COUNT; n++) {
+    *button_window(n) = create_control(DS_BUTTON, NEAR_AT(uint16_ua, DS_BUTTON_TEXTS + 2 * n), 0, n == DELETE_BUTTON ? DELETE_WIDTH : BUTTON_WIDTH,
+                                       (int16_t)(line_and_a_half() - 1), window);
+    use_bold_font(*button_window(n));
+  }
+  g_hwnd_msg_recipient_combo = create_control(DS_COMBOBOX, DS_BOX_TITLE, WS_VSCROLL | CBS_DROPDOWNLIST, BOX_WIDTH, BOX_HEIGHT, window);
+  use_bold_font(g_hwnd_msg_recipient_combo);
+  g_hwnd_msg_comment_edit = create_control(DS_EDIT, 0, WS_BORDER | ES_MULTILINE | ES_AUTOVSCROLL, BOX_WIDTH, EDIT_HEIGHT, window);
+  SendMessage(g_hwnd_msg_comment_edit, EM_LIMITTEXT, LONGEST_COMMENT, 0);
+  use_bold_font(g_hwnd_msg_comment_edit);
+  g_hwnd_msg_long_edit = create_control(DS_EDIT_2, 0, WS_BORDER | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY, BOX_WIDTH, EDIT_HEIGHT, window);
+  CALL(update_message_controls, window);
+  SendMessage(g_hwnd_msg_recipient_combo, CB_ADDSTRING, 0, ds_far(DS_EVERYBODY));
+  for (uint16_t player = 0; (int16_t)player < (int16_t)g_player_count; player++) {
+    uint16_t name = CALL16(format_player_name, player, 1, 1, 1, 0, 0);
+    SendMessage(g_hwnd_msg_recipient_combo, CB_ADDSTRING, 0, ds_far(name));
+  }
+  SendMessage(g_hwnd_msg_recipient_combo, CB_SETCURSEL, 0, 0);
 }
 
-/* 6:0x0000 MESSAGEWNDPROC (exported; Ghidra MESSAGEWNDPROC). The inventory's size (2677) stops at the 11-word jump table at
- * cs:0xa76; the procedure runs to 0x0e73 (3700 bytes). ENTER 0x4a,0; PUSH DI; PUSH SI. FAR PASCAL (hwnd,
- * msg, wParam, lParam); RETF 0xa; returns DX:AX. The window procedure of the message window:
- *   WM_CREATE: DS:0x158 = hwnd; four BUTTON children (DS:0x4d9e .. 0x4da4: previous, goto, next, delete; texts
- *     DS:0xae0 + 2k), the combo box "MsgDD" DS:0x53e0 (Everybody and the player names of 7:0x0b84), the
- *     edit controls DS:0x59e6 (the comment, limit 0x3c8) and DS:0x54fe (long messages), all with the font
- *     DS:0x2930; 6:0x6a68(hwnd); result 0.
- *   WM_SIZE: the buttons along the right edge, the rectangles DS:0x2532 (the text) and DS:0x4b64 (the title
- *     line), the comment controls inside DS:0x2532 shrunk by 4 (8:0x96e6); then DefWindowProc.
- *   WM_PAINT: the title DS:0x4a66 (as many characters as fit, GetTextExtent) with 8:0x9958 / 8:0x9318, the
- *     pictures (6:0x6fc6), a 3D frame around DS:0x2532 (PatBlt with DS:0x16 / DS:0x14), and the text: in the
- *     comment mode (bit 0 of DS:0x791) only "To:" (8:0x9398); past the messages the comment DS:0xab6 -
- *     DS:0xab4 of the chain DS:0xabc, as "From:  <name>\r\nTo:  <name or Everybody>\r\n<text>" in DS:0x53ea
- *     (8:0xa666 unpacks a packed text); otherwise the message text (6:0x774a, or the strings 0x21 / 0x22 of
- *     8:0x8df4 for a filtered message / none shown), "FILTERED" (8:0x9482) on a filtered one, drawn with
- *     DrawText 0x810 when it fits (DT_CALCRECT 0xc10 first) or else in the edit control DS:0x54fe; result 0.
- *   WM_ERASEBKGND: FillRect with DS:0x10, result 1. WM_CTLCOLOR for DS:0x54fe: SetBkColor DS:0x253a, the
- *     brush DS:0x10. WM_SETCURSOR: the cursor DS:0x5442 where 6:0x7294 finds something (result 1).
- *   WM_GETMINMAXINFO: the minimum tracking size from DS:0x266c and DS:0x267a, then DefWindowProc.
- *   WM_KEYDOWN: Up / Down (previous / next), Home / End (outside the comment mode). WM_CHAR: Return (goto),
- *     '+' (toggle the filter of the shown message), '-' (toggle "starred only" DS:0xaba when some filtered id
- *     occurred, and move to a message that fits).
- *   WM_COMMAND from the buttons (notification 0; the focus goes back to DS:0x2806 then): previous / next
- *     (with Shift: the first / the last; in the comment mode 6:0x8640(-1 / 1)), delete (6:0x8640(0x3e8)),
- *     goto: in the comment mode or past the messages it toggles the comment mode (L0d04: 6:0x8640(0) when
- *     leaving it, else the subject DS:0xac8 / the comment index DS:0xab8 of the shown comment), else the
- *     action of DS:0x415c (1 planet 9:0x2ed8, 2 fleet 10:0x26b2, 3 / 5 / 7 / 8 / 11 commands posted to
- *     DS:0x2806, 4 a tech item (2:0x50f8 on DS:0x252a), 6 7:0x063e / 29:0x0000, 9 the dialog MSGDLG
- *     (template 0x56) and 7:0x3ef4, 10 7:0x01a0 / 11:0x62f2 / 11:0x5142); then, with bit 3 of DS:0x791, bit 2
- *     of DS:0x53f0 and 31:0x61b0.
- *   WM_LBUTTONDOWN / WM_LBUTTONDBLCLK: 6:0x7294: 1 the filter toggle, 2 "starred only", 3 the comment mode.
- *   Everything else, and the cases noted: DefWindowProc. */
-DECOMP(6, 0x0000, MESSAGEWNDPROC, FAR_PASCAL)
-uint32_t MESSAGEWNDPROC(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lParam)
+static void place_controls(int16_t width, int16_t height)
 {
-  FRAME_ENTER_REGS(0x4a, 2);
-  uint32_t ret = 0;
-  uint16_t si, di, ax;
-  switch (msg) {
-    case 0x0001: goto L0068;
-    case 0x0005: goto L0204;
-    case 0x000f: goto L031e;
-    case 0x0014: goto L079c;
-    case 0x0019: goto L07c6;
-    case 0x0020: goto L07e8;
-    case 0x0024: goto L081c;
-    case 0x0100: goto L0846;
-    case 0x0102: goto L0882;
-    case 0x0111: goto L092e;
-    case 0x0201:
-    case 0x0203: goto L0cd6;
-    default: goto Ldef;
+  enum { BUTTONS_FROM_RIGHT = 48, TEXT_FROM_RIGHT = 52 };
+  for (uint16_t n = 0; n < FIRST_BUTTONS; n++) {
+    int16_t y = (int16_t)(2 * g_text_line_height + (line_and_a_half() + 2) * n + 3);
+    SetWindowPos(*button_window(n), 0, width - BUTTONS_FROM_RIGHT, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
   }
+  SetRect(ds_far(DS_TEXT_AREA), FRAME_MARGIN, (int16_t)(2 * g_text_line_height + 3), width - TEXT_FROM_RIGHT, height - FRAME_MARGIN);
+  SetRect(ds_far(DS_TITLE_LINE), FRAME_MARGIN, FRAME_MARGIN, width - FRAME_MARGIN, (int16_t)(2 * (g_text_line_height - 2)));
+  place_comment_controls(CONTROLS_AT, 0);
+}
 
-L0068: /* WM_CREATE */
-  si = hwnd;
-  dwr16(0x0158, si);
-  for (L16(-0x14) = 0; (int16_t)L16(-0x14) < 4; L16(-0x14) = (uint16_t)(L16(-0x14) + 1)) {
-    uint16_t bx = (uint16_t)(L16(-0x14) * 2);
-    L16(-0x46) = bx;
-    int16_t cx = L16(-0x14) == 3 ? 0x32 : 0x2c;
-    uint16_t v = drd16(0x267a);
-    int16_t cy = (int16_t)(uint16_t)((uint16_t)((int16_t)(uint16_t)(v + v + v) >> 1) - 1);
-    uint16_t h = CreateWindow(dsfp(0x0ae8), dsfp(drd16((uint16_t)(bx + 0x0ae0))), 0x40000000, 0x64, 0x64, cx, cy,
-                                         si, 0, drd16(0x54f4), 0);
-    dwr16((uint16_t)(L16(-0x46) + 0x4d9e), h);
-    (void)SendMessage(drd16((uint16_t)(L16(-0x14) * 2 + 0x4d9e)), 0x30, drd16(0x2930), 0);
-  }
-  dwr16(0x53e0, CreateWindow(dsfp(0x0af5), dsfp(0x0aef), 0x40200003, 0x64, 0x64, 0xc8, 0x50, si, 0, drd16(0x54f4), 0));
-  (void)SendMessage(drd16(0x53e0), 0x30, drd16(0x2930), 0);
-  dwr16(0x59e6, CreateWindow(dsfp(0x0afe), 0, 0x40800044, 0x64, 0x64, 0xc8, 0x32, si, 0, drd16(0x54f4), 0));
-  (void)SendMessage(drd16(0x59e6), 0x0415, 0x03c8, 0);
-  (void)SendMessage(drd16(0x59e6), 0x30, drd16(0x2930), 0);
-  dwr16(0x54fe, CreateWindow(dsfp(0x0b03), 0, 0x40a00844, 0x64, 0x64, 0xc8, 0x32, si, 0, drd16(0x54f4), 0));
-  (void)call6_1(0x6a68, si);
-  (void)SendMessage(drd16(0x53e0), 0x0403, 0, dsfp(0x0b08));
-  L16(-0x14) = 0;
-  if ((int16_t)drd16(0x0078) > 0) {
-    do {
-      uint16_t nm = CALL16(format_player_name, L16(-0x14), 1, 1, 1, 0, 0);
-      (void)SendMessage(drd16(0x53e0), 0x0403, 0, dsfp(nm));
-      L16(-0x14) = (uint16_t)(L16(-0x14) + 1);
-    } while ((int16_t)L16(-0x14) < (int16_t)drd16(0x0078));
-  }
-  (void)SendMessage(drd16(0x53e0), 0x040e, 0, 0);
-  goto L0e59;
-
-L0204: /* WM_SIZE */
-  si = (uint16_t)lParam;
-  di = (uint16_t)(lParam >> 16);
-  L16(-2) = si;
-  L16(-4) = di;
-  for (L16(-0x14) = 0; (int16_t)L16(-0x14) < 3; L16(-0x14) = (uint16_t)(L16(-0x14) + 1)) {
-    uint16_t v = drd16(0x267a);
-    uint16_t cx = (uint16_t)(v + v);
-    uint16_t a = (uint16_t)((uint16_t)((int16_t)(uint16_t)(v + v + v) >> 1) + 2);
-    cx = (uint16_t)(cx + (uint16_t)(a * L16(-0x14)) + 3);
-    (void)SetWindowPos(drd16((uint16_t)(L16(-0x14) * 2 + 0x4d9e)), 0, (int16_t)(uint16_t)(si - 0x30), (int16_t)cx, 0, 0, 0x55);
-  }
-  SetRect(dsfp(0x2532), 4, (int16_t)(uint16_t)(drd16(0x267a) * 2 + 3), (int16_t)(uint16_t)(si - 0x34), (int16_t)(uint16_t)(di - 4));
-  SetRect(dsfp(0x4b64), 4, 4, (int16_t)(uint16_t)(si - 4), (int16_t)(uint16_t)((uint16_t)(drd16(0x267a) - 2) * 2));
-  L32(-0xc) = drd32(0x2532);
-  L32(-8) = drd32(0x2536);
-  CALL(inflate_rect, bpoff(-0xc), 0xfffc, 0xfffc);
-  (void)SetWindowPos(drd16(0x53e0), 0, (int16_t)(uint16_t)(L16(-0xc) + 0x1e), (int16_t)L16(-0xa),
-                                (int16_t)(uint16_t)(L16(-8) - L16(-0xc) - 0x54), (int16_t)(uint16_t)(L16(-6) - L16(-0xa)), 4);
-  (void)SetWindowPos(drd16(0x4da4), 0, (int16_t)(uint16_t)(L16(-8) - 0x32), (int16_t)L16(-0xa), 0, 0, 5);
-  L16(-0xa) = (uint16_t)(L16(-0xa) + drd16(0x2686) + 3);
-  (void)SetWindowPos(drd16(0x59e6), 0, (int16_t)L16(-0xc), (int16_t)L16(-0xa), (int16_t)(uint16_t)(L16(-8) - L16(-0xc)),
-                                (int16_t)(uint16_t)(L16(-6) - L16(-0xa)), 4);
-  goto Ldef;
-
-L031e: /* WM_PAINT */
-  pushw(0);
-  pushw(0x4b64);
-  si = BeginPaint(hwnd, bpfp(-0x44));
-  popw(2);
-  CALL(draw_edge, si, 0x4b64, 0);
-  L32(-0xc) = SetTextColor(si, drd32(0x2870));
-  L32(-0x10) = SetBkColor(si, drd32(0x253a));
-  L16(-2) = (uint16_t)(drd16(0x4b68) - drd16(0x4b64) - 0x30);
-  L16(-6) = ds_strlen(0x4a66);
-  if ((int16_t)L16(-6) > 0) {
-    L16(-0x12) = si;
-    si = L16(-6);
-    di = L16(-2);
-    for (;;) {
-      uint16_t w = (uint16_t)GetTextExtent(L16(-0x12), dsfp(0x4a66), (int16_t)si);
-      if (!((int16_t)w > (int16_t)di)) break;
-      si = (uint16_t)(si - 1);
-      if (!((int16_t)si > 0)) break;
-    }
-    L16(-6) = si;
-    si = L16(-0x12);
-  }
-  CALL(draw_text_in_rect, si, 0x4b64, 0x4a66, L16(-6));
-  {
-    const uint16_t a[2] = {si, 0x4b64};
-    (void)call6(0x6fc6, a, 2);
-  }
-  L32(-0x1c) = drd32(0x2532);
-  L32(-0x18) = drd32(0x2536);
-  di = (uint16_t)(L16(-0x18) - L16(-0x1c));
-  L16(-2) = (uint16_t)(drd16(0x2538) - L16(-0x1a));
-  L16(-4) = SelectObject(si, drd16(0x0016));
-  (void)PatBlt(si, (int16_t)L16(-0x1c), (int16_t)L16(-0x1a), (int16_t)di, 1, 0x00f00021);
-  (void)PatBlt(si, (int16_t)L16(-0x1c), (int16_t)L16(-0x1a), 1, (int16_t)L16(-2), 0x00f00021);
-  (void)SelectObject(si, drd16(0x0014));
-  (void)PatBlt(si, (int16_t)L16(-0x1c), (int16_t)(uint16_t)(L16(-0x16) - 1), (int16_t)di, 1, 0x00f00021);
-  (void)PatBlt(si, (int16_t)(uint16_t)(L16(-0x18) - 1), (int16_t)L16(-0x1a), 1, (int16_t)L16(-2), 0x00f00021);
-  (void)SelectObject(si, L16(-4));
-  CALL(inflate_rect, bpoff(-0x1c), 0xfffc, 0xfffc);
-  if ((drd8(0x0791) & 1) != 0) goto L0742;
-  if ((int16_t)drd16(0x0ab4) > (int16_t)drd16(0x0ab6)) goto L05c0;
-  {
-    /* past the messages: the comment DS:0xab6 - DS:0xab4 of the chain DS:0xabc */
-    L16(-0x12) = si;
-    L32(-4) = drd32(0x0abc);
-    uint16_t bx = L16(-4), dx = L16(-2);
-    L16(-0x14) = drd16(0x0ab4);
-    if ((int16_t)L16(-0x14) < (int16_t)drd16(0x0ab6)) {
-      do {
-        uint32_t nx = rd32(dx, bx);
-        bx = (uint16_t)nx;
-        dx = (uint16_t)(nx >> 16);
-        L16(-2) = dx;
-        L16(-0x14) = (uint16_t)(L16(-0x14) + 1);
-      } while ((int16_t)L16(-0x14) < (int16_t)drd16(0x0ab6));
-      L16(-4) = bx;
-    }
-    uint16_t nseg = L16(-2), noff = L16(-4);
-    pushd(0x000a000d);
-    uint16_t nm = CALL16(format_player_name, rd16(nseg, (uint16_t)(noff + 4)), 1, 1, 1, 0, 0);
-    pushd(dsfp(nm));
-    L16(-6) = (uint16_t)_wsprintf(drd32(0x53ea), dsfp(0x0b12), MK_FP(rt_ss, rt_sp));
-    popw(4);
-    nseg = L16(-2);
-    noff = L16(-4);
-    if (rd16(nseg, (uint16_t)(noff + 6)) == 0) {
-      L16(-8) = 0x0b20;
-    } else {
-      L16(-8) = CALL16(format_player_name, (uint16_t)(rd16(nseg, (uint16_t)(noff + 6)) - 1), 1, 1, 1, 0, 0);
-    }
-    pushd(0x000a000d);
-    pushd(dsfp(L16(-8)));
-    L16(-6) = (uint16_t)(L16(-6) + (uint16_t)_wsprintf(MK_FP(drd16(0x53ec), (uint16_t)(drd16(0x53ea) + L16(-6))), dsfp(0x0b2a),
-                                                    MK_FP(rt_ss, rt_sp)));
-    popw(4);
-    nseg = L16(-2);
-    noff = L16(-4);
-    if ((int16_t)rd16(nseg, (uint16_t)(noff + 0x0a)) >= 0) {
-      L16(-0x14) = 0x03e8;
-      CALL(unpack_text, (uint16_t)(noff + 0x0c), nseg, rd16(nseg, (uint16_t)(noff + 0x0a)), (uint16_t)(drd16(0x53ea) + L16(-6)), drd16(0x53ec), bpoff(-0x14));
-    } else {
-      uint16_t dseg = drd16(0x53ec), doff = (uint16_t)(drd16(0x53ea) + L16(-6));
-      uint16_t s = (uint16_t)(noff + 0x0c), k = 0;
-      for (;;) {
-        uint8_t c = rd8(nseg, (uint16_t)(s + k));
-        wr8(dseg, (uint16_t)(doff + k), c);
-        if (c == 0) break;
-        k = (uint16_t)(k + 1);
-      }
-    }
-    L32(-4) = drd32(0x53ea);
-    si = L16(-0x12);
-    goto L061b;
-  }
-L05c0:
-  {
-    uint16_t v = call6_1(0x7646, drd16(0x0ab6));
-    di = v;
-    if ((int16_t)drd16(0x0ab6) < 0 && (int16_t)drd16(0x0ab4) > 0) {
-      ax = CALL16(string_by_number, 0x22);
-    } else if ((int16_t)drd16(0x0ab6) >= 0 && filter_bit(di) != 0 && drd16(0x0aba) == 0) {
-      ax = CALL16(string_by_number, 0x21);
-    } else {
-      ax = call6_1(0x774a, drd16(0x0ab6));
-    }
-    L16(-4) = ax;
-    L16(-2) = MEM_SEL_DGROUP;
-  }
-L061b:
-  (void)SetTextColor(si, 0x00ffffff);
-  L16(-6) = (uint16_t)SetBkMode(si, 1);
-  {
-    bool mark = false;
-    if ((int16_t)drd16(0x0ab6) < 0 && (int16_t)drd16(0x0ab4) > 0)
-      mark = true;
-    else if ((int16_t)drd16(0x0ab6) >= 0 && (int16_t)drd16(0x0ab4) > (int16_t)drd16(0x0ab6) && shown_filtered() != 0)
-      mark = true;
-    if (mark) CALL(draw_text_diagonal, si, bpoff(-0x1c), 0x0b36, 8);
-  }
-  (void)SetTextColor(si, drd32(0x2870));
-  L32(-0x24) = L32(-0x1c);
-  L32(-0x20) = L32(-0x18);
-  {
-    uint16_t tseg = L16(-2), toff = L16(-4), n = 0;
-    while (rd8(tseg, (uint16_t)(toff + n)) != 0) n = (uint16_t)(n + 1);
-    (void)DrawText(si, L32(-4), (int16_t)n, bpfp(-0x24), 0x0c10);
-  }
-  if (!((int16_t)L16(-0x1e) > (int16_t)L16(-0x16))) {
-    (void)ShowWindow(drd16(0x54fe), 0);
-    uint16_t tseg = L16(-2), toff = L16(-4), n = 0;
-    while (rd8(tseg, (uint16_t)(toff + n)) != 0) n = (uint16_t)(n + 1);
-    (void)DrawText(si, L32(-4), (int16_t)n, bpfp(-0x1c), 0x0810);
+/* "From:  the Rabbitoids" or "To:  ..." and the end of the line, which the caller has pushed. Answers the length. */
+enum { RETURN_AND_LINE_FEED = 655373 }; /* two words */
+static uint16_t print_person(uint32_t out, uint16_t format, uint16_t name)
+{
+  push32(ds_far(name));
+  uint16_t length = (uint16_t)_wsprintf(out, ds_far(format), MK_FP(rt_ss, rt_sp));
+  drop_words(4);
+  return length;
+}
+/* Writes the received comment that is shown into the text buffer. */
+static uint32_t print_received_comment(void)
+{
+  enum { DS_FROM = 2834, DS_EVERYBODY = 2848, DS_TO = 2858 };
+  uint32_t at = g_comment_chain;
+  for (int16_t n = (int16_t)g_message_count; n < shown_number(); n++) at = comment_at(at)->next;
+  const struct Comment *comment = comment_at(at);
+  push32(RETURN_AND_LINE_FEED);
+  uint16_t name = CALL16(format_player_name, comment->from, 1, 1, 1, 0, 0);
+  uint16_t length = print_person(g_comment_text_buffer, DS_FROM, name);
+  name = comment->to == 0 ? DS_EVERYBODY : CALL16(format_player_name, comment->to - 1, 1, 1, 1, 0, 0);
+  push32(RETURN_AND_LINE_FEED);
+  length += print_person(further(g_comment_text_buffer, length), DS_TO, name);
+  uint32_t text = further(at, sizeof *comment), out = further(g_comment_text_buffer, length);
+  if (comment->length >= 0) {
+    BP_LOCAL(uint16_ua, UNPACKED_SIZE_AT) = COMMENT_TEXT_SIZE;
+    CALL(unpack_text, ARG32(text), (uint16_t)comment->length, ARG32(out), bp_near(UNPACKED_SIZE_AT));
   } else {
-    SetWindowText(drd16(0x54fe), L32(-4));
-    CALL(inflate_rect, bpoff(-0x1c), 4, 4);
-    (void)SetWindowPos(drd16(0x54fe), 0, (int16_t)L16(-0x1c), (int16_t)L16(-0x1a), (int16_t)(uint16_t)(L16(-0x18) - L16(-0x1c)),
-                                  (int16_t)(uint16_t)(L16(-0x16) - L16(-0x1a)), 0x44);
+    strcpy(LIN(out), LIN(text));
   }
-  (void)SetBkMode(si, (int16_t)L16(-6));
-  goto L0777;
-L0742:
-  di = (uint16_t)SetBkMode(si, 1);
-  (void)SetTextColor(si, drd32(0x2870));
-  CALL(draw_text_right, si, (uint16_t)(L16(-0x1c) + 0x1a), L16(-0x1a), 0x0b3f, 3, 0);
-  (void)SetBkMode(si, (int16_t)di);
-L0777:
-  (void)SetTextColor(si, L32(-0xc));
-  (void)SetBkColor(si, L32(-0x10));
-  EndPaint(hwnd, bpfp(-0x44));
-  goto L0e59;
+  return g_comment_text_buffer;
+}
+/* The text of the message that is shown. */
+static uint32_t shown_text(void)
+{
+  enum { KIND_IS_FILTERED = 33, ALL_ARE_FILTERED = 34 };
+  if (shows_comment()) return print_received_comment();
+  if (shown_number() < 0 && (int16_t)g_message_count > 0) return ds_far(game_text(ALL_ARE_FILTERED));
+  if (shown_number() >= 0 && g_show_filtered_messages == 0 && shown_is_filtered()) return ds_far(game_text(KIND_IS_FILTERED));
+  return ds_far(CALL16(message_text, g_message_current_index));
+}
 
-L079c: /* WM_ERASEBKGND */
-  GetClientRect(hwnd, bpfp(-8));
-  (void)FillRect(wParam, bpfp(-8), drd16(0x0010));
-  goto L07ba;
-
-L07c6: /* WM_CTLCOLOR */
-  if ((uint16_t)lParam != drd16(0x54fe)) goto Ldef;
-  (void)SetBkColor(wParam, drd32(0x253a));
-  ret = drd16(0x0010);
-  goto out;
-
-L07e8: /* WM_SETCURSOR */
-  GetCursorPos(bpfp(-4));
-  ScreenToClient(hwnd, bpfp(-4));
-  {
-    const uint16_t a[2] = {L16(-4), L16(-2)};
-    if ((uint16_t)call6(0x7294, a, 2) == 0) goto Ldef;
-  }
-  (void)SetCursor(drd16(0x5442));
-  goto L07ba;
-
-L081c: /* WM_GETMINMAXINFO */
-  {
-    uint16_t seg = (uint16_t)(lParam >> 16), off = (uint16_t)lParam;
-    wr16(seg, (uint16_t)(off + 0x0c), (uint16_t)((uint16_t)(drd16(0x266c) + 0x63) * 2));
-    uint16_t v = drd16(0x267a);
-    uint16_t t = (uint16_t)((uint16_t)((uint16_t)(v + v + v) << 2) + v);
-    wr16(seg, (uint16_t)(off + 0x0e), (uint16_t)((uint16_t)((int16_t)t >> 1) + 0x16));
-  }
-  goto Ldef;
-
-L0846: /* WM_KEYDOWN */
-  if (wParam == 0x28) goto L09b2;
-  if (wParam == 0x26) goto L094f;
-  if ((drd8(0x0791) & 1) != 0) goto Ldef;
-  if (wParam == 0x24) {
-    dwr16(0x0ab6, 0xffff);
-    goto L09b2;
-  }
-  if (wParam != 0x23) goto L0e59;
-  dwr16(0x0ab6, (uint16_t)(drd16(0x0ab4) + drd16(0x0ac4)));
-  goto L094f;
-
-L0882: /* WM_CHAR */
-  if (wParam == 0x0d) goto L0a50;
-  if (wParam == 0x2b) goto L0dea;
-  if (wParam != 0x2d) goto L0e59;
-  si = 0;
-  while (si < 0x31 && (drd8((uint16_t)(si + 0x534e)) & drd8((uint16_t)(si + 0x5508))) == 0) si++;
-  if (si == 0x31) goto L0e59;
-L08b3:
-  dwr16(0x0aba, drd16(0x0aba) == 0 ? 1 : 0);
-  if ((int16_t)drd16(0x0ab6) >= 0) {
-    uint16_t v = call6_1(0x7646, drd16(0x0ab6));
-    L16(-0x4a) = (uint16_t)((v & 0xff00) | drd8((uint16_t)((uint16_t)(int16_t)((int16_t)v >> 3) + 0x5508)));
-    uint16_t v2 = call6_1(0x7646, drd16(0x0ab6));
-    uint8_t cl = (uint8_t)(L8(-0x4a) & (uint8_t)(1u << (v2 & 7)));
-    uint16_t a = cl == 0 ? 0 : 1;
-    if (a == drd16(0x0aba)) goto L0e41;
-  }
-  L16(-0x14) = call6_1(0x6ef4, drd16(0x0aba));
-  if (L16(-0x14) == 0xffff) L16(-0x14) = call6_1(0x6f66, drd16(0x0aba));
-  dwr16(0x0ab6, L16(-0x14));
-  goto L0e41;
-
-L092e: /* WM_COMMAND */
-  L16(-0x48) = (uint16_t)(lParam >> 16);
-  if (L16(-0x48) == 0) (void)SetFocus(drd16(0x2806));
-  if ((uint16_t)lParam == drd16(0x4d9e) && L16(-0x48) == 0) goto L094f;
-  if ((uint16_t)lParam == drd16(0x4da2) && L16(-0x48) == 0) goto L09b2;
-  if ((uint16_t)lParam == drd16(0x4da4) && L16(-0x48) == 0) {
-    (void)call6_1(0x8640, 0x03e8);
-    goto L0a0a;
-  }
-  if ((uint16_t)lParam != drd16(0x4da0) || L16(-0x48) != 0) goto Ldef;
-  goto L0a50;
-
-L094f: /* previous */
-  if ((drd8(0x0791) & 1) != 0) {
-    (void)call6_1(0x8640, 0xffff);
-    goto L0a0a;
-  }
-  if ((GetAsyncKeyState(0x10) & 0xfffe) != 0) {
-    dwr16(0x0ab6, 0xffff);
-    L16(-0x14) = call6_1(0x6ef4, 0);
+/* The title, as far as there is room for it. */
+static void draw_title_line(uint16_t dc)
+{
+  enum { ICONS_WIDTH = 48 };
+  const RectUA *line = &NEAR_AT(RectUA, DS_TITLE_LINE);
+  int16_t room = (int16_t)(line->right - line->left - ICONS_WIDTH), length = (int16_t)strlen(LINN(DS_TITLE_TEXT));
+  while (length > 0 && text_width(dc, DS_TITLE_TEXT, (uint16_t)length) > room) length--;
+  CALL(draw_text_in_rect, dc, DS_TITLE_LINE, DS_TITLE_TEXT, length);
+  CALL(draw_message_icons, dc, DS_TITLE_LINE);
+}
+/* The sunken frame around the text. */
+static void draw_text_frame(uint16_t dc, const RectUA *area)
+{
+  int16_t width = (int16_t)(area->right - area->left), height = (int16_t)(area->bottom - area->top);
+  uint16_t old_brush = SelectObject(dc, g_brush_btnshadow);
+  fill_box(dc, area->left, area->top, width, 1);
+  fill_box(dc, area->left, area->top, 1, height);
+  SelectObject(dc, g_brush_btnhighlight);
+  fill_box(dc, area->left, area->bottom - 1, width, 1);
+  fill_box(dc, area->right - 1, area->top, 1, height);
+  SelectObject(dc, old_brush);
+}
+/* The text of the message, or when it is too long for the area the control that scrolls it. */
+static void draw_shown_text(uint16_t dc)
+{
+  enum { DS_FILTERED = 2870, FILTERED_LENGTH = 8, HOW = DT_NOPREFIX | DT_WORDBREAK };
+  RectUA *area = &BP_LOCAL(RectUA, TEXT_AREA_AT);
+  uint32_t text = shown_text();
+  SetTextColor(dc, WHITE);
+  uint16_t old_mode = (uint16_t)SetBkMode(dc, TRANSPARENT);
+  if ((shown_number() < 0 && (int16_t)g_message_count > 0) || (shows_message() && shown_is_filtered()))
+    CALL(draw_text_diagonal, dc, bp_near(TEXT_AREA_AT), DS_FILTERED, FILTERED_LENGTH);
+  SetTextColor(dc, g_color_btntext);
+  BP_LOCAL(RectUA, NEEDED_AT) = *area;
+  DrawText(dc, text, (int16_t)strlen(LIN(text)), bp_far(NEEDED_AT), HOW | DT_CALCRECT);
+  if (BP_LOCAL(RectUA, NEEDED_AT).bottom <= area->bottom) {
+    ShowWindow(g_hwnd_msg_long_edit, SW_HIDE);
+    DrawText(dc, text, (int16_t)strlen(LIN(text)), bp_far(TEXT_AREA_AT), HOW);
   } else {
-    L16(-0x14) = call6_1(0x6f66, 0);
+    SetWindowText(g_hwnd_msg_long_edit, text);
+    CALL(inflate_rect, bp_near(TEXT_AREA_AT), FRAME_MARGIN, FRAME_MARGIN);
+    SetWindowPos(g_hwnd_msg_long_edit, 0, area->left, area->top, (int16_t)(area->right - area->left), (int16_t)(area->bottom - area->top),
+                 SWP_NOZORDER | SWP_SHOWWINDOW);
   }
-  if (L16(-0x14) != 0xffff) goto L0987;
-  if ((uint16_t)(drd16(0x0ab4) + drd16(0x0ac4)) != drd16(0x0ab6)) goto L0e59;
-  dwr16(0x0ab6, (uint16_t)(drd16(0x0ab6) - 1));
-  goto L0a0a;
-L0987:
-  dwr16(0x0ab6, L16(-0x14));
-  goto L0a0a;
-
-L09b2: /* next */
-  if ((drd8(0x0791) & 1) != 0) {
-    (void)call6_1(0x8640, 1);
-    goto L0a0a;
-  }
-  if ((GetAsyncKeyState(0x10) & 0xfffe) != 0) {
-    dwr16(0x0ab6, (uint16_t)(drd16(0x0ab4) + drd16(0x0ac4)));
-    L16(-0x14) = call6_1(0x6f66, 0);
+  SetBkMode(dc, (int16_t)old_mode);
+}
+static void paint_message_window(uint16_t window)
+{
+  enum { DS_TO = 2879, TO_LENGTH = 3, TO_RIGHT = 26 };
+  RectUA *area = &BP_LOCAL(RectUA, TEXT_AREA_AT);
+  push16(0); /* the arguments of draw_edge are pushed first: draw_message_icons may see what BeginPaint leaves below them */
+  push16(DS_TITLE_LINE);
+  uint16_t dc = BeginPaint(window, bp_far(WINDOW_PAINT_AT));
+  drop_words(2);
+  CALL(draw_edge, dc, DS_TITLE_LINE, 0);
+  uint32_t old_text_color = SetTextColor(dc, g_color_btntext), old_back_color = SetBkColor(dc, g_color_btnface);
+  draw_title_line(dc);
+  *area = NEAR_AT(RectUA, DS_TEXT_AREA);
+  draw_text_frame(dc, area);
+  CALL(inflate_rect, bp_near(TEXT_AREA_AT), -FRAME_MARGIN, -FRAME_MARGIN);
+  if (is_writing()) {
+    int16_t old_mode = (int16_t)SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, g_color_btntext);
+    CALL(draw_text_right, dc, area->left + TO_RIGHT, area->top, DS_TO, TO_LENGTH, 0);
+    SetBkMode(dc, old_mode);
   } else {
-    L16(-0x14) = call6_1(0x6ef4, 0);
+    draw_shown_text(dc);
   }
-  if (L16(-0x14) == 0xffff) goto L0e59;
-  goto L0987;
+  SetTextColor(dc, old_text_color);
+  SetBkColor(dc, old_back_color);
+  EndPaint(window, bp_far(WINDOW_PAINT_AT));
+}
 
-L0a0a:
-  dwr8(0x0791, (uint8_t)(drd8(0x0791) & 0xef));
-  (void)call6_1(0x6a68, hwnd);
-  InvalidateRect(hwnd, dsfp(0x2532), 1);
-L0a27:
-  if ((drd8(0x0791) & 8) == 0) goto L0e59;
-  dwr8(0x53f0, (uint8_t)(drd8(0x53f0) | 4));
+static void redraw_window(uint16_t window)
+{
+  InvalidateRect(g_hwnd_message_window, 0, 1);
+  CALL(update_message_controls, window);
+}
+static void tutorial_saw_click(void)
+{
+  enum { MESSAGE_CLICKED = 4 };
+  if ((g_ui_flags_b_maybe & UI_B_TUTORIAL) == 0) return;
+  g_tutorial_flags |= MESSAGE_CLICKED;
   CALL(next_tutorial_step);
-  goto L0e59;
+}
+/* After another message or comment became the shown one. */
+static void show_new_text(uint16_t window)
+{
+  g_ui_flags_b_maybe &= (uint8_t)~UI_B_GOTO_VIEWS;
+  CALL(update_message_controls, window);
+  InvalidateRect(window, ds_far(DS_TEXT_AREA), 1);
+  tutorial_saw_click();
+}
+/* To the previous or the next message, with Shift to the first or the last one. From the place behind the last message one can always go back. */
+static void step_message(uint16_t window, bool forward)
+{
+  if (is_writing()) {
+    CALL(store_edited_comment, forward ? STEP_ON : STEP_BACK);
+  } else {
+    enum { NOW_DOWN = 0xfffe };
+    bool look_forward = forward;
+    if (((uint16_t)GetAsyncKeyState(VK_SHIFT) & NOW_DOWN) != 0) {
+      g_message_current_index = forward ? all_messages() : NO_MESSAGE;
+      look_forward = !forward;
+    }
+    uint16_t number = look_forward ? CALL16(next_message_index, 0) : CALL16(prev_message_index, 0);
+    if (number == NO_MESSAGE) {
+      if (forward || all_messages() != g_message_current_index) return;
+      number = (uint16_t)(g_message_current_index - 1);
+    }
+    g_message_current_index = number;
+  }
+  show_new_text(window);
+}
 
-L0a50: /* goto */
-  if ((drd8(0x0791) & 1) != 0) goto L0d04;
-  if ((int16_t)drd16(0x0ab4) <= (int16_t)drd16(0x0ab6)) goto L0d04;
-  switch (drd16(0x415c)) {
-    case 1:
-      CALL(show_planet, 0, drd16(0x4160));
-      UpdateWindow(drd16(0x0150));
-      (void)SendMessage(drd16(0x0150), 0x0102, 0x0076, 0);
-      si = call6_1(0x7646, drd16(0x0ab6));
-      if (si == 0x3e || si == 0x3f || ((int16_t)si >= 0xaf && (int16_t)si <= 0xb4)) {
-        if ((drd8(0x0791) & 0x10) == 0) goto L0ae3;
-        if (drd16(0x4b74) == 1 && drd16(0x4160) == drd16(0x4b78)) (void)CALL(production_dialog, 0);
-      }
-      goto L0a27;
-    case 2:
-      CALL(show_fleet, 0, drd16(0x4160));
-      UpdateWindow(drd16(0x0150));
-      (void)SendMessage(drd16(0x0150), 0x0102, 0x0076, 0);
-      goto L0a27;
-    case 3:
-      (void)PostMessage(drd16(0x2806), 0x0111, 0x007e, 0);
-      goto L0a27;
-    case 4: {
-      uint8_t cl = (uint8_t)(drd8(0x4161) & 0x0f);
-      dwr16(0x252a, (uint16_t)(1u << cl));
-      dwr16(0x252c, (uint16_t)((drd8(0x252d) << 8) | drd8(0x4160)));
-      const uint16_t a[1] = {0x252a};
-      (void)rt_call_far((uint32_t)FN_check_item_usable, FAR_CDECL, a, 1);
-      if (drd16(0x014e) != 0) {
-        InvalidateRect(drd16(0x5658), 0, 1);
-      } else {
-        dwr16(0x0d3e, 1);
-        (void)PostMessage(drd16(0x2806), 0x0111, 0x0100, 0);
-      }
-      goto L0a27;
-    }
-    case 5:
-      (void)PostMessage(drd16(0x2806), 0x0111, 0x007d, 0);
-      goto L0a27;
-    case 6:
-      (void)CALL(select_at_place, 0x4156);
-      if ((drd8(0x0791) & 0x10) == 0) goto L0ae3;
-      CALL(open_battle_viewer, drd16(0x4160));
-      goto L0a27;
-    case 7:
-      (void)PostMessage(drd16(0x2806), 0x0111, 0x07de, 0);
-      goto L0a27;
-    case 8:
-      (void)PostMessage(drd16(0x2806), 0x0111, 0x005f, 0);
-      goto L0a27;
-    case 9: {
-      dwr8(0x588e, 2);
-      uint32_t pi = MakeProcInstance((uint32_t)FN_MSGDLG, drd16(0x54f4));
-      L16(-4) = (uint16_t)(pi >> 16);
-      uint16_t cx = drd16(0x0312) != 0 ? drd16(0x0312) : drd16(0x2806);
-      L16(-2) = (uint16_t)DialogBox(drd16(0x54f4), 0x00000056, cx, pi);
-      FreeProcInstance(pi);
-      if (L16(-2) == 0) goto L0a27;
-      if (CALL16(check_registration_key, 0x5866, bpoff(-4)) != 0) {
-        dwr32(0x0872, L32(-4));
-      } else if (drd32(0x0872) != 0) {
-        goto L0a27;
-      }
-      for (uint16_t k = 0; k < 11; k++) dwr8((uint16_t)(0x5382 + k), drd8((uint16_t)(0x564c + k)));
-      goto L0a27;
-    }
-    case 10: {
-      uint32_t r = CALL(map_object_by_id, drd16(0x4156));
-      L16(-2) = (uint16_t)(r >> 16);
-      if (r == 0) goto L0a27;
-      L32(-0x24) = rd32((uint16_t)(r >> 16), (uint16_t)((uint16_t)r + 2));
-      L16(-0x20) = 8;
-      CALL(select_place, bpoff(-0x24), 0);
-      CALL(scroll_map_to, L16(-0x24), L16(-0x22), 1);
-      goto L0a27;
-    }
-    case 11:
-      if (drd16(0x177e) != 0 && drd16(0x1766) == 0x16f0) goto L0a27;
-      (void)PostMessage(drd16(0x2806), 0x0111, 0x0901, 0);
-      goto L0a27;
-    default:
-      goto L0a27;
+/* The magnifying glass: show the filtered messages as well, or not any more. When the shown message is of the other kind another one is shown. */
+static void toggle_show_filtered(uint16_t window)
+{
+  g_show_filtered_messages = g_show_filtered_messages == 0;
+  if (shown_number() < 0 || shown_is_filtered() != g_show_filtered_messages) {
+    uint16_t number = CALL16(next_message_index, g_show_filtered_messages);
+    if (number == NO_MESSAGE) number = CALL16(prev_message_index, g_show_filtered_messages);
+    g_message_current_index = number;
   }
-L0ae3:
-  dwr8(0x0791, (uint8_t)(drd8(0x0791) | 0x10));
-  (void)call6_1(0x6a68, hwnd);
-  goto L0a27;
-
-L0cd6: /* WM_LBUTTONDOWN, WM_LBUTTONDBLCLK */
-  L16(-0xc) = (uint16_t)lParam;
-  L16(-0xa) = (uint16_t)(lParam >> 16);
-  {
-    const uint16_t a[2] = {L16(-0xc), (uint16_t)(lParam >> 16)};
-    si = (uint16_t)call6(0x7294, a, 2);
-  }
-  if (si == 1) goto L0dea;
-  if (si == 2) goto L08b3;
-  if (si != 3) goto L0e59;
-L0d04: /* the comment mode on / off */
-  if ((drd8(0x0791) & 1) != 0) {
-    (void)call6_1(0x8640, 0);
-    goto L0dac;
-  }
-  if ((int16_t)drd16(0x0ab4) > (int16_t)drd16(0x0ab6)) {
-    dwr16(0x0ac8, 0);
-    goto L0dac;
-  }
-  {
-    di = drd16(0x0abc);
-    L16(-6) = drd16(0x0abe);
-    L16(-0x14) = (uint16_t)(drd16(0x0ab6) - drd16(0x0ab4));
-    for (;;) {
-      uint16_t a = L16(-0x14);
-      L16(-0x14) = (uint16_t)(L16(-0x14) - 1);
-      if (a == 0) break;
-      uint32_t nx = rd32(L16(-6), di);
-      di = (uint16_t)nx;
-      L16(-6) = (uint16_t)(nx >> 16);
-    }
-    uint16_t bx = drd16(0x0ac0);
-    L16(-2) = drd16(0x0ac2);
-    dwr16(0x0ab8, 0);
-    if ((L16(-2) | bx) != 0) {
-      L16(-8) = di;
-      uint16_t ds = L16(-2);
-      for (;;) {
-        if ((uint16_t)(rd16(ds, (uint16_t)(bx + 6)) - rd16(L16(-6), (uint16_t)(di + 4)) - 1) == 0 &&
-            rd16(ds, (uint16_t)(bx + 8)) == drd16(0x0ab6))
-          break;
-        uint32_t nx = rd32(ds, bx);
-        bx = (uint16_t)nx;
-        ds = (uint16_t)(nx >> 16);
-        dwr16(0x0ab8, (uint16_t)(drd16(0x0ab8) + 1));
-        if ((ds | bx) == 0) break;
-      }
-    }
-    dwr16(0x0ac8, (uint16_t)(rd16(L16(-6), (uint16_t)(di + 4)) + 1));
-  }
-L0dac:
-  {
-    uint16_t a = (drd8(0x0791) & 1) == 0 ? 1 : 0;
-    uint16_t w = (uint16_t)(((uint16_t)(a << 8) ^ ((uint16_t)drd8(0x0791) << 8)) & 0x0100);
-    dwr16(0x0790, (uint16_t)(drd16(0x0790) ^ w));
-  }
-  InvalidateRect(drd16(0x0158), 0, 1);
-  (void)call6_1(0x6a68, hwnd);
-  (void)SetFocus(drd16(0x59e6));
-  goto L0e59;
-
-L0dea: /* toggle the filter of the shown message */
-  if ((int16_t)drd16(0x0ab6) < 0) goto L0e59;
-  {
-    uint16_t v = call6_1(0x7646, drd16(0x0ab6));
-    si = v;
-    uint16_t on = filter_bit(v) == 0 ? 1 : 0;
-    const uint16_t a[2] = {si, on};
-    (void)call6(0x8960, a, 2);
-  }
+  redraw_window(window);
+}
+/* The check mark: hide the kind of the shown message, or show it again. */
+static void toggle_filter(uint16_t window)
+{
+  if (shown_number() < 0) return;
+  uint16_t id = CALL16(message_id, g_message_current_index);
+  CALL(set_message_filter, id, !is_filtered(id));
   CALL(set_game_changed, 1);
-  if ((drd8(0x0791) & 8) != 0) CALL(next_tutorial_step);
-L0e41:
-  InvalidateRect(drd16(0x0158), 0, 1);
-  (void)call6_1(0x6a68, hwnd);
-L0e59:
-  ret = 0;
-  goto out;
-L07ba:
-  ret = 1;
-  goto out;
-Ldef:
-  ret = DefWindowProc(hwnd, msg, wParam, lParam);
-out:
+  if ((g_ui_flags_b_maybe & UI_B_TUTORIAL) != 0) CALL(next_tutorial_step);
+  redraw_window(window);
+}
+/* Finds the answer to the shown comment, or the place for a new one. */
+static void look_for_answer(void)
+{
+  uint32_t shown = g_comment_chain;
+  for (uint16_t n = (uint16_t)(g_message_current_index - g_message_count); n != 0; n--) shown = comment_at(shown)->next;
+  uint16_t author = (uint16_t)(comment_at(shown)->from + 1);
+  g_comment_current_index = 0;
+  for (uint32_t own = g_own_comment_list; own != 0; own = comment_at(own)->next) {
+    if (comment_at(own)->to == author && comment_at(own)->about == g_message_current_index) break;
+    g_comment_current_index++;
+  }
+  g_comment_recipient = author;
+}
+/* Starts or ends the writing of comments. */
+static void toggle_writing(uint16_t window)
+{
+  if (is_writing()) CALL(store_edited_comment, STAY);
+  else if (shows_comment()) look_for_answer();
+  else g_comment_recipient = 0;
+  g_ui_flags_b_maybe ^= UI_B_WRITING;
+  redraw_window(window);
+  SetFocus(g_hwnd_msg_comment_edit);
+}
+
+/* ---- The Goto button */
+
+static void post_command(uint16_t command) { PostMessage(g_main_window, WM_COMMAND, command, 0); }
+/* The first click on Goto showed the place: from now on the button reads View. */
+static void offer_view(uint16_t window)
+{
+  g_ui_flags_b_maybe |= UI_B_GOTO_VIEWS;
+  CALL(update_message_controls, window);
+}
+static bool offers_view(void) { return (g_ui_flags_b_maybe & UI_B_GOTO_VIEWS) != 0; }
+/* The planet or fleet was selected: the map comes to it. */
+static void center_map(void)
+{
+  UpdateWindow(g_hwnd_map);
+  SendMessage(g_hwnd_map, WM_CHAR, 'v', 0);
+}
+static void goto_planet(uint16_t window)
+{
+  enum { MSG_QUEUE_DONE = 62, MSG_QUEUE_EMPTY = 63, MSG_AUTO_BUILD_FIRST = 175, MSG_AUTO_BUILD_LAST = 180 /* automatic building has stopped */ };
+  CALL(show_planet, 0, g_message_goto_subject);
+  center_map();
+  int16_t id = CALLS(message_id, g_message_current_index);
+  if (id != MSG_QUEUE_DONE && id != MSG_QUEUE_EMPTY && (id < MSG_AUTO_BUILD_FIRST || id > MSG_AUTO_BUILD_LAST)) return;
+  if (!offers_view()) offer_view(window);
+  else if (g_selection_kind_maybe == KIND_PLANET && g_message_goto_subject == g_selected_object_id_maybe) CALL(production_dialog, 0);
+}
+static void goto_part(void)
+{
+  enum { DS_BROWSED_PART = 9514, CATEGORY_SHIFT = 8, CATEGORY_MASK = 15 };
+  struct PartQuery *browsed = &NEAR_AT(struct PartQuery, DS_BROWSED_PART);
+  browsed->part.category = (uint16_t)(1u << (g_message_goto_subject >> CATEGORY_SHIFT & CATEGORY_MASK));
+  browsed->part.item = (uint8_t)g_message_goto_subject;
+  CALL(check_item_usable, DS_BROWSED_PART);
+  if (g_hwnd_modeless_dialog != 0) {
+    InvalidateRect(g_hwnd_modeless_list_maybe, 0, 1);
+  } else {
+    g_tech_pending_flag_maybe = 1;
+    post_command(IDM_HELP_TECH_BROWSER);
+  }
+}
+static void ask_serial_number(void)
+{
+  enum { NOT_UNIQUE = 2 /* the text of MSGDLG */, COMPUTER_ID_SIZE = 11 };
+  g_msgdlg_text_index = NOT_UNIQUE;
+  uint32_t procedure = MakeProcInstance((uint32_t)FN_MSGDLG, g_app_instance);
+  int16_t accepted = DialogBox(g_app_instance, IDD_SERIAL, g_start_window != 0 ? g_start_window : g_main_window, procedure);
+  FreeProcInstance(procedure);
+  if (accepted == 0) return;
+  if (CALL16(check_registration_key, DS_TEXT_BUFFER, bp_near(SERIAL_AT)) != 0) g_serial_number = BP_LOCAL(uint32_ua, SERIAL_AT);
+  else if (g_serial_number != 0) return;
+  memcpy(g_serial_computer_id, g_computer_id, COMPUTER_ID_SIZE);
+}
+static void goto_map_object(void)
+{
+  uint32_t object = CALL(map_object_by_id, g_message_goto_x);
+  if (object == 0) return;
+  struct NearestHit *hit = &BP_LOCAL(struct NearestHit, HIT_AT);
+  hit->position = FAR_AT(struct MapObject, object)->xy;
+  hit->first_kind = NEAREST_MAP_OBJECTS;
+  CALL(select_place, bp_near(HIT_AT), 0);
+  CALL(scroll_map_to, ARG32(hit->position), 1);
+}
+static void goto_subject(uint16_t window)
+{
+  enum { DS_GOTO_PLACE = 16726, DS_BATTLE_REPORT = 5872 };
+  switch (g_message_goto_kind) {
+    case GOTO_PLANET: goto_planet(window); break;
+    case GOTO_FLEET:
+      CALL(show_fleet, 0, g_message_goto_subject);
+      center_map();
+      break;
+    case GOTO_RESEARCH: post_command(IDM_CMD_RESEARCH); break;
+    case GOTO_PART: goto_part(); break;
+    case GOTO_SHIP_DESIGN: post_command(IDM_CMD_SHIP_DESIGN); break;
+    case GOTO_BATTLE:
+      CALL(select_at_place, DS_GOTO_PLACE);
+      if (offers_view()) CALL(open_battle_viewer, g_message_goto_subject);
+      else offer_view(window);
+      break;
+    case GOTO_RELATIONS: post_command(IDM_CMD_RELATIONS); break;
+    case GOTO_SCORE: post_command(IDM_REPORT_SCORE); break;
+    case GOTO_SERIAL_NUMBER: ask_serial_number(); break;
+    case GOTO_MAP_OBJECT: goto_map_object(); break;
+    case GOTO_BATTLE_LIST:
+      if (g_report_window == 0 || g_report != DS_BATTLE_REPORT) post_command(IDM_REPORT_BATTLES);
+      break;
+    default: break;
+  }
+  tutorial_saw_click();
+}
+/* The button in the middle: Goto or View, Reply on a comment, Done while the player writes. */
+static void press_goto(uint16_t window)
+{
+  if (is_writing() || shows_comment()) toggle_writing(window);
+  else goto_subject(window);
+}
+
+/* ---- The window procedure. The cases answer whether they handled the message. */
+
+static bool on_key(uint16_t window, uint16_t key)
+{
+  if (key == VK_DOWN || key == VK_UP) {
+    step_message(window, key == VK_DOWN);
+    return true;
+  }
+  if (is_writing()) return false;
+  if (key == VK_HOME || key == VK_END) {
+    g_message_current_index = key == VK_HOME ? NO_MESSAGE : all_messages();
+    step_message(window, key == VK_HOME);
+  }
+  return true;
+}
+static bool on_button(uint16_t window, uint16_t control, uint16_t notification)
+{
+  if (notification != BN_CLICKED) return false;
+  SetFocus(g_main_window);
+  if (control == g_hwnd_msg_prev_button) {
+    step_message(window, false);
+  } else if (control == g_hwnd_msg_next_button) {
+    step_message(window, true);
+  } else if (control == g_hwnd_msg_delete_button) {
+    CALL(store_edited_comment, DELETE_COMMENT);
+    show_new_text(window);
+  } else if (control == g_hwnd_msg_goto_button) {
+    press_goto(window);
+  } else {
+    return false;
+  }
+  return true;
+}
+static void on_click(uint16_t window, int16_t x, int16_t y)
+{
+  uint16_t spot = CALL16(hit_test_message_window, x, y);
+  if (spot == SPOT_CHECK_MARK) toggle_filter(window);
+  if (spot == SPOT_MAGNIFIER) toggle_show_filtered(window);
+  if (spot == SPOT_ENVELOPE) toggle_writing(window);
+}
+static bool hand_over_spot(uint16_t window)
+{
+  GetCursorPos(bp_far(CURSOR_AT));
+  ScreenToClient(window, bp_far(CURSOR_AT));
+  if (CALL16(hit_test_message_window, ARG32(BP_LOCAL(uint32_ua, CURSOR_AT))) == SPOT_NOTHING) return false;
+  SetCursor(g_cursor_hot_spot);
+  return true;
+}
+static void limit_size(MINMAXINFO16 *limits)
+{
+  enum { WIDTH_BESIDE_FRAME = 99, HEIGHT_BESIDE_TEXT = 22 };
+  limits->ptMinTrackSize.x = (int16_t)(2 * (g_frame_width + WIDTH_BESIDE_FRAME));
+  limits->ptMinTrackSize.y = (int16_t)(((int16_t)(g_text_line_height * 13) >> 1) + HEIGHT_BESIDE_TEXT);
+}
+
+/* MESSAGEWNDPROC: the window with the messages of the turn.
+ * Tag: 6:0x0000 MESSAGEWNDPROC, FAR PASCAL (window, message, wParam, lParam); DX:AX. Keys: up, down, Home and End; Return = the Goto button, + = the
+ * check mark, - = the magnifying glass. */
+DECOMP(6, 0x0000, MESSAGEWNDPROC, FAR_PASCAL)
+uint32_t MESSAGEWNDPROC(uint16_t window, uint16_t message, uint16_t wParam, uint32_t lParam)
+{
+  FRAME_ENTER_REGS(WINDOW_FRAME, 2);
+  uint32_t answer = 0;
+  bool handled = true;
+  switch (message) {
+    case WM_CREATE: create_controls(window); break;
+    case WM_SIZE:
+      place_controls((int16_t)FP_OFF(lParam), (int16_t)FP_SEG(lParam));
+      handled = false;
+      break;
+    case WM_PAINT: paint_message_window(window); break;
+    case WM_ERASEBKGND:
+      GetClientRect(window, bp_far(CLIENT_AT));
+      FillRect(wParam, bp_far(CLIENT_AT), g_brush_btnface);
+      answer = 1;
+      break;
+    case WM_CTLCOLOR:
+      handled = FP_OFF(lParam) == g_hwnd_msg_long_edit;
+      if (handled) {
+        SetBkColor(wParam, g_color_btnface);
+        answer = g_brush_btnface;
+      }
+      break;
+    case WM_SETCURSOR:
+      handled = hand_over_spot(window);
+      answer = 1;
+      break;
+    case WM_GETMINMAXINFO:
+      limit_size(FAR_AT(MINMAXINFO16, lParam));
+      handled = false;
+      break;
+    case WM_KEYDOWN: handled = on_key(window, wParam); break;
+    case WM_CHAR:
+      if (wParam == VK_RETURN) press_goto(window);
+      if (wParam == '+') toggle_filter(window);
+      if (wParam == '-' && filters_something()) toggle_show_filtered(window);
+      break;
+    case WM_COMMAND: handled = on_button(window, FP_OFF(lParam), FP_SEG(lParam)); break;
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDBLCLK: on_click(window, (int16_t)FP_OFF(lParam), (int16_t)FP_SEG(lParam)); break;
+    default: handled = false; break;
+  }
+  if (!handled) answer = DefWindowProc(window, message, wParam, lParam);
   FRAME_LEAVE();
-  return ret;
+  return answer;
 }

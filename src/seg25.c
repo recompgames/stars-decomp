@@ -38,7 +38,7 @@ enum {
 
 static struct ShipDesign *shown_design(void) { return FAR_AT(struct ShipDesign, g_design_shown); }
 static struct ShipDesign *edited_design(void) { return &NEAR_AT(struct ShipDesign, DS_EDITED_DESIGN); }
-static const struct HullRecord *hull_record(uint16_t hull) { return FAR_AT(struct HullRecord, CALL(kind4000_400_record, hull)); }
+static const struct HullRecord *hull_record(uint16_t hull) { return FAR_AT(struct HullRecord, CALL(hull_by_number, hull)); }
 static uint16_t slot_place(int16_t slot) { return (uint16_t)(DS_SLOT_PLACES + slot * (int16_t)sizeof(RectUA)); }
 static uint16_t control(uint16_t window, uint16_t id) { return GetDlgItem(window, (int16_t)id); }
 static void show_control(uint16_t window, uint16_t id, int16_t how) { ShowWindow(control(window, id), how); }

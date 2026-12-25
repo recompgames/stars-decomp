@@ -29,6 +29,7 @@ static int hconv(int conv) {
   }
 }
 
+unsigned difftest_scratch_regs;
 #define DT_FLAG_MASK 0x0CD5u /* CF PF AF ZF SF DF OF, compared for REGISTER functions */
 
 /* ---- registry ---- */
@@ -644,6 +645,7 @@ static DtResult run_once(const Snap *snap, uint16_t seg, uint16_t off, int conv,
         {"DX", offsetof(Regs16, dx)}, {"SI", offsetof(Regs16, si)}, {"DI", offsetof(Regs16, di)},
         {"BP", offsetof(Regs16, bp)}, {"DS", offsetof(Regs16, ds)}, {"ES", offsetof(Regs16, es)}};
     for (size_t i = 0; i < sizeof rn / sizeof rn[0]; i++) {
+      if (difftest_scratch_regs & (1u << i)) continue;
       uint16_t a = *(uint16_t *)((char *)&oreg + rn[i].o), b = *(uint16_t *)((char *)&dreg + rn[i].o);
       if (a != b) {
         r.status = DT_FAIL;
@@ -651,7 +653,7 @@ static DtResult run_once(const Snap *snap, uint16_t seg, uint16_t off, int conv,
         goto cmp_done;
       }
     }
-    if ((oreg.flags & DT_FLAG_MASK) != (dreg.flags & DT_FLAG_MASK)) {
+    if (!(difftest_scratch_regs & DT_REG_FLAGS) && (oreg.flags & DT_FLAG_MASK) != (dreg.flags & DT_FLAG_MASK)) {
       r.status = DT_FAIL;
       snprintf(r.msg, sizeof r.msg, "FLAGS differ (mask 0x%04x): expected 0x%04x, actual 0x%04x", DT_FLAG_MASK,
                oreg.flags & DT_FLAG_MASK, dreg.flags & DT_FLAG_MASK);
@@ -905,7 +907,10 @@ static const DtEntry *lookup_sel(uint16_t sel, uint16_t off) {
  * active (rt_sp == 0), so a handler that calls back into C starts a fresh frame
  * at the emulator's SP. When a C frame is active the callee starts below it
  * (the call SP), at any depth, so it cannot overwrite the frame's locals. */
+static unsigned g_emulated_calls;
+unsigned difftest_emulated_calls(void) { return g_emulated_calls; }
 static uint32_t call_emulated(uint16_t sel, uint16_t off, int conv, const uint16_t *args, int nargs) {
+  if (g_diverted != 0 && g_emulated_calls++ < 10) fprintf(stderr, "C called original code at %04x:%04x\n", sel, off);
   uint16_t sv_sp = rt_sp, sv_call = harness_get_call_sp();
   uint32_t ret;
   uint16_t buffer;
@@ -1021,7 +1026,7 @@ uint32_t rt_call_orig(unsigned seg, unsigned off, int conv, int nargs, ...) {
  * A CDECL callee leaves its arguments to the caller, so the thunk's plain RETF is exactly the
  * return. FAR_PASCAL entries are window and dialog procedures that only the Win16 runtime calls,
  * and functions shorter than 5 bytes cannot hold the jump: both keep running as original code. */
-#define DIVERT_MAX 512
+#define DIVERT_MAX 1024 /* difftest_divert_decomp stops the program when the registry is larger */
 static const DtEntry *g_divert[DIVERT_MAX];
 static unsigned g_divert_calls;
 
@@ -1047,17 +1052,22 @@ static void divert_handler(HCall *c) {
 unsigned difftest_divert_calls(void) { return g_divert_calls; }
 
 /* The C runtime's start and exit functions end the program, and _setjmp and longjmp work on the stack pointer of the
- * emulator: inside a run they stay original code. */
+ * emulator, and setargv (0x0ee2) leaves argv on the stack by returning with a lower SP: inside a run they stay original code. */
 static bool keeps_original(uint16_t off) {
-  return off == 0x001a || off == 0x01a3 || off == 0x01b1 || off == 0x0800 || off == 0x0825;
+  return off == 0x001a || off == 0x01a3 || off == 0x01b1 || off == 0x0800 || off == 0x0825 || off == 0x0ee2;
 }
 
 int difftest_divert_decomp(void) {
   int n = 0;
   g_divert_calls = 0;
   memset(g_divert, 0, sizeof g_divert);
+  g_emulated_calls = 0;
   load_csv();
-  for (unsigned i = 0; i < dt_registry_count && i < DIVERT_MAX; i++) {
+  if (dt_registry_count > DIVERT_MAX) {
+    fprintf(stderr, "difftest_divert_decomp: %u functions, room for %d\n", (unsigned)dt_registry_count, DIVERT_MAX);
+    abort();
+  }
+  for (unsigned i = 0; i < dt_registry_count; i++) {
     const DtEntry *e = difftest_lookup(dt_registry[i].seg, dt_registry[i].off);
     const Fn *f;
     uint32_t th;

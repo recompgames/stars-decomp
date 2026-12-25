@@ -1337,7 +1337,7 @@ void route_fleet_from_planet(uint32_t fleet, uint32_t planet)
     /* the other planet's starbase design (index: the low nibble of its byte +0x2c) must have a hull entry */
     uint32_t sbd = MK_FP(drd16((uint16_t)(rd16(seg, (uint16_t)(off + 2)) * 4 + 0x10e)), drd16((uint16_t)(rd16(seg, (uint16_t)(off + 2)) * 4 + 0x10c)));
     uint16_t hull = rd16(FP_SEG(sbd), (uint16_t)(FP_OFF(sbd) + (uint16_t)((rd8(os, (uint16_t)(oo + 0x2c)) & 0x0f) * 0x8d)));
-    uint32_t entry = CALL(kind4000_400_record, hull);
+    uint32_t entry = CALL(hull_by_number, hull);
     if (rd16(FP_SEG(entry), (uint16_t)(FP_OFF(entry) + 0x34)) != 0) {
       speed = 9;
       for (;;) {

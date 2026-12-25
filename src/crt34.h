@@ -156,7 +156,7 @@ static __attribute__((unused)) Fp80 crt_pow_34_0d84(Fp80 base, Fp80 expo)
  * Not modelled (the run stops): an operand that is not finite or is 2^27 or more, two zeros, a processor type below 3. */
 static __attribute__((unused)) uint16_t trig_enter(Fp80 operand, uint16_t store_at)
 {
-  if ((pow_se(operand) & 0x7fff) >= 0x401a || g_DAT_1110_1df0 < 3) {
+  if ((pow_se(operand) & 0x7fff) >= 0x401a || g_crt_fpu_type < 3) {
     fprintf(stderr, "segment 34 sin, cos, atan2: operand or processor type is not modelled\n");
     abort();
   }

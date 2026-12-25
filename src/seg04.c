@@ -1,4425 +1,2986 @@
 /* Decompiled code segment 4 (NE segment 4, selector 0x0020).
- * Original: stars26i.exe. Oracle: the original machine code, diffed by
- * tests/scenarios/test_seg04.c; Ghidra's pseudo-C in re/decomp/seg04 is only a reading aid.
+ * Original: stars26i.exe. Oracle: the original machine code, diffed by tests/scenarios/test_seg04.c.
  *
- * Segment 4 is the main window of the game (FRAMEWNDPROC and its handlers), the title window
- * (TITLEWNDPROC), the host dialogs and the file/menu helpers:
- *   4:0x0000  register_window_classes: register the eleven window classes of the program
- *   4:0x02ca  update_caption_and_panels: the main window caption, then create or invalidate the panels
- *   4:0x0528  FRAMEWNDPROC, the main window procedure
- *   4:0x143a  drag_divider_bars: draw and limit the divider bars while a divider is dragged
- *   4:0x18b0  hit_test_dividers: which divider squares a point is on, and the cursor for it
- *   4:0x197a  sync_selected_object: keep the selected-object record in step with the game
- *   4:0x1af2  encode_serial: encode a key and a registration serial as a text string
- *   4:0x1c78  decode_serial: the inverse of encode_serial, with its checks
- *   4:0x1e5e  select_home_object: select the current player's home planet, else first fleet
- *   4:0x1f40  frame_on_command: the WM_COMMAND handler of the main window
- *   4:0x379a  update_main_menu: the recent-games list and the enabled / checked menu items
- *   4:0x39f8  run_computer_player_turns: once per turn, run the turns of the flagged players
- *   4:0x3b30  get_main_submenu: GetSubMenu of the main menu, skipping a maximised child's system menu
- *   4:0x3b66  open_game_file: choose (GetOpenFileName) and load a game file
- *   4:0x3ecc  check_game_file: is this a good game file of the right version
- *   4:0x4090  run_host_mode: the host-mode dialog loop
- *   4:0x41f8  paint_host_player_list: paint the player list of the host-mode dialog
- *   4:0x451c  refresh_turn_states_as_host: refresh_turn_states with no current player
- *   4:0x4580  refresh_turn_states: the turn-file state of every player
- *   4:0x467c  HOSTMODEDIALOG, the host-mode dialog procedure
- *   4:0x4cec  HOSTOPTIONSDIALOG, the host options dialog procedure
- *   4:0x4db8  host_options_paint_nop: an empty function (RETF)
- *   4:0x4dba  host_timer_proc: the timer procedure of host mode
- *   4:0x4fd6  get_normal_window_rect: GetWindowPlacement's normal rectangle as left, top, width, height
- *   4:0x500c  format_window_state: format a window's state letter and rectangle
- *   4:0x506c  save_settings: write the settings to the INI file
- *   4:0x5d98  layout_panels: lay out the child windows of the main window
- *   4:0x60f6  TITLEWNDPROC, the title window procedure
- * Names: the export names FRAMEWNDPROC, HOSTMODEDIALOG, HOSTOPTIONSDIALOG and TITLEWNDPROC are kept;
- * Ghidra's other names are all generic (FUN_1018_<off>), so the C names describe what each function
- * does (CONVENTIONS rule f). host_options_paint_nop is a placeholder for an empty function. The old
- * fn_04_<off> names are kept as aliases in the comment above each function.
- *
- * Every function that calls anything mirrors its original frame (CONVENTIONS rule d): FRAME_ENTER_REGS(n,
- * pushes) with n the ENTER size (or 0 after PUSH BP; MOV BP,SP) and one push for each PUSH SI / PUSH DI.
- * Leaves that never expose a stack address use ordinary C locals. Near calls inside the segment are
- * PUSH CS; CALL near, i.e. far calls with a 4-byte return address; a callee that mirrors a frame is
- * reached through rt_call_far. The callees in other segments that are not decompiled yet: CALL_ORIG
- * (CDECL: the arguments in declaration order, i.e. the last one pushed first). */
-#include <stdio.h>
-#include <stdlib.h>
+ * The main window of the game (FRAMEWNDPROC) with its menu, its panes and the dividers between them, the title window (TITLEWNDPROC), the host mode
+ * dialogs, opening game files, and the ini file with the settings. */
 #include <string.h>
 
-#include "src/stars.h"
+#include "src/pane.h"
+#include "src/report.h"
 
-static inline uint8_t rd8(uint16_t seg, uint16_t off) { return *(uint8_t *)LIN(MK_FP(seg, off)); }
-static inline void wr8(uint16_t seg, uint16_t off, uint8_t v) { *(uint8_t *)LIN(MK_FP(seg, off)) = v; }
-static inline uint16_t rd16(uint16_t seg, uint16_t off) {
-  uint16_t v;
-  memcpy(&v, LIN(MK_FP(seg, off)), 2);
-  return v;
-}
-static inline void wr16(uint16_t seg, uint16_t off, uint16_t v) { memcpy(LIN(MK_FP(seg, off)), &v, 2); }
-static inline uint32_t rd32(uint16_t seg, uint16_t off) {
-  uint32_t v;
-  memcpy(&v, LIN(MK_FP(seg, off)), 4);
-  return v;
-}
-static inline void wr32(uint16_t seg, uint16_t off, uint32_t v) { memcpy(LIN(MK_FP(seg, off)), &v, 4); }
-/* DGROUP (DS) bytes, words and dwords. */
-static inline uint8_t drd8(uint16_t off) { return rd8(MEM_SEL_DGROUP, off); }
-static inline void dwr8(uint16_t off, uint8_t v) { wr8(MEM_SEL_DGROUP, off, v); }
-static inline uint16_t drd16(uint16_t off) { return rd16(MEM_SEL_DGROUP, off); }
-static inline void dwr16(uint16_t off, uint16_t v) { wr16(MEM_SEL_DGROUP, off, v); }
-static inline uint32_t drd32(uint16_t off) { return rd32(MEM_SEL_DGROUP, off); }
-static inline void dwr32(uint16_t off, uint32_t v) { wr32(MEM_SEL_DGROUP, off, v); }
-static inline uint32_t dsfp(uint16_t off) { return MK_FP(MEM_SEL_DGROUP, off); }
+/* Strings and tables in DGROUP. */
+enum {
+  DS_GAME_NAME = 144, DS_CLASS_FRAME = 406, DS_CLASS_SCANNER = 418, DS_CLASS_MINES = 428, DS_CLASS_PLANET = 438, DS_CLASS_MESSAGES = 450, DS_CLASS_POPUP = 464,
+  DS_CLASS_BROWSER = 476, DS_CLASS_TITLE = 490, DS_CLASS_REPORT = 502, DS_CLASS_TOOLBAR = 514, DS_CLASS_TOOLTIP = 522, DS_INITIAL_DIRECTORY = 530,
+  DS_MENU = 804, DS_TURN_SUFFIX = 814 /* ".m%d" */, DS_PLAYER_CAPTION = 819, DS_HOST_CAPTION = 844, DS_FIRST_TITLE = 872, DS_FIRST_TURN = 879 /* "m1" */,
+  DS_LEGEND_FORT = 890 /* "|" */, DS_LEGEND_STARBASE = 892 /* "+" */, DS_LEGEND_PLAYER = 894 /* "2" */, DS_FORT = 896 /* "|" */, DS_STARBASE = 898 /* "+" */,
+  DS_FORCE_CAPTION = 900, DS_FIRST_ORDERS = 907 /* ".x1" */, DS_WAITING = 911, DS_CLOSED_TITLE = 934, DS_HST_BEFORE = 941 /* "hst" */, DS_HST_AFTER = 945,
+  DS_HOST_TITLE = 949, DS_ONLY_STATE = 956 /* " %s" */, DS_HOST_PLACE = 962, DS_HOST_FORCE_CAPTION = 966, DS_PLURAL = 973 /* "s" */, DS_LONG_HEX = 975, DS_FILE_AND_PLAYER = 979 /* "%s,%d" */, DS_REGISTERED_COMPUTER_ID = 21378,
+  DS_BUTTON = 998, DS_BIG_TITLE = 1005, DS_RIGHTS = 1012, DS_STANDARD_RACE = 3554, DS_RACE_PASSWORD = 5172, DS_RACE_FILE_NAME = 5188,
+  DS_CHOSEN_RACE = 20916, DS_BLOCK_DATA = 19890, DS_GAME_FILE_NAME = 22372, DS_SELECTION = 19316, DS_SELECTED_ID = 19320, DS_SELECTED_FLEET_ID = 19334,
+  DS_GOTO_PLACE = 19312
+};
+enum { DIVIDER = 8 /* pixels between the panes */, DIVIDER_X = 1, DIVIDER_Y1 = 2, DIVIDER_Y2 = 4, LEFT_LEAST = 198, LEFT_MOST = 396, TOOLBAR_HEIGHT = 36 };
+enum { NO_FILE_ERROR = 0xffff, CANNOT_OPEN_TURN = 27, NEW_TURN_IS_THERE = 694, ALREADY_HOSTED = 98, FORCE_TURNS = 1312 };
+/* Messages that the game sends to its main window, and those that the runtime has no name for. */
+enum { MSG_START = 1124, MSG_HOST_MODE = 1125, MSG_RESTART_YEAR = 1126, WM_WININICHANGE = 26, WM_QUERYNEWPALETTE = 783, WM_PALETTECHANGED = 785 };
+enum { HELP_CONTEXT = 1, HELP_CONTENTS = 3, HELP_HOST_MODE = 1088, SM_CXSCREEN = 0, SM_CYSCREEN = 1 };
+enum { YES_OR_NO = MB_TASKMODAL | MB_ICONQUESTION | MB_YESNO, YES_NO_OR_CANCEL = MB_TASKMODAL | MB_ICONQUESTION | MB_YESNOCANCEL };
+enum { GAME_ONE_PERSON = 4, GAME_TUTORIAL = 8 }; /* g_game_flags */
+enum { ORDERS_FILE = 1, HOST_FILE = 2, TURN_FILE = 3, MARK_IN_USE = 1, MARK_TURNED_IN = 2, MARK_COMPUTER = 8, OPEN_READ = 32 }; /* open_player_file, change_file_mark */
+enum { ID_HELP = 118 };
+enum { MENU_FILE, MENU_VIEW, MENU_REPORT = 4, MENU_HELP = 5, VIEW_ZOOM = 3, VIEW_LAYOUT = 4 };
+enum { IDM_RECENT_GAME = 4300, RECENT_GAMES = 9, RECENT_NAME_SIZE = 256 };
 
-/* Stack locals of the current frame, at the original BP offsets. */
-#define L8(o) BP_LOCAL(uint8_t, (o))
-#define L16(o) BP_LOCAL(uint16_ua, (o))
-#define L32(o) BP_LOCAL(uint32_ua, (o))
-/* A far pointer to the stack local at BP + o (SS = DGROUP at every call), and its near offset. */
-static inline uint32_t bpfp(int16_t o) { return MK_FP(rt_ss, (uint16_t)(rt_bp + o)); }
-static inline uint16_t bpoff(int16_t o) { return (uint16_t)(rt_bp + o); }
-/* PUSH word / dword on the emulated stack (the variable arguments of _wsprintf and the like). */
-static inline void pushw(uint16_t v) {
-  rt_sp = (uint16_t)(rt_sp - 2);
-  wr16(rt_ss, rt_sp, v);
+static inline bool has_planet_table(void) { return (g_planet_table | g_planet_table_segment_maybe) != 0; }
+static inline bool has_player(void) { return g_current_player != NO_PLAYER; }
+static inline bool is_playing(void) { return g_game_id != 0 && has_player(); }
+static inline bool is_tutorial(void) { return (g_ui_flags_b_maybe & UIB_TUTORIAL) != 0; }
+static inline bool is_for_one_person(void) { return (g_game_flags & GAME_ONE_PERSON) != 0; }
+static inline bool has_game_file(void) { return NEAR_AT(uint8_t, DS_GAME_FILE_NAME) != 0; }
+static inline bool starts_with(uint16_t option) { return (STARTUP_OPTIONS & option) != 0; }
+static inline void set_selection_to_restore(uint16_t kind) {
+  STARTUP_OPTIONS = (uint16_t)((STARTUP_OPTIONS & ~STARTUP_SELECTION_MASK) | kind << STARTUP_SELECTION_SHIFT);
 }
-static inline void pushd(uint32_t v) {
-  pushw((uint16_t)(v >> 16));
-  pushw((uint16_t)v);
+static inline uint8_t with_bits(uint8_t flags, uint8_t bits, bool on) { return (uint8_t)(on ? flags | bits : flags & ~bits); }
+static inline bool is_down(uint16_t key) { return (int16_t)GetAsyncKeyState(key) < 0; }
+static inline void copy_text(uint16_t to, uint16_t from) { strcpy(LINN(to), LINN(from)); }
+static inline void add_text(uint16_t to, uint16_t from) { strcat(LINN(to), LINN(from)); }
+
+/* _wsprintf with the arguments as words in the order of memory. The second one takes a text of the game as the format and writes to the text
+ * buffer; the original pushes the arguments before it looks the text up. */
+static void push_words(uint16_t count, const uint16_t *words) {
+  while (count != 0) push16(words[--count]);
 }
-static inline void popw(uint16_t n) { rt_sp = (uint16_t)(rt_sp + 2 * n); }
-/* The call (seg 4, off) of a function of this segment with nw argument words (PUSH CS; CALL near). */
-static inline uint32_t call4(uint16_t off, const uint16_t *a, uint16_t nw) {
-  return rt_call_far(MK_FP(SEG_SEL(4), off), FAR_CDECL, a, nw);
+static uint16_t print_words(uint32_t out, uint32_t format, uint16_t count, const uint16_t *words) {
+  push_words(count, words);
+  uint16_t length = (uint16_t)_wsprintf(out, format, MK_FP(rt_ss, rt_sp));
+  drop_words(count);
+  return length;
 }
-/* Segment 22 (the turn generation, src/seg22.c): 22:0x0000 mirrors a frame, so it is reached through rt_call_far. */
-static inline uint32_t call22(uint16_t off, const uint16_t *a, uint16_t nw) {
-  return rt_call_far(MK_FP(SEG_SEL(22), off), FAR_CDECL, a, nw);
+static uint16_t print_text_words(uint16_t number, uint16_t count, const uint16_t *words) {
+  push_words(count, words);
+  uint16_t format = game_text(number);
+  uint16_t length = (uint16_t)_wsprintf(ds_far(DS_TEXT_BUFFER), ds_far(format), MK_FP(rt_ss, rt_sp));
+  drop_words(count);
+  return length;
+}
+#define WORDS(...) (uint16_t)(sizeof((const uint16_t[]){__VA_ARGS__}) / sizeof(uint16_t)), (const uint16_t[]){__VA_ARGS__}
+#define PRINT(out, format, ...) print_words((out), (format), WORDS(__VA_ARGS__))
+#define PRINT_TEXT(number, ...) print_text_words((number), WORDS(__VA_ARGS__))
+
+/* Run a dialog of the game over a window. */
+static uint16_t run_dialog(uint32_t procedure, uint16_t template, uint16_t parent) {
+  uint32_t instance = MakeProcInstance(procedure, g_app_instance);
+  uint16_t answer = (uint16_t)DialogBox(g_app_instance, template, parent, instance);
+  FreeProcInstance(instance);
+  return answer;
+}
+static void send_game_loaded(void) { SendMessage(g_main_window, WM_COMMAND, CMD_GAME_LOADED, 0); }
+static void enable_control(uint16_t window, uint16_t id, bool on) { EnableWindow(GetDlgItem(window, (int16_t)id), on); }
+static void repaint(uint16_t window) { InvalidateRect(window, 0, true); }
+/* The background of a window or dialog in the colour of the buttons. */
+static void paint_background(uint16_t window, uint16_t dc, int16_t client_at) {
+  GetClientRect(window, bp_far(client_at));
+  FillRect(dc, bp_far(client_at), g_brush_btnface);
 }
 
-/* host_options_paint_nop: 4:0x4db8 (Ghidra FUN_1018_4db8, alias fn_04_4db8).
- * 1 byte: RETF. The caller 4:0x4cec (HOSTOPTIONSDIALOG) calls it and
- * ignores AX. The name is a placeholder: the function does nothing, and only its one call site (the
- * WM_PAINT case of HOSTOPTIONSDIALOG) gives it a meaning. */
+/* Read the turn file of a player, in place of the game that is open. Its extension is made in the frame at BP + extension_at. */
+static bool open_turn_of(uint16_t player, int16_t extension_at) {
+  print_int(bp_far(extension_at), g_fmt_player_number, (uint16_t)(player + 1));
+  CALL(close_game);
+  return CALL16(load_game, DS_GAME_FILE_NAME, bp_near(extension_at)) != 0;
+}
+static void say_turn_cannot_be_opened(void) { CALL(show_message, CANNOT_OPEN_TURN, MB_ICONHAND); }
+
+/* The title window, which covers the screen. */
+static void open_title_window(uint16_t title) {
+  int16_t width = (int16_t)GetSystemMetrics(SM_CXSCREEN);
+  int16_t height = (int16_t)GetSystemMetrics(SM_CYSCREEN);
+  g_start_window = CreateWindow(ds_far(DS_CLASS_TITLE), ds_far(title), WS_POPUP | WS_VISIBLE, 0, 0, width, height, g_main_window, 0, g_app_instance, 0);
+  g_title_window_done = 0;
+}
+static void close_title_window(void) {
+  if (g_title_window_done != 0) return;
+  g_title_window_done = 1;
+  DestroyWindow(g_start_window);
+  g_start_window = 0;
+}
+
+/* Let the computer players play, then generate the turn. */
+static void make_turn(void) {
+  CALL(run_computer_player_turns);
+  CALL(generate_turn);
+}
+static void show_progress_if_wanted(void) {
+  if ((g_ui_flags_d_maybe & UID_SHOW_PROGRESS) != 0) CALL(open_progress_window);
+}
+
+/* Make the game an icon and look every ten seconds whether there is something to do; the first look is at once. */
+static void start_waiting(uint16_t what_for) {
+  enum { TEN_SECONDS = 10000 };
+  ShowWindow(g_main_window, SW_SHOWMINIMIZED);
+  g_timer_id = SetTimer(0, what_for, TEN_SECONDS, g_timer_proc);
+  g_timer_state = what_for;
+  const uint16_t words[] = {0, 0, g_timer_id, 0, 0};
+  rt_call_far((uint32_t)FN_host_timer_proc, FAR_PASCAL, words, sizeof words / sizeof words[0]);
+}
+/* Nobody may see a game twice as its host: mark the host's file, unless it is write protected. */
+static void mark_host_file(bool in_use) {
+  if ((g_ui_flags_c_maybe & UIC_WRITE_PROTECTED) == 0) CALL(change_file_mark, HOST_FILE, PLAYER_INDEX_HOST, MARK_IN_USE, in_use);
+}
+
+/* host_options_paint_nop: paint the dialog of the host options, which has nothing to paint.
+ * Tag: 4:0x4db8 FUN_1018_4db8, FAR CDECL (window, dc, a word that is always -1); no result. The original is a single RETF. */
 DECOMP(4, 0x4db8, host_options_paint_nop, FAR_CDECL)
 void host_options_paint_nop(void)
 {
 }
 
-/* get_main_submenu: 4:0x3b30 (Ghidra FUN_1018_3b30, alias fn_04_3b30).
- * 53 bytes. PUSH BP; MOV BP,SP; PUSH SI. FAR CDECL (hwnd [BP+6],
- * pos [BP+8]). Returns the pop-up menu GetSubMenu(GetMenu(hwnd), pos + 1) when the window DS:0x152
- * exists and is maximised (the system-menu icon of the maximised child is item 0), else
- * GetSubMenu(GetMenu(hwnd), pos). AX only. */
+/* get_main_submenu: one of the pop-up menus of the menu bar.
+ * Tag: 4:0x3b30 FUN_1018_3b30, FAR CDECL (window, position); AX = the menu.
+ * A maximized child window would put its system menu in front of the others. */
 DECOMP(4, 0x3b30, get_main_submenu, FAR_CDECL)
 uint16_t get_main_submenu(uint16_t hwnd, int16_t pos)
 {
   FRAME_ENTER_REGS(0, 1);
-  uint16_t si;
-  if (drd16(0x0152) != 0 && IsZoomed(drd16(0x0152)) != 0)
-    si = 1;
-  else
-    si = 0;
-  uint16_t menu = GetMenu(hwnd);
-  uint16_t r = GetSubMenu(menu, (int16_t)(uint16_t)(si + (uint16_t)pos));
+  uint16_t before = g_hwnd_zoomable_window_maybe != 0 && IsZoomed(g_hwnd_zoomable_window_maybe) != 0;
+  uint16_t menu = GetSubMenu(GetMenu(hwnd), (int16_t)(before + (uint16_t)pos));
   FRAME_LEAVE();
-  return r;
+  return menu;
 }
+static uint16_t view_menu(void) { return CALL16(get_main_submenu, g_main_window, MENU_VIEW); }
 
-/* get_normal_window_rect: 4:0x4fd6 (Ghidra FUN_1018_4fd6, alias fn_04_4fd6).
- * 54 bytes. ENTER 0x16,0; PUSH DI; PUSH SI. FAR CDECL (hwnd [BP+6],
- * rect [BP+8], a near pointer to 4 words). GetWindowPlacement into a WINDOWPLACEMENT at BP-0x16
- * (length 0x16), copies its rcNormalPosition (BP-8, 8 bytes) to DS:rect and turns it into
- * (left, top, width, height). Returns nothing (AX is left over; the caller 4:0x500c overwrites it). */
+/* get_normal_window_rect: where a window is when it is neither maximized nor an icon.
+ * Tag: 4:0x4fd6 FUN_1018_4fd6, FAR CDECL (window, near pointer for left, top, width and height); no result. */
 DECOMP(4, 0x4fd6, get_normal_window_rect, FAR_CDECL)
 void get_normal_window_rect(uint16_t hwnd, uint16_t rect)
 {
-  FRAME_ENTER_REGS(0x16, 2);
-  L16(-0x16) = 0x16;
-  (void)GetWindowPlacement(hwnd, bpfp(-0x16));
-  /* MOVSD x2 from SS:[BP-8] to DS:[rect] */
-  for (uint16_t k = 0; k < 8; k++) dwr8((uint16_t)(rect + k), rd8(rt_ss, bpoff((int16_t)(-8 + k))));
-  dwr16((uint16_t)(rect + 4), (uint16_t)(drd16((uint16_t)(rect + 4)) - drd16(rect)));
-  dwr16((uint16_t)(rect + 6), (uint16_t)(drd16((uint16_t)(rect + 6)) - drd16((uint16_t)(rect + 2))));
+  enum { FRAME = 22, PLACEMENT_AT = -22 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  BP_LOCAL(WINDOWPLACEMENT16, PLACEMENT_AT).length = sizeof(WINDOWPLACEMENT16);
+  GetWindowPlacement(hwnd, bp_far(PLACEMENT_AT));
+  RectUA *place = &NEAR_AT(RectUA, rect);
+  *place = BP_LOCAL(WINDOWPLACEMENT16, PLACEMENT_AT).rcNormalPosition;
+  place->right = (int16_t)(place->right - place->left);
+  place->bottom = (int16_t)(place->bottom - place->top);
   FRAME_LEAVE();
 }
 
-/* format_window_state: 4:0x500c (Ghidra FUN_1018_500c, alias fn_04_500c).
- * 95 bytes. ENTER 0xa,0; PUSH SI. FAR CDECL (unused [BP+6], hwnd
- * [BP+8]). Formats the window state into the DS:0x5866 text buffer: letter 'M' when the window is
- * maximised, else 'R' (normal) or 'I' (iconic) (IsIconic 0 gives 0x52, else 0x49), then the rectangle
- * of 4:0x4fd6 (left, top, width, height) and the format string 0x30c of 8:0x8df4, as
- * _wsprintf(DS:0x5866, fmt, letter, left, top, width, height) (the letter word is sign-extended,
- * CBW). AX of the function is the _wsprintf result. */
+enum { WINDOW_STATE_FORMAT = 780 /* "%c%04d%04d%04d%04d" */, MAXIMIZED = 'M', NORMAL = 'R', ICONIC = 'I' };
+
+/* format_window_state: write the state and the place of a window as the ini file keeps them.
+ * Tag: 4:0x500c FUN_1018_500c, FAR CDECL (not used, window); AX = the length of the text in g_text_buffer. */
 DECOMP(4, 0x500c, format_window_state, FAR_CDECL)
 uint16_t format_window_state(uint16_t unused, uint16_t hwnd)
 {
-  FRAME_ENTER_REGS(0xa, 1);
+  enum { FRAME = 10, PLACE_AT = -10 };
+  FRAME_ENTER_REGS(FRAME, 1);
   (void)unused;
-  uint8_t letter;
-  if (IsZoomed(hwnd) != 0)
-    letter = 0x4d;
-  else
-    letter = (uint8_t)(IsIconic(hwnd) == 0 ? 0x52 : 0x49);
-  L8(-1) = letter;
-  uint16_t a[2] = {hwnd, bpoff(-0xa)};
-  (void)call4(0x4fd6, a, 2);
-  pushd(L32(-6));
-  pushd(L32(-0xa));
-  pushw((uint16_t)(int16_t)(int8_t)L8(-1)); /* MOV AL,[BP-1]; CBW; PUSH AX */
-  uint16_t fmt = CALL16(string_by_number, 0x030c);
-  int16_t r = _wsprintf(dsfp(0x5866), dsfp(fmt), MK_FP(rt_ss, rt_sp));
-  popw(6);
+  uint16_t state = MAXIMIZED;
+  if (IsZoomed(hwnd) == 0) state = IsIconic(hwnd) == 0 ? NORMAL : ICONIC;
+  CALL(get_normal_window_rect, hwnd, bp_near(PLACE_AT));
+  RectUA place = BP_LOCAL(RectUA, PLACE_AT);
+  uint16_t length = PRINT_TEXT(WINDOW_STATE_FORMAT, state, (uint16_t)place.left, (uint16_t)place.top, (uint16_t)place.right, (uint16_t)place.bottom);
   FRAME_LEAVE();
-  return (uint16_t)r;
+  return length;
 }
 
-/* hit_test_dividers: 4:0x18b0 (Ghidra FUN_1018_18b0, alias fn_04_18b0).
- * 201 bytes. ENTER 2,0; PUSH DI. A leaf (ordinary C locals). FAR
- * CDECL (x [BP+6], y [BP+8], out [BP+0xa], a near pointer or 0). The 8-pixel divider bars that
- * layout_panels (4:0x5d98) leaves between the panels: the vertical bar at x = DS:0x264e and the
- * horizontal bars at y = DS:0x2650 and y = DS:0x2652. `l` says x is on the vertical bar
- * [0x264e, 0x264e + 8), `di` that the point is on the bar at y = 0x2650 (only x < 0x264e + 8 is tested
- * on x), `dx` that it is on the bar at y = 0x2652 (x >= 0x264e when the mode word DS:0x255e is 1 or 2,
- * else x < 0x264e + 8). The result AX is the cursor handle (a LoadCursor result, see the cursors[]
- * slots in src/seg01.c; the callers pass it to SetCursor) chosen from DS:0x2670, DS:0x53b2 and DS:0x2940, or 0
- * when the point is on no bar, and DS:out (when not 0) gets l + 2 * di + 4 * dx. All compares are signed (JL, JLE, JG)
- * on 16-bit values, and the "+ 8" wraps. */
+/* In the medium and the small layout a pane is below the map. */
+static bool has_pane_below_map(void) { return g_panel_layout_mode == LAYOUT_MEDIUM || g_panel_layout_mode == LAYOUT_SMALL; }
+static bool is_on_divider(int16_t at, uint16_t divider) { return at >= (int16_t)divider && at < (int16_t)(divider + DIVIDER); }
+
+/* hit_test_dividers: which of the dividers between the panes are at a point.
+ * Tag: 4:0x18b0 FUN_1018_18b0, FAR CDECL (x, y, near pointer for the DIVIDER_* bits or 0); AX = the cursor for them, 0 = no divider. */
 DECOMP(4, 0x18b0, hit_test_dividers, FAR_CDECL)
 uint16_t hit_test_dividers(int16_t x, int16_t y, uint16_t out)
 {
-  int16_t c0 = (int16_t)drd16(0x264e);
-  int16_t c1 = (int16_t)drd16(0x2650);
-  int16_t c2 = (int16_t)drd16(0x2652);
-  uint16_t cx = 0, l, di, dx;
-  if (x < c0)
-    l = 0;
-  else if ((int16_t)(uint16_t)(c0 + 8) <= x)
-    l = 0;
-  else
-    l = 1;
-  if ((int16_t)(uint16_t)(c0 + 8) <= x)
-    di = 0;
-  else if (y < c1)
-    di = 0;
-  else if ((int16_t)(uint16_t)(c1 + 8) <= y)
-    di = 0;
-  else
-    di = 1;
-  {
-    /* DEC AX; JL; JO; DEC AX; JLE: the mode word is 1 or 2 */
-    int16_t v = (int16_t)drd16(0x255e);
-    bool mode12 = (v == 1 || v == 2);
-    if (!mode12) {
-      if ((int16_t)(uint16_t)(c0 + 8) <= x)
-        dx = 0;
-      else if (y < c2)
-        dx = 0;
-      else if ((int16_t)(uint16_t)(c2 + 8) <= y)
-        dx = 0;
-      else
-        dx = 1;
-    } else {
-      if (x < c0)
-        dx = 0;
-      else if (y < c2)
-        dx = 0;
-      else if ((int16_t)(uint16_t)(c2 + 8) > y)
-        dx = 1;
-      else
-        dx = 0;
-    }
-  }
-  if (l != 0) {
-    if (di != 0 || dx != 0)
-      cx = drd16(0x53b2);
-    else
-      cx = drd16(0x2670);
-  } else if (di != 0 || dx != 0) {
-    cx = drd16(0x2940);
-  }
-  if (out != 0) dwr16(out, (uint16_t)(4 * dx + 2 * di + l));
-  return cx;
+  bool is_left = x < (int16_t)(g_divider_x + DIVIDER), is_right = x >= (int16_t)g_divider_x;
+  bool vertical = is_left && is_right;
+  bool upper = is_left && is_on_divider(y, g_divider_y1);
+  bool lower = (has_pane_below_map() ? is_right : is_left) && is_on_divider(y, g_divider_y2);
+  if (out != 0) NEAR_AT(uint16_ua, out) = (uint16_t)((vertical ? DIVIDER_X : 0) | (upper ? DIVIDER_Y1 : 0) | (lower ? DIVIDER_Y2 : 0));
+  if (upper || lower) return vertical ? g_cursor_divider_both : g_cursor_divider_horizontal;
+  return vertical ? g_cursor_divider_vertical : 0;
 }
 
-/* refresh_turn_states: 4:0x4580 (Ghidra FUN_1018_4580, alias fn_04_4580).
- * 251 bytes. ENTER 0xa,0; PUSH DI; PUSH SI. FAR CDECL, no argument.
- * Refreshes the per-player status words DS:0x6666 + 2 * i (i < DS:0x78, the player count): 0 when the
- * player's row (DS:0x5a64 + 0xc0 * i; +7 is the high byte of the status word at +6, and its bit 1
- * is the computer-player flag: 4:0x39f8 calls 17:0x0000 for each player with that bit set, and
- * 17:0x0000 dispatches on the top three bits of the status word) says the player is a computer player
- * or 9:0x7c26(i, &err) fails, otherwise the state of the player's turn file: 1 or 2 (not submitted;
- * 2 when DS:0x792 bit 7 is set), 0xffff (row +0x54 bit 0 set: meaning not verified; 17:0x0000 skips
- * generating that player's turn when the bit is set in the row of player DS:0x14c) or 3, 4, 5 (the
- * error codes 0, 0x1c, 0x1d of 9:0x7c26). BP-6 counts the states 1 and 2 (the return value), BP-8
- * the computer players; DS:0x76e is 1 and bit 1 of DS:0x790 is set while it runs. When a word changed
- * (or the stamp DS:0x192 was 0) the stamp DS:0x192/0x194 becomes GetTickCount(). Finally bit 4 of
- * DS:0x792 is set when every player is a computer player. */
+static bool is_computer(uint16_t player) { return (player_row(player)->status_flags & PLAYER_STATUS_COMPUTER) != 0; }
+
+/* The state of the turn file of a person, for which check_orders_file has given an error or none. */
+static int16_t turn_state(uint16_t player, uint16_t error) {
+  enum { IS_OUT_OF_DATE = 28, IS_FROM_OTHER_GAME = 29, IS_OUT_OF_GAME = 1 };
+  if (error == IS_OUT_OF_DATE) return TURN_WRONG_YEAR;
+  if (error == IS_FROM_OTHER_GAME) return TURN_WRONG_GAME;
+  if (error != 0) return TURN_CORRUPTED;
+  if ((player_row(player)->turn_flags & IS_OUT_OF_GAME) != 0) return TURN_DEAD;
+  return (g_ui_flags_c_maybe & UIC_PARTLY_DONE) != 0 ? TURN_PARTLY_DONE : TURN_MISSING;
+}
+
+/* refresh_turn_states: look at the orders files to see which players have turned in, and note the time when something changed.
+ * Tag: 4:0x4580 FUN_1018_4580, FAR CDECL (); AX = the number of players whose turn is still out. */
 DECOMP(4, 0x4580, refresh_turn_states, FAR_CDECL)
 uint16_t refresh_turn_states(void)
 {
-  FRAME_ENTER_REGS(0xa, 2);
-  uint16_t di, si;
-  dwr16(0x076e, 1);
-  dwr8(0x0790, (uint8_t)(drd8(0x0790) | 2));
-  L32(-8) = 0;
-  L16(-4) = 0;
-  if ((int16_t)drd16(0x0078) > 0) {
-    di = 0x5a6a;
-    si = 0x6666;
-    for (;;) {
-      L16(-2) = drd16(si);
-      L16(-0xa) = 0;
-      /* `dead` is misnamed: status bit 1 of row +7 is the computer-player flag (see above) */
-      bool dead = (drd8((uint16_t)(di + 1)) & 2) != 0;
-      if (!dead) {
-        uint16_t ax = CALL16(check_orders_file, L16(-4), bpoff(-0xa));
-        if (ax != 0) goto L4610;
-        if (L16(-0xa) != 0) {
-          uint16_t e = (uint16_t)(L16(-0xa) - 0x1c);
-          if (e == 0)
-            dwr16(si, 4);
-          else if ((uint16_t)(e - 1) == 0)
-            dwr16(si, 5);
-          else
-            dwr16(si, 3);
-        } else if ((drd8((uint16_t)(di + 0x4e)) & 1) != 0) {
-          dwr16(si, 0xffff);
-        } else if ((drd8(0x0792) & 0x80) != 0) {
-          dwr16(si, 2);
-          L16(-6) = (uint16_t)(L16(-6) + 1);
-        } else {
-          dwr16(si, 1);
-          L16(-6) = (uint16_t)(L16(-6) + 1);
-        }
-        goto L461d;
-      }
-    L4610:
-      if ((drd8((uint16_t)(di + 1)) & 2) != 0) L16(-8) = (uint16_t)(L16(-8) + 1);
-      dwr16(si, 0);
-    L461d:
-      if (drd32(0x0192) == 0 || L16(-2) != drd16(si)) {
-        uint32_t t = GetTickCount();
-        dwr16(0x0192, (uint16_t)t);
-        dwr16(0x0194, (uint16_t)(t >> 16));
-      }
-      di = (uint16_t)(di + 0xc0);
-      si = (uint16_t)(si + 2);
-      L16(-4) = (uint16_t)(L16(-4) + 1);
-      if (!((int16_t)L16(-4) < (int16_t)drd16(0x0078))) break;
+  enum { FRAME = 10, ERROR_AT = -10 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  uint16_t missing = 0, computers = 0;
+  g_computer_turns_running = 1;
+  g_ui_flags_a_maybe |= UIA_MAKING_TURNS;
+  for (uint16_t player = 0; (int16_t)player < (int16_t)g_player_count; player++) {
+    int16_t old = g_turn_states[player];
+    BP_LOCAL(uint16_ua, ERROR_AT) = 0;
+    if (!is_computer(player) && CALL16(check_orders_file, player, bp_near(ERROR_AT)) == 0) {
+      g_turn_states[player] = turn_state(player, BP_LOCAL(uint16_ua, ERROR_AT));
+      if (g_turn_states[player] == TURN_MISSING || g_turn_states[player] == TURN_PARTLY_DONE) missing++;
+    } else {
+      if (is_computer(player)) computers++;
+      g_turn_states[player] = TURN_IN;
     }
+    if (g_tick_stamp == 0 || old != g_turn_states[player]) g_tick_stamp = GetTickCount();
   }
-  dwr8(0x0790, (uint8_t)(drd8(0x0790) & 0xfd));
-  {
-    uint16_t ax = (L16(-8) == drd16(0x0078)) ? 1 : 0;
-    uint8_t al = (uint8_t)(ax << 4);
-    al = (uint8_t)(al ^ drd8(0x0792));
-    dwr16(0x0792, (uint16_t)(drd16(0x0792) ^ (al & 0x10)));
-  }
-  dwr16(0x076e, 0);
-  uint16_t r = L16(-6);
+  g_ui_flags_a_maybe &= (uint8_t)~UIA_MAKING_TURNS;
+  g_ui_flags_c_maybe = with_bits(g_ui_flags_c_maybe, UIC_NO_PEOPLE, computers == g_player_count);
+  g_computer_turns_running = 0;
   FRAME_LEAVE();
-  return r;
+  return missing;
 }
 
-/* refresh_turn_states_as_host: 4:0x451c (Ghidra FUN_1018_451c, alias fn_04_451c).
- * 99 bytes. ENTER 4,0; PUSH DI; PUSH SI. FAR CDECL, no argument.
- * Runs 4:0x4580 with the current player DS:0x14c set to 0xffff and the flags of DS:0x790 forced
- * (bit 3 set, bit 1 clear), then puts bit 1 and bit 3 of DS:0x790 and the player back. Returns the
- * result of 4:0x4580. "as_host" stands for "with no current player" (DS:0x14c = 0xffff). */
+/* refresh_turn_states_as_host: the same while no player is the current one.
+ * Tag: 4:0x451c FUN_1018_451c, FAR CDECL (); AX = the number of players whose turn is still out. */
 DECOMP(4, 0x451c, refresh_turn_states_as_host, FAR_CDECL)
 uint16_t refresh_turn_states_as_host(void)
 {
-  FRAME_ENTER_REGS(4, 2);
-  uint16_t si = (uint16_t)((drd16(0x0790) & 8) >> 3);
-  uint16_t di = (uint16_t)((drd16(0x0790) & 2) >> 1);
-  L16(-2) = drd16(0x014c);
-  dwr16(0x014c, 0xffff);
-  dwr8(0x0790, (uint8_t)(drd8(0x0790) | 8));
-  dwr8(0x0790, (uint8_t)(drd8(0x0790) & 0xfd));
-  L16(-4) = (uint16_t)call4(0x4580, NULL, 0);
-  {
-    uint16_t ax = (uint16_t)(di & 0xff);
-    uint8_t al = (uint8_t)(ax + ax);
-    al = (uint8_t)(al ^ drd8(0x0790));
-    ax = (uint16_t)(al & 2);
-    dwr16(0x0790, (uint16_t)(drd16(0x0790) ^ ax));
-  }
-  {
-    uint8_t al = drd8(0x0790);
-    si = (uint16_t)(si << 3);
-    al = (uint8_t)(al ^ (uint8_t)si);
-    dwr16(0x0790, (uint16_t)(drd16(0x0790) ^ (al & 8)));
-  }
-  dwr16(0x014c, L16(-2));
-  uint16_t r = L16(-4);
+  enum { FRAME = 4, FLAGS = UIA_HOSTING | UIA_MAKING_TURNS };
+  FRAME_ENTER_REGS(FRAME, 2);
+  uint8_t old_flags = g_ui_flags_a_maybe & FLAGS;
+  uint16_t player = g_current_player;
+  g_current_player = NO_PLAYER;
+  g_ui_flags_a_maybe = (uint8_t)((g_ui_flags_a_maybe & ~FLAGS) | UIA_HOSTING);
+  uint16_t missing = CALL16(refresh_turn_states);
+  g_ui_flags_a_maybe = (uint8_t)((g_ui_flags_a_maybe & ~FLAGS) | old_flags);
+  g_current_player = player;
   FRAME_LEAVE();
-  return r;
+  return missing;
 }
 
-/* select_home_object: 4:0x1e5e (Ghidra FUN_1018_1e5e, alias fn_04_1e5e).
- * 226 bytes. ENTER 8,0; PUSH DI; PUSH SI. FAR CDECL, no argument.
- * Selects the current player's home: the planet 7:0x01e4(player row +8) when it is the current
- * player's (record +2 = DS:0x14c), else the first planet of the table DS:0xb6 (stride 0x38, count
- * DS:0x4d96) that belongs to the player: 9:0x2ed8(0, planet id) and returns 1. Failing that, the
- * first fleet of the table DS:0xba (DS:0x553a far pointers) of the player: 10:0x26b2(0, fleet id) and
- * returns 1. Returns 0 when there is neither. */
+static bool is_own_planet(uint32_t planet) { return planet != 0 && FAR_AT(struct Planet, planet)->owner == g_current_player; }
+
+/* The home planet of the current player, or another planet of theirs, 0 = none. */
+static uint32_t home_or_first_planet(void) {
+  uint32_t home = CALL(planet_by_id, player_row(g_current_player)->home_planet_id);
+  if (is_own_planet(home)) return home;
+  for (uint16_t n = 0; n < g_planet_count; n++) {
+    uint32_t planet = MK_FP(g_planet_table_segment_maybe, (uint16_t)(g_planet_table + n * sizeof(struct Planet)));
+    if (is_own_planet(planet)) return planet;
+  }
+  return 0;
+}
+
+/* select_home_object: select the home planet of the current player, or else their first planet or fleet.
+ * Tag: 4:0x1e5e FUN_1018_1e5e, FAR CDECL (); AX = 0 when the player has nothing left. */
 DECOMP(4, 0x1e5e, select_home_object, FAR_CDECL)
 uint16_t select_home_object(void)
 {
-  FRAME_ENTER_REGS(8, 2);
-  uint16_t si, bx, cx, di;
-  uint16_t player = drd16(0x014c);
-  uint32_t r = CALL(planet_by_id, drd16((uint16_t)(player * 0xc0 + 0x5a6c)));
-  si = (uint16_t)r;
-  L16(-6) = (uint16_t)(r >> 16);
-  if ((L16(-6) | si) != 0 && rd16(L16(-6), (uint16_t)(si + 2)) == drd16(0x014c)) goto L1ed0;
-  si = drd16(0x00b6);
-  L16(-6) = drd16(0x00b8);
-  bx = (uint16_t)(si + (uint16_t)(drd16(0x4d96) * 0x38));
-  L16(-2) = L16(-6);
-  if (bx > si) {
-    do {
-      if (rd16(L16(-6), (uint16_t)(si + 2)) == drd16(0x014c)) break;
-      si = (uint16_t)(si + 0x38);
-    } while (si < bx);
-  }
-  if (bx == si && L16(-2) == L16(-6)) {
-    si = 0;
-    L16(-6) = 0;
-  }
-L1ed0:
-  if ((L16(-6) | si) != 0) {
-    CALL(show_planet, 0, rd16(L16(-6), si));
+  enum { FRAME = 8 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  uint32_t planet = home_or_first_planet();
+  if (planet != 0) {
+    CALL(show_planet, 0, FAR_AT(struct Planet, planet)->id);
     FRAME_LEAVE();
     return 1;
   }
-  cx = 0;
-  if ((int16_t)drd16(0x553a) <= 0) {
-    FRAME_LEAVE();
-    return 0;
-  }
-  bx = drd16(0x00ba);
-  L16(-6) = drd16(0x00bc);
-  for (;;) {
-    di = rd16(L16(-6), bx);
-    L16(-2) = rd16(L16(-6), (uint16_t)(bx + 2));
-    if ((L16(-2) | di) == 0) break;
-    if (rd16(L16(-2), (uint16_t)(di + 2)) == drd16(0x014c)) {
-      CALL(show_fleet, 0, rd16(L16(-2), di));
+  for (uint16_t n = 0; (int16_t)n < (int16_t)g_fleet_count; n++) {
+    uint32_t fleet = fleet_table_entry(n);
+    if (fleet == 0) break;
+    if (FAR_AT(struct Fleet, fleet)->owner == g_current_player) {
+      CALL(show_fleet, 0, FAR_AT(struct Fleet, fleet)->id);
       FRAME_LEAVE();
       return 1;
     }
-    bx = (uint16_t)(bx + 4);
-    cx = (uint16_t)(cx + 1);
-    if (!((int16_t)cx < (int16_t)drd16(0x553a))) break;
   }
   FRAME_LEAVE();
   return 0;
 }
 
-/* sync_selected_object: 4:0x197a (Ghidra FUN_1018_197a, alias fn_04_197a).
- * 375 bytes. ENTER 4,0; PUSH SI. FAR CDECL, no argument; returns
- * nothing used (the caller 4:0x1f40 ignores AX). Keeps the "selected object" record at DS:0x251a/0x251c/
- * 0x251e (flags word with the kind in bits 5 to 8, the turn, the object id) in step with the game:
- * when the record is another player's or another game's (DS:0x2520 / dword DS:0x2522 against DS:0x14c
- * and DS:0x70) it becomes "kind 0x20" with the current player's home id (player row +8); a kind-0x40
- * record (7:0x14a8(id)) or a kind-0x20 record (7:0x01e4(id) is the player's planet) is selected with
- * 10:0x26b2 / 9:0x2ed8 and its kind cleared. When the record's turn is the current turn (DS:0x82) and
- * DS:0x2528 > 0 it rebuilds DS:0xab6 (the message index, 6:0x6ef4(0) when out of range), clears bit 4 of
- * DS:0x791, calls 6:0x6a68(DS:0x158), invalidates the window DS:0x158 and, with bit 3 of DS:0x791, sets
- * bit 2 of DS:0x53f0 and calls 31:0x61b0. Finally a record that still has a kind selects its object
- * (planet 9:0x2ed8 when it is the player's, else 4:0x1e5e) and clears the kind. */
+static uint16_t selection_to_restore(void) { return (STARTUP_OPTIONS & STARTUP_SELECTION_MASK) >> STARTUP_SELECTION_SHIFT; }
+/* What was selected is gone: go to the home planet. */
+static void restore_home_planet(void) {
+  set_selection_to_restore(KIND_PLANET);
+  g_ini_selection_id = player_row(g_current_player)->home_planet_id;
+}
+/* Show the message that was read last. */
+static void restore_message(void) {
+  enum { ORDER_SEEN = 4 };
+  g_message_current_index = (uint16_t)(g_ini_message_number - 1);
+  if ((int16_t)g_message_current_index >= (int16_t)(g_message_count + g_comment_chain_count)) g_message_current_index = 0xffff;
+  g_message_current_index = CALL16(next_message_index, 0);
+  g_ui_flags_b_maybe &= (uint8_t)~UIB_BUTTON_IS_VIEW;
+  CALL(update_message_controls, g_hwnd_message_window);
+  repaint(g_hwnd_message_window);
+  if (is_tutorial()) {
+    g_tutorial_flags |= ORDER_SEEN;
+    CALL(next_tutorial_step);
+  }
+}
+
+/* sync_selected_object: after a game was loaded, select what was selected at the end of the last session, and show the message that was read then.
+ * Tag: 4:0x197a FUN_1018_197a, FAR CDECL (); no result. For another game or player, and when the thing is gone, it is the home planet. */
 DECOMP(4, 0x197a, sync_selected_object, FAR_CDECL)
 void sync_selected_object(void)
 {
-  FRAME_ENTER_REGS(4, 1);
-  uint16_t si;
-  uint32_t r;
-  if (drd16(0x2520) != drd16(0x014c)) goto L1a8c;
-  if (drd32(0x2522) != drd32(0x0070)) goto L1a8c;
-  {
-    uint16_t kind = (uint16_t)(drd16(0x251a) & 0x01e0);
-    if (kind == 0x40) {
-      r = CALL(fleet_by_id, drd16(0x251e));
-      if (r != 0) {
-        CALL(show_fleet, 0, drd16(0x251e));
-        dwr16(0x251a, (uint16_t)(drd16(0x251a) & 0xfe1f));
-        goto L19e2;
+  enum { FRAME = 4 };
+  FRAME_ENTER_REGS(FRAME, 1);
+  if (g_ini_player != g_current_player || g_ini_game_id != g_game_id) {
+    restore_home_planet();
+  } else {
+    if (selection_to_restore() == KIND_FLEET) {
+      if (CALL(fleet_by_id, g_ini_selection_id) != 0) {
+        CALL(show_fleet, 0, g_ini_selection_id);
+        set_selection_to_restore(0);
+      } else {
+        restore_home_planet();
       }
-      goto L19ca;
+    } else if (selection_to_restore() == KIND_PLANET) {
+      if (is_own_planet(CALL(planet_by_id, g_ini_selection_id))) {
+        CALL(show_planet, 0, g_ini_selection_id);
+        set_selection_to_restore(0);
+      } else {
+        restore_home_planet();
+      }
     }
-    if (kind == 0x20) {
-      r = CALL(planet_by_id, drd16(0x251e));
-      si = (uint16_t)r;
-      L16(-2) = (uint16_t)(r >> 16);
-      if (r == 0) goto L19d5;
-      if (rd16(L16(-2), (uint16_t)(si + 2)) != drd16(0x014c)) goto L19d5;
-      CALL(show_planet, 0, drd16(0x251e));
-      dwr16(0x251a, (uint16_t)(drd16(0x251a) & 0xfe1f));
-      goto L19e2;
-    }
-    goto L19e2;
+    if (g_ini_selection_turn == g_current_turn && (int16_t)g_ini_message_number > 0) restore_message();
   }
-L19ca:
-  dwr16(0x251a, (uint16_t)((drd16(0x251a) & 0xfe3f) | 0x20));
-L19d5:
-  dwr16(0x251e, drd16((uint16_t)(drd16(0x014c) * 0xc0 + 0x5a6c)));
-  goto L19e2;
-L1a8c:
-  dwr16(0x251a, (uint16_t)((drd16(0x251a) & 0xfe3f) | 0x20));
-  dwr16(0x251e, drd16((uint16_t)(drd16(0x014c) * 0xc0 + 0x5a6c)));
-  goto L1aa4;
-L19e2:
-  if (drd16(0x251c) != drd16(0x0082)) goto L1aa4;
-  if ((int16_t)drd16(0x2528) <= 0) goto L1aa4;
-  {
-    uint16_t ax = (uint16_t)(drd16(0x2528) - 1);
-    dwr16(0x0ab6, ax);
-    uint16_t cx = (uint16_t)(drd16(0x0ab4) + drd16(0x0ac4));
-    if (!((int16_t)ax < (int16_t)cx)) dwr16(0x0ab6, 0xffff);
-    dwr16(0x0ab6, CALL16(next_message_index, 0));
-    dwr8(0x0791, (uint8_t)(drd8(0x0791) & 0xef));
-    (void)CALL(update_message_controls, drd16(0x0158));
-    InvalidateRect(drd16(0x0158), 0, 1);
-    if ((drd8(0x0791) & 8) != 0) {
-      dwr8(0x53f0, (uint8_t)(drd8(0x53f0) | 4));
-      CALL(next_tutorial_step);
-    }
+  if (selection_to_restore() != 0) {
+    if (g_ini_selection_id != PLANET_NONE && is_own_planet(CALL(planet_by_id, g_ini_selection_id))) CALL(show_planet, 0, g_ini_selection_id);
+    else CALL(select_home_object);
+    set_selection_to_restore(0);
   }
-L1aa4:
-  if ((drd16(0x251a) & 0x01e0) == 0) {
-    FRAME_LEAVE();
-    return;
-  }
-  if (drd16(0x251e) != 0xffff) {
-    r = CALL(planet_by_id, drd16(0x251e));
-    si = (uint16_t)r;
-    L16(-2) = (uint16_t)(r >> 16);
-    if (r != 0 && rd16(L16(-2), (uint16_t)(si + 2)) == drd16(0x014c)) {
-      CALL(show_planet, 0, drd16(0x251e));
-      goto L1ae8;
-    }
-  }
-  (void)call4(0x1e5e, NULL, 0);
-L1ae8:
-  dwr16(0x251a, (uint16_t)(drd16(0x251a) & 0xfe1f));
   FRAME_LEAVE();
 }
 
-/* The permutation table at 4:0x02b5 (21 bytes, a permutation of 0 to 20) of the serial-number coder
- * 4:0x1af2 / 4:0x1c78: output byte i of the shuffled block is input byte tab[i]. */
-static const uint8_t cs_perm[21] = {0x0b, 0x04, 0x05, 0x10, 0x11, 0x0c, 0x13, 0x0f, 0x0a, 0x01, 0x0e,
-                                    0x0d, 0x03, 0x12, 0x02, 0x14, 0x09, 0x07, 0x00, 0x08, 0x06};
+/* ---- the key of the ini file that holds the serial number ---- */
 
-/* A random number 0 to 15 of the generator 8:0x8730(0x10) (AL; its state is in DGROUP). */
-static inline uint8_t rnd16(void)
-{
-  return (uint8_t)CALL(random_below, 0x10);
+/* The key is this block with its bytes shuffled, written with 6 bits a character. The digits are random numbers that depend on the serial number and
+ * on the computer, two in a byte, and at the end the exclusive or of the bytes before the last one. */
+enum { COMPUTER_ID_SIZE = 11, KEY_DIGITS = 6, KEY_SIZE = 21, KEY_CHARACTERS = 28, CHARACTER_BITS = 6, SEED_A = 11, SEED_B = 17, DIGITS = 16 };
+#pragma pack(push, 1)
+struct SerialKey {
+  uint32_t serial;
+  uint8_t computer[COMPUTER_ID_SIZE];
+  uint8_t digits[KEY_DIGITS];
+};
+#pragma pack(pop)
+STATIC_SIZE(struct SerialKey, KEY_SIZE);
+/* The table at 4:0x02b5: byte i of the shuffled block is byte key_order[i] of the block. */
+static const uint8_t key_order[KEY_SIZE] = {11, 4, 5, 16, 17, 12, 19, 15, 10, 1, 14, 13, 3, 18, 2, 20, 9, 7, 0, 8, 6};
+
+/* The digits that belong to a serial number and a computer. */
+static void make_key_digits(struct SerialKey *key) {
+  CALL(use_random_seeds, SEED_A, SEED_B);
+  CALL(seed_random, ARG32(key->serial));
+  memset(key->digits, 0, KEY_DIGITS);
+  for (uint16_t i = 0; i < COMPUTER_ID_SIZE; i++) {
+    for (uint16_t n = key->computer[i]; n != 0; n--) CALL(random_below, DIGITS);
+    key->digits[i / 2] |= (uint8_t)(CALL16(random_below, DIGITS) << (i % 2 * 4));
+  }
+  uint8_t sum = 0;
+  for (uint16_t i = 0; i < offsetof(struct SerialKey, digits); i++) sum ^= ((const uint8_t *)key)[i];
+  key->digits[KEY_DIGITS - 1] |= (uint8_t)(sum << 4);
+  CALL(restore_random_seeds);
 }
 
-/* encode_serial: 4:0x1af2 (Ghidra FUN_1018_1af2, alias fn_04_1af2).
- * 390 bytes. ENTER 0x36,0; PUSH DI; PUSH SI. FAR CDECL (key dword
- * [BP+6], src [BP+0xa] a near pointer to 11 bytes, out [BP+0xc] a near pointer to 22 bytes). Encodes
- * the 4-byte key and the 11 source bytes (a registration serial) as a 21-character string of the
- * alphabet A-Z a-z 0-9 '-' '*' (6 bits a character, 0x1c = 28 characters written, then the NUL;
- * the string is 28 characters long). The generator is seeded with the key (8:0x0000(0x0b, 0x11),
- * 8:0x8672(key)); for each of the 11 source bytes it draws `byte` numbers and then one more
- * (the 4-bit digit, low nibble first) and stores them after the 11 bytes; a last nibble is the
- * xor of the 15 bytes. The block is shuffled through the table 4:0x02b5, then packed 6 bits a
- * character. Returns nothing (AX is left over). */
+/* encode_serial: make the text that the ini file keeps of the serial number and the computer it was entered on.
+ * Tag: 4:0x1af2 FUN_1018_1af2, FAR CDECL (serial number: dword, computer: near pointer to 11 bytes, near pointer for 28 characters and a 0); no
+ * result. */
 DECOMP(4, 0x1af2, encode_serial, FAR_CDECL)
-void encode_serial(uint32_t key, uint16_t src, uint16_t out)
+void encode_serial(uint32_t serial, uint16_t computer, uint16_t out)
 {
-  FRAME_ENTER_REGS(0x36, 2);
-  uint16_t di, si;
-  CALL(use_random_seeds, 0x000b, 0x0011);
-  CALL(seed_random, (uint16_t)key, (uint16_t)(key >> 16));
-  L32(-0x20) = key;
-  for (uint16_t k = 0; k < 11; k++) L8(-0x1c + (int16_t)k) = drd8((uint16_t)(src + k));
-  L16(-0xa) = 0x0f;
-  L16(-2) = 0;
-  L16(-6) = 0;
-  do {
-    si = drd8((uint16_t)(L16(-6) + src));
-    for (; si != 0; si = (uint16_t)(si - 1)) (void)rnd16();
-    if (L16(-2) == 0) {
-      uint8_t al = rnd16();
-      L8((int16_t)(-0x20 + (int16_t)L16(-0xa))) = al;
-    } else {
-      uint8_t al = rnd16();
-      al = (uint8_t)(al << 4);
-      L8((int16_t)(-0x20 + (int16_t)L16(-0xa))) = (uint8_t)(L8((int16_t)(-0x20 + (int16_t)L16(-0xa))) | al);
-      L16(-0xa) = (uint16_t)(L16(-0xa) + 1);
+  enum { FRAME = 54, CAPITALS = 26, LETTERS = 52, LETTERS_AND_DIGITS = 62 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  struct SerialKey key;
+  key.serial = serial;
+  memcpy(key.computer, LINN(computer), COMPUTER_ID_SIZE);
+  make_key_digits(&key);
+  uint32_t bits = 0;
+  uint16_t bit_count = 0, next = 0;
+  for (uint16_t i = 0; i < KEY_CHARACTERS; i++) {
+    if (bit_count < CHARACTER_BITS) {
+      bits |= (uint32_t)((const uint8_t *)&key)[key_order[next++]] << bit_count;
+      bit_count += 8;
     }
-    L16(-2) = (uint16_t)(((uint8_t)L16(-2) + 1) & 1);
-    L16(-6) = (uint16_t)(L16(-6) + 1);
-  } while ((int16_t)L16(-6) < 0x0b);
-  L8(-3) = 0;
-  for (si = bpoff(-0x20); si < bpoff(-0x11); si++) L8(-3) = (uint8_t)(L8(-3) ^ rd8(rt_ss, si));
-  {
-    uint8_t al = (uint8_t)(L8(-3) << 4);
-    L8((int16_t)(-0x20 + (int16_t)L16(-0xa))) = (uint8_t)(L8((int16_t)(-0x20 + (int16_t)L16(-0xa))) | al);
+    uint8_t value = bits & ((1 << CHARACTER_BITS) - 1);
+    bits >>= CHARACTER_BITS;
+    bit_count -= CHARACTER_BITS;
+    NEAR_AT(uint8_t, out + i) = (uint8_t)(value < CAPITALS             ? 'A' + value
+                                          : value < LETTERS            ? 'a' + value - CAPITALS
+                                          : value < LETTERS_AND_DIGITS ? '0' + value - LETTERS
+                                          : value == LETTERS_AND_DIGITS ? '-'
+                                                                        : '*');
   }
-  CALL(restore_random_seeds);
-  di = 0;
-  si = bpoff(-0x36);
-  L16(-2) = si;
-  do {
-    wr8(rt_ss, si, rd8(rt_ss, (uint16_t)(bpoff(-0x20) + cs_perm[di])));
-    si++;
-    di++;
-  } while (si < bpoff(-0x21));
-  di = 0;
-  L16(-0xa) = di;
-  L32(-6) = 0;
-  L16(-8) = 0x1c;
-  si = out;
-  do {
-    if ((int16_t)di < 6) {
-      uint16_t ax = (uint16_t)(L8((int16_t)(-0x36 + (int16_t)L16(-0xa))) << (di & 0x1f));
-      uint16_t dx = (ax & 0x8000) ? 0xffff : 0;
-      L16(-6) = (uint16_t)(L16(-6) | ax);
-      L16(-4) = (uint16_t)(L16(-4) | dx);
-      L16(-0xa) = (uint16_t)(L16(-0xa) + 1);
-      di = (uint16_t)(di + 8);
-    }
-    L8(-1) = (uint8_t)(L8(-6) & 0x3f);
-    L32(-6) = (uint32_t)((int32_t)L32(-6) >> 6);
-    di = (uint16_t)(di - 6);
-    {
-      uint8_t v = L8(-1), ch;
-      if (v < 0x1a)
-        ch = (uint8_t)(v + 0x41);
-      else if (v < 0x34)
-        ch = (uint8_t)(v + 0x47);
-      else if (v < 0x3e)
-        ch = (uint8_t)(v - 4);
-      else if (v == 0x3e)
-        ch = 0x2d;
-      else
-        ch = 0x2a;
-      dwr8(si, ch);
-    }
-    si++;
-    L16(-8) = (uint16_t)(L16(-8) - 1);
-  } while (L16(-8) != 0);
-  dwr8(si, 0);
+  NEAR_AT(uint8_t, out + KEY_CHARACTERS) = 0;
   FRAME_LEAVE();
 }
 
-/* decode_serial: 4:0x1c78 (Ghidra FUN_1018_1c78, alias fn_04_1c78).
- * 486 bytes. ENTER 0x3a,0; PUSH DI; PUSH SI. FAR CDECL (key
- * [BP+6], a near pointer to a dword; data [BP+8], a near pointer to 11 bytes; text [BP+0xa], a near
- * pointer to the string). The inverse of 4:0x1af2: clears *key and the 11 bytes at data, reads 21
- * characters (A-Z a-z 0-9 -> 6-bit values, '-' is 0x3e, any other 0x3f; the character compares are
- * signed byte compares), packs them 6 bits at a time into bytes, unshuffles through the table
- * 4:0x02b5 and asks 14:0x2bb4(key dword) whether the key is acceptable; if it is, re-seeds the
- * generator with the key and checks the 11 digits and the checksum nibble the way 4:0x1af2 builds
- * them. On success *key = the key and data = the 11 bytes. Returns 1 when everything matched, else
- * 0 (AX; the text pointer is advanced as far as it was read). */
+static uint8_t character_value(uint8_t c) {
+  enum { SMALL_LETTERS = 26, FIGURES = 52, DASH = 62, ANY_OTHER = 63 };
+  if (c >= 'A' && c <= 'Z') return (uint8_t)(c - 'A');
+  if (c >= 'a' && c <= 'z') return (uint8_t)(c - 'a' + SMALL_LETTERS);
+  if (c >= '0' && c <= '9') return (uint8_t)(c - '0' + FIGURES);
+  return c == '-' ? DASH : ANY_OTHER;
+}
+
+/* decode_serial: read the text that encode_serial made.
+ * Tag: 4:0x1c78 FUN_1018_1c78, FAR CDECL (near pointer for the serial number, near pointer for the 11 bytes of the computer, near pointer to the
+ * text); AX = 1 when it is a good one, else both results are 0. */
 DECOMP(4, 0x1c78, decode_serial, FAR_CDECL)
-uint16_t decode_serial(uint16_t key, uint16_t data, uint16_t text)
+uint16_t decode_serial(uint16_t serial, uint16_t computer, uint16_t text)
 {
-  FRAME_ENTER_REGS(0x3a, 2);
-  uint16_t di, si;
-  dwr32(key, 0);
-  for (uint16_t k = 0; k < 11; k++) dwr8((uint16_t)(data + k), 0);
-  L32(-8) = 0;
-  L16(-0xe) = 0;
-  L16(-0xc) = 0;
-  L16(-4) = 0;
-  L16(-0xa) = 0;
-  di = 0;
-  while ((int16_t)L16(-0xa) < 0x15) {
-    if ((int16_t)di < 8) {
-      si = text;
-      do {
-        int8_t c = (int8_t)drd8(si);
-        uint8_t al;
-        if (c >= 0x41 && c <= 0x5a)
-          al = (uint8_t)(c - 0x41);
-        else if (c >= 0x61 && c <= 0x7a)
-          al = (uint8_t)(c - 0x47);
-        else if (c >= 0x30 && c <= 0x39)
-          al = (uint8_t)(c + 4);
-        else if (c == 0x2d)
-          al = 0x3e;
-        else
-          al = 0x3f;
-        L8(-1) = al;
-        uint16_t ax = (uint16_t)(al << (di & 0x1f));
-        uint16_t dx = (ax & 0x8000) ? 0xffff : 0;
-        L16(-8) = (uint16_t)(L16(-8) | ax);
-        L16(-6) = (uint16_t)(L16(-6) | dx);
-        si++;
-        di = (uint16_t)(di + 6);
-      } while ((int16_t)di < 8);
-      text = si;
-    }
-    L8((int16_t)(-0x24 + (int16_t)L16(-0xc))) = L8(-8);
-    L16(-0xc) = (uint16_t)(L16(-0xc) + 1);
-    di = (uint16_t)(di - 8);
-    L32(-8) = (uint32_t)((int32_t)L32(-8) >> 8);
-    L16(-0xa) = (uint16_t)(L16(-0xa) + 1);
+  enum { FRAME = 58 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  NEAR_AT(uint32_ua, serial) = 0;
+  memset(LINN(computer), 0, COMPUTER_ID_SIZE);
+  struct SerialKey key;
+  uint32_t bits = 0;
+  uint16_t bit_count = 0;
+  for (uint16_t i = 0; i < KEY_SIZE; i++) {
+    for (; bit_count < 8; bit_count += CHARACTER_BITS) bits |= (uint32_t)character_value(NEAR_AT(uint8_t, text++)) << bit_count;
+    ((uint8_t *)&key)[key_order[i]] = (uint8_t)bits;
+    bits >>= 8;
+    bit_count -= 8;
   }
-  di = 0;
-  si = bpoff(-0x24);
-  do {
-    wr8(rt_ss, (uint16_t)(bpoff(-0x3a) + cs_perm[di]), rd8(rt_ss, si));
-    si++;
-    di++;
-  } while (si < bpoff(-0xf));
-  L32(-6) = L32(-0x3a);
-  if (CALL16(is_serial_number, L16(-0x3a), L16(-0x38)) == 0) {
-    FRAME_LEAVE();
-    return 0;
+  bool good = CALL16(is_serial_number, ARG32(key.serial)) != 0;
+  if (good) {
+    struct SerialKey right = key;
+    make_key_digits(&right);
+    good = memcmp(&key, &right, KEY_SIZE) == 0;
   }
-  L16(-8) = 1;
-  CALL(use_random_seeds, 0x000b, 0x0011);
-  CALL(seed_random, L16(-6), L16(-4));
-  L32(-0xc) = 0x0f;
-  do {
-    si = (uint16_t)(rd16(rt_ss, (uint16_t)(bpoff(-0x36) + L16(-0xa))) & 0xff);
-    for (; si != 0; si = (uint16_t)(si - 1)) (void)rnd16();
-    if (L16(-0xe) == 0) {
-      uint8_t al = rnd16();
-      uint8_t cl = (uint8_t)(L8((int16_t)(-0x3a + (int16_t)L16(-0xc))) & 0x0f);
-      if (cl != al) L16(-8) = 0;
-    } else {
-      uint8_t al = rnd16();
-      uint8_t cl = (uint8_t)(L8((int16_t)(-0x3a + (int16_t)L16(-0xc))) >> 4);
-      if (cl != al) L16(-8) = 0;
-      L16(-0xc) = (uint16_t)(L16(-0xc) + 1);
-    }
-    L16(-0xe) = (uint16_t)(((uint8_t)L16(-0xe) + 1) & 1);
-    L16(-0xa) = (uint16_t)(L16(-0xa) + 1);
-  } while ((int16_t)L16(-0xa) < 0x0b);
-  L8(-1) = 0;
-  for (si = bpoff(-0x3a); si < bpoff(-0x2b); si++) L8(-1) = (uint8_t)(L8(-1) ^ rd8(rt_ss, si));
-  {
-    uint8_t al = (uint8_t)(L8((int16_t)(-0x3a + (int16_t)L16(-0xc))) >> 4);
-    if (al != (uint8_t)(L8(-1) & 0x0f)) L16(-8) = 0;
+  if (good) {
+    NEAR_AT(uint32_ua, serial) = key.serial;
+    memcpy(LINN(computer), key.computer, COMPUTER_ID_SIZE);
   }
-  CALL(restore_random_seeds);
-  if (L16(-8) != 0) {
-    dwr16(key, L16(-6));
-    dwr16((uint16_t)(key + 2), L16(-4));
-    for (uint16_t k = 0; k < 11; k++) dwr8((uint16_t)(data + k), rd8(rt_ss, bpoff((int16_t)(-0x36 + k))));
-  }
-  uint16_t r = L16(-8);
   FRAME_LEAVE();
-  return r;
+  return good;
 }
 
-/* A far call to a decompiled function of another segment (PUSH args; CALL far): rule e. */
-static inline uint32_t far_call(uint16_t seg, uint16_t off, const uint16_t *a, uint16_t nw, int16_t conv)
-{
-  return rt_call_far(MK_FP(SEG_SEL(seg), off), conv, a, nw);
-}
-/* The string length at seg:off (REPNE SCASB). */
-static inline uint16_t strlen_at(uint16_t seg, uint16_t off)
-{
-  uint16_t n = 0;
-  while (rd8(seg, (uint16_t)(off + n)) != 0) n++;
-  return n;
-}
-/* strcpy(dst, src) in one segment (the original's REPNE SCASB; REP MOVSW; REP MOVSB copies the NUL too). */
-static inline void strcpy_at(uint16_t seg, uint16_t dst, uint16_t src)
-{
-  uint16_t n = (uint16_t)(strlen_at(seg, src) + 1);
-  for (uint16_t k = 0; k < n; k++) wr8(seg, (uint16_t)(dst + k), rd8(seg, (uint16_t)(src + k)));
-}
-/* strcat(dst, src): the NUL of dst is overwritten. */
-static inline void strcat_at(uint16_t seg, uint16_t dst, uint16_t src)
-{
-  strcpy_at(seg, (uint16_t)(dst + strlen_at(seg, dst)), src);
-}
+/* ---- playing and opening games ---- */
 
-/* run_computer_player_turns: 4:0x39f8 (Ghidra FUN_1018_39f8, alias fn_04_39f8).
- * 312 bytes. ENTER 0x2c,0; PUSH DI; PUSH SI. FAR CDECL, no argument;
- * returns nothing used (AX is left over; the callers 4:0x4090 and 4:0x4dba ignore it). Runs once per
- * "turn" (bit 2 of DS:0x791 is set when it has run, and the function does nothing then): saves bit 4 of
- * DS:0x790, and when bit 3 is clear writes the host state with 14:0x2992 and 14:0x0508(DS:0x5764,
- * DS:0x3ad). Copies the status word at row + 6 of each of the DS:0x78 player rows (DS:0x5a64 + 0xc0 * i)
- * to BP-0x2c, sets bit 4, saves DS:0x76e and sets it to 1, then for each player i in order: 8:0xb90e(
- * MulDiv(0x154, i + 1, DS:0x78)) (the progress bar), and for a player whose status bit 9 (row + 7, bit 1)
- * is set: marks DS:0x790 |= 0x0a, asks 14:0x2caa(1, i, 0x20) (is the player's file readable), puts bit 3
- * of DS:0x790 back to the saved value and clears bit 1, and runs 14:0x31c2 when the file is ok, else the
- * computer player's turn 17:0x0000(i, status word). At the end bit 4 is restored, a pending state
- * is written again with 14:0x2992 and 14:0x0508(DS:0x5764, DS:0x3b1), DS:0x76e is restored and bit 2 of
- * DS:0x791 is set. The name takes 17:0x0000 to generate a computer player's turn, as described above; that
- * callee is not renamed yet, so the name may change with it. */
+/* run_computer_player_turns: let the computer players play their turn, once a turn.
+ * Tag: 4:0x39f8 FUN_1018_39f8, FAR CDECL (); no result. A computer player whose orders file is there already does not play again. */
 DECOMP(4, 0x39f8, run_computer_player_turns, FAR_CDECL)
 void run_computer_player_turns(void)
 {
-  FRAME_ENTER_REGS(0x2c, 2);
-  uint16_t di, si, bx, dx;
-  L16(-0xc) = (uint16_t)((drd16(0x0790) & 0x10) >> 4);
-  L16(-0xa) = 0;
-  if ((drd8(0x0791) & 4) != 0) {
+  enum { FRAME = 44, FULL_PROGRESS = 340 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  if ((g_ui_flags_b_maybe & UIB_COMPUTERS_DONE) != 0) {
     FRAME_LEAVE();
     return;
   }
-  {
-    uint16_t ax = (uint16_t)(drd8(0x0790) & 8);
-    L16(-8) = (uint16_t)(ax >> 3);
-    if (ax == 0) {
-      CALL(close_game);
-      CALL(load_game, 0x5764, 0x03ad);
-    }
+  bool turned_in = (g_ui_flags_a_maybe & UIA_TURN_IN) != 0, hosting = (g_ui_flags_a_maybe & UIA_HOSTING) != 0, played = false;
+  if (!hosting) {
+    CALL(close_game);
+    CALL(load_game, DS_GAME_FILE_NAME, DS_HST_BEFORE);
   }
-  L16(-4) = 0;
-  if ((int16_t)drd16(0x0078) > 0) {
-    di = 0x5a6a;
-    bx = bpoff(-0x2c);
-    L16(-2) = drd16(0x0078);
-    dx = L16(-2);
-    do {
-      wr16(rt_ss, bx, drd16(di));
-      di = (uint16_t)(di + 0xc0);
-      bx = (uint16_t)(bx + 2);
-      dx = (uint16_t)(dx - 1);
-    } while (dx != 0);
+  /* Playing loads another game, so the kinds of the players are noted first. */
+  uint16_t kinds[MAX_PLAYERS];
+  for (int16_t i = 0; i < (int16_t)g_player_count; i++) kinds[i] = (uint16_t)(player_row((uint16_t)i)->record_flags | player_row((uint16_t)i)->status_flags << 8);
+  g_ui_flags_a_maybe |= UIA_TURN_IN;
+  uint16_t was_running = g_computer_turns_running;
+  g_computer_turns_running = 1;
+  for (int16_t i = 0; i < (int16_t)g_player_count; i++) {
+    int16_t progress = MulDiv(FULL_PROGRESS, (int16_t)(i + 1), (int16_t)g_player_count);
+    CALL(set_progress, (uint16_t)progress);
+    if ((kinds[i] >> 8 & PLAYER_STATUS_COMPUTER) == 0) continue;
+    played = true;
+    g_ui_flags_a_maybe |= UIA_HOSTING | UIA_MAKING_TURNS;
+    bool has_orders = CALL16(open_player_file, ORDERS_FILE, (uint16_t)i, OPEN_READ) != 0;
+    g_ui_flags_a_maybe = with_bits(g_ui_flags_a_maybe & (uint8_t)~UIA_MAKING_TURNS, UIA_HOSTING, hosting);
+    if (has_orders) CALL(close_read_file);
+    else CALL(ai_player_turn, (uint16_t)i, kinds[i]);
   }
-  dwr8(0x0790, (uint8_t)(drd8(0x0790) | 0x10));
-  L16(-6) = drd16(0x076e);
-  dwr16(0x076e, 1);
-  si = 0;
-  if ((int16_t)drd16(0x0078) > (int16_t)si) {
-    di = bpoff(-0x2c);
-    do {
-      int16_t pct = MulDiv(0x154, (int16_t)(uint16_t)(si + 1), (int16_t)drd16(0x0078));
-      CALL(set_progress, (uint16_t)pct);
-      if ((rd8(rt_ss, (uint16_t)(di + 1)) & 2) != 0) {
-        L16(-0xa) = 1;
-        dwr8(0x0790, (uint8_t)(drd8(0x0790) | 0x0a));
-        L16(-2) = CALL16(open_player_file, 1, si, 0x20);
-        {
-          uint8_t al = (uint8_t)(L16(-8) << 3);
-          dwr8(0x0790, (uint8_t)(drd8(0x0790) & 0xfd));
-          al = (uint8_t)(al ^ drd8(0x0790));
-          dwr16(0x0790, (uint16_t)(drd16(0x0790) ^ (al & 8)));
-        }
-        if (L16(-2) != 0) {
-          CALL(close_read_file);
-        } else {
-          const uint16_t a[2] = {si, rd16(rt_ss, di)};
-          (void)far_call(17, 0x0000, a, 2, FAR_CDECL);
+  g_ui_flags_a_maybe = with_bits(g_ui_flags_a_maybe, UIA_TURN_IN, turned_in);
+  if (played) {
+    CALL(close_game);
+    CALL(load_game, DS_GAME_FILE_NAME, DS_HST_AFTER);
+  }
+  g_computer_turns_running = was_running;
+  g_ui_flags_b_maybe |= UIB_COMPUTERS_DONE;
+  FRAME_LEAVE();
+}
+
+enum { NOT_A_RACE = 0, IS_RACE = 1, RACE_IS_REFUSED = 0xffff }; /* the results of read_race_file */
+
+/* Whether the block that was read is the header of a file of this version of the game. */
+static bool is_good_header(void) {
+  enum { MAJOR_SHIFT = 12, MAJOR = 2, MINOR_MASK = 4064, OLDEST = 1568, TOO_NEW = 2624 };
+  uint16_t version = NEAR_AT(struct FileHeader, DS_BLOCK_DATA).version;
+  return BLOCK_TYPE(g_block_header_word) == BLK_FILE_HEADER && version >> MAJOR_SHIFT == MAJOR && (version & MINOR_MASK) >= OLDEST &&
+         (version & MINOR_MASK) < TOO_NEW;
+}
+/* Ask for the password of a race. */
+static bool may_use_race(uint32_t password) {
+  uint32_t of_player = g_player_password;
+  g_player_password = password;
+  bool may = CALL16(ask_password) != 0;
+  g_player_password = of_player;
+  return may;
+}
+
+/* read_race_file: read a race file, when the file is one, to where the race wizard and the new game take the race from.
+ * Tag: 4:0x3ecc FUN_1018_3ecc, FAR CDECL (name: near pointer, 1 = ask for the password of the race); AX = 1, 0 when it is no race file or a damaged
+ * one, -1 when its version is wrong or the password. The reason is shown unless a caller shows no errors (g_computer_turns_running).
+ * An error in reading comes back at the catch point. */
+DECOMP(4, 0x3ecc, read_race_file, FAR_CDECL)
+uint16_t read_race_file(uint16_t name, uint16_t ask)
+{
+  enum { FRAME = 222, RACE_AT = -222, CATCH_AT = -30, RACE_FILE = 5, IS_CORRUPT = 3, OTHER_VERSION = 13, NO_MESSAGE = 0xffff };
+  FRAME_ENTER_REGS(FRAME, 2);
+  volatile uint16_t message = NO_MESSAGE, result = NOT_A_RACE;
+  uint16_t was_running = g_computer_turns_running, old_catch = g_catch_buffer;
+  g_computer_turns_running = 1;
+  g_catch_buffer = bp_near(CATCH_AT);
+  if (!CATCH_ERRORS(bp_near(CATCH_AT))) {
+    CALL(open_file_to_read, name, OPEN_READ);
+    CALL(read_block);
+    if (!is_good_header()) {
+      message = OTHER_VERSION;
+      result = RACE_IS_REFUSED;
+    } else {
+      const struct FileHeader *header = &NEAR_AT(struct FileHeader, DS_BLOCK_DATA);
+      g_file_version = header->version;
+      bool is_race = (header->flags & 0xff) == RACE_FILE;
+      if (is_race) {
+        CALL(read_block);
+        is_race = BLOCK_TYPE(g_block_header_word) == BLK_PLAYER;
+      }
+      if (is_race) {
+        message = IS_CORRUPT;
+        CALL(read_player, bp_near(RACE_AT), DS_BLOCK_DATA);
+        CALL(read_block);
+        if (BLOCK_TYPE(g_block_header_word) == BLK_END) {
+          uint32_t password = BP_LOCAL(struct Player, RACE_AT).password;
+          if (ask == 0 || may_use_race(password)) {
+            if (password != 0) strcpy(LINN(DS_RACE_PASSWORD), (const void *)g_password_text_given);
+            else NEAR_AT(uint8_t, DS_RACE_PASSWORD) = 0;
+            NEAR_AT(struct Player, DS_CHOSEN_RACE) = BP_LOCAL(struct Player, RACE_AT);
+            copy_text(DS_RACE_FILE_NAME, name);
+            result = IS_RACE;
+          } else {
+            result = RACE_IS_REFUSED;
+          }
         }
       }
-      di = (uint16_t)(di + 2);
-      si = (uint16_t)(si + 1);
-    } while ((int16_t)si < (int16_t)drd16(0x0078));
-  }
-  {
-    uint8_t al = (uint8_t)(L16(-0xc) << 4);
-    al = (uint8_t)(al ^ drd8(0x0790));
-    dwr16(0x0790, (uint16_t)(drd16(0x0790) ^ (al & 0x10)));
-  }
-  if (L16(-0xa) != 0) {
-    CALL(close_game);
-    CALL(load_game, 0x5764, 0x03b1);
-  }
-  dwr16(0x076e, L16(-6));
-  dwr8(0x0791, (uint8_t)(drd8(0x0791) | 4));
-  FRAME_LEAVE();
-}
-
-/* check_game_file: 4:0x3ecc (Ghidra FUN_1018_3ecc, alias fn_04_3ecc).
- * 452 bytes. ENTER 0xde,0; PUSH DI; PUSH SI. FAR CDECL (name
- * [BP+6], a near pointer to the file name; strict [BP+8]). "Is this a good game file?": reads the
- * file's header block and its first player block. The catch buffer BP-0x1e is registered in DS:0x6E
- * (34:0x0800, a setjmp; the error paths of the file functions throw back to it and take the nonzero
- * branch). 14:0x3100(name, 0x20) opens the file; 14:0x305a reads a block: the first must be the file
- * header block (type 8, flag nibble 2, version DS:0x4dba & 0xfe0 in [0x620, 0xa40), byte DS:0x4dc0 = 5)
- * and the version goes to DS:0x772; the second must be a player block (type 6): 14:0x0370(BP-0xde,
- * DS:0x4db2) turns it into a player row of 0xc0 bytes at BP-0xde; the third must be the end block
- * (type 0). The file is "good" when the row's dword at +0xc (BP-0xd2) is non-zero, or with `strict` (not
- * 0) when 8:0xb1ec accepts it: the row is then copied to DS:0x51b4 (0xc0 bytes), the name at DS:0x2560
- * (or "" when the dword is 0) to DS:0x1434 and the file name to DS:0x1444. Returns 1; else (after
- * 14:0x31c2) the message from 8:0x8d94(code, 0x10) with the text of DS:0x5866 copied to the name
- * (only when DS:0x76e was 0) and AX = 0 (not a game file) or 0xffff (wrong version or not ok). The
- * old values of DS:0x76e and DS:0x6e are restored on every path. */
-DECOMP(4, 0x3ecc, check_game_file, FAR_CDECL)
-uint16_t check_game_file(uint16_t name, uint16_t strict)
-{
-  FRAME_ENTER_REGS(0xde, 2);
-  uint16_t bx, dx;
-  L16(-0xc) = 0xffff;
-  L16(-6) = 0;
-  bx = drd16(0x076e);
-  dwr16(0x076e, 1);
-  dx = drd16(0x006e);
-  dwr16(0x006e, bpoff(-0x1e));
-  L16(-0xa) = bx;
-  L16(-8) = dx;
-  if (CATCH_ERRORS(bpoff(-0x1e))) goto L4046;
-  CALL(open_file_to_read, name, 0x20);
-  CALL(read_block);
-  if ((drd8(0x2911) & 0xfc) != 0x20) goto L403c;
-  if ((drd8(0x4dbb) & 0xf0) != 0x20) goto L403c;
-  if ((drd16(0x4dba) & 0x0fe0) < 0x0620) goto L403c;
-  if ((drd16(0x4dba) & 0x0fe0) >= 0x0a40) goto L403c;
-  dwr16(0x0772, drd16(0x4dba));
-  if (drd8(0x4dc0) != 5) goto L4046;
-  CALL(read_block);
-  if ((drd8(0x2911) & 0xfc) != 0x18) goto L4046;
-  L16(-0xc) = 3;
-  CALL(read_player, bpoff(-0xde), 0x4db2);
-  CALL(read_block);
-  if ((drd8(0x2911) & 0xfc) != 0) goto L4046;
-  L32(-4) = drd32(0x031c);
-  dwr32(0x031c, L32(-0xd2));
-  if (strict != 0) {
-    if (CALL16(ask_password) == 0) {
-      dwr32(0x031c, L32(-4));
-      goto L4041;
     }
   }
-  dwr32(0x031c, L32(-4));
-  if (L32(-0xd2) != 0)
-    strcpy_at(MEM_SEL_DGROUP, 0x1434, 0x2560);
-  else
-    dwr8(0x1434, 0);
-  for (uint16_t k = 0; k < 0xc0; k++) dwr8((uint16_t)(0x51b4 + k), rd8(rt_ss, bpoff((int16_t)(-0xde + k))));
-  strcpy_at(MEM_SEL_DGROUP, 0x1444, name);
   CALL(close_read_file);
-  dwr16(0x076e, L16(-0xa));
-  dwr16(0x006e, L16(-8));
+  g_computer_turns_running = was_running;
+  g_catch_buffer = old_catch;
+  if (result != IS_RACE && was_running == 0 && message != NO_MESSAGE) {
+    copy_text(DS_TEXT_BUFFER, name);
+    CALL(show_message, message, MB_ICONHAND);
+  }
+  uint16_t answer = result;
   FRAME_LEAVE();
-  return 1;
-L403c:
-  L16(-0xc) = 0x0d;
-L4041:
-  L16(-6) = 0xffff;
-L4046:
-  CALL(close_read_file);
-  dwr16(0x006e, L16(-8));
-  dwr16(0x076e, L16(-0xa));
-  if (L16(-0xa) == 0 && L16(-0xc) != 0xffff) {
-    strcpy_at(MEM_SEL_DGROUP, 0x5866, name);
-    CALL(show_message, L16(-0xc), 0x10);
-  }
-  {
-    uint16_t r = L16(-6);
-    FRAME_LEAVE();
-    return r;
-  }
+  return answer;
 }
 
-/* host_timer_proc: 4:0x4dba (Ghidra FUN_1018_4dba, alias fn_04_4dba).
- * 539 bytes. ENTER 0xa,0; PUSH DI; PUSH SI; RETF 0xa. The timer
- * procedure of the main window: FAR PASCAL (hwnd [BP+0xe], msg [BP+0xc], id [BP+0xa], time [BP+6], a
- * dword); returns nothing (AX left over). Not re-entrant (DS:0x3c0). The timer state DS:0x164 is 0xe
- * (waiting for the next player) or 0xf (flashing) or other: in state 0xe, if 14:0x2f40(DS:0x14c) allows,
- * it kills the timer DS:0x162, formats the player number + 1 with DS:[0x190], 14:0x2992 and 14:0x0508(
- * DS:0x5764, name) (the next player's file; a failure shows 8:0x8d94(0x1b, 0x10)), restores DS:0x14c,
- * sets the caption (4:0x02ca), starts a 1000 ms timer in state 0xf, flashes the window, sets the text
- * of string 0x309 and beeps; in state 0xf it flashes the window; otherwise (state 0x14) it counts the
- * players that still have to play with 4:0x4580 and shows "n player(s) (s) left" (strings 0x30a, 0x30b,
- * the plural DS:0x3cd), or, when bit 4 of DS:0x792 says everybody is done, string 0x2b8 and disables the
- * button 0x408 of the dialog. The common end (4f33) invalidates the sibling window when the parent's
- * last child is the window, and while nobody is left to wait for (count 0) it runs 8:0xb8cc (with
- * DS:0x793 bit 2), 4:0x39f8, 22:0x0000 and 8:0xb8f6 and either quits (DS:0x251a bit 3: PostQuitMessage(
- * DS:0x366)) or runs 4:0x39f8 and counts again. */
+/* The timer waits for the next turn: when it is there, load it and call the player. */
+static bool take_new_turn(uint16_t hwnd, int16_t extension_at) {
+  enum { NEW_TURN_CAPTION = 777, ONE_SECOND = 1000 };
+  if (CALL16(has_newer_turn, g_current_player) == 0) return false;
+  uint16_t player = g_current_player;
+  KillTimer(hwnd, g_timer_id);
+  if (!open_turn_of(player, extension_at)) {
+    say_turn_cannot_be_opened();
+    return false;
+  }
+  g_current_player = player;
+  CALL(update_caption_and_panels);
+  g_timer_id = SetTimer(0, TIMER_TURN_IS_THERE, ONE_SECOND, g_timer_proc);
+  g_timer_state = TIMER_TURN_IS_THERE;
+  FlashWindow(g_main_window, true);
+  push16(g_main_window); /* the first argument of SetWindowText is on the stack already */
+  uint16_t caption = game_text(NEW_TURN_CAPTION);
+  drop_words(1);
+  SetWindowText(g_main_window, ds_far(caption));
+  MessageBeep(MB_ICONEXCLAMATION);
+  return true;
+}
+/* The timer of the host: how many players are still out goes to the caption. False when there are no people in the game any more. */
+static bool show_players_out(uint16_t hwnd, uint16_t *out) {
+  enum { ONLY_COMPUTERS = 696, PLAYERS_OUT = 778, PLAYERS_OUT_END = 779, ID_AUTO_GENERATE = 1032 };
+  *out = CALL16(refresh_turn_states);
+  if ((g_ui_flags_c_maybe & UIC_NO_PEOPLE) != 0) {
+    CALL(show_message, ONLY_COMPUTERS, MB_ICONHAND);
+    enable_control(hwnd, ID_AUTO_GENERATE, false);
+    return false;
+  }
+  PRINT_TEXT(PLAYERS_OUT, *out);
+  if (*out != 1) add_text(DS_TEXT_BUFFER, DS_PLURAL);
+  add_text(DS_TEXT_BUFFER, game_text(PLAYERS_OUT_END));
+  SetWindowText(g_main_window, ds_far(DS_TEXT_BUFFER));
+  return true;
+}
+/* The window in front of the main window may be a message box of it. */
+static void repaint_window_in_front(void) {
+  uint16_t window = GetWindow(g_main_window, GW_HWNDPREV);
+  if (GetWindow(window, GW_OWNER) == g_main_window) repaint(window);
+}
+
+/* host_timer_proc: look again while the game is an icon: for the next turn of the player, or, as the host, whether everybody has turned in; then the
+ * turn is generated.
+ * Tag: 4:0x4dba FUN_1018_4dba, FAR PASCAL (window, message, timer, time: dword; only the window is used); no result. */
 DECOMP(4, 0x4dba, host_timer_proc, FAR_PASCAL)
 void host_timer_proc(uint16_t hwnd, uint16_t msg, uint16_t id, uint32_t time)
 {
-  FRAME_ENTER_REGS(0xa, 2);
-  uint16_t di, ax;
+  enum { FRAME = 10, EXTENSION_AT = -10 };
+  FRAME_ENTER_REGS(FRAME, 2);
   (void)msg;
   (void)id;
   (void)time;
-  if (drd16(0x03c0) != 0) {
+  if (g_host_timer_busy != 0) {
     FRAME_LEAVE();
     return;
   }
-  dwr16(0x03c0, 1);
-  L16(-6) = drd16(0x076e);
-  if (drd16(0x0164) == 0x000e) {
-    if (CALL16(has_newer_turn, drd16(0x014c)) == 0) goto L4fc3;
-    di = drd16(0x014c);
-    (void)KillTimer(hwnd, drd16(0x0162));
-    {
-      uint16_t sp0 = rt_sp;
-      wr16(rt_ss, (uint16_t)(sp0 - 2), (uint16_t)(drd16(0x014c) + 1));
-      rt_sp = (uint16_t)(sp0 - 2);
-      (void)_wsprintf(bpfp(-0xa), dsfp(drd16(0x0190)), MK_FP(rt_ss, (uint16_t)(sp0 - 2)));
-      rt_sp = sp0;
+  g_host_timer_busy = 1;
+  uint16_t was_running = g_computer_turns_running, out;
+  if (g_timer_state == TIMER_WAIT_FOR_TURN) {
+    if (take_new_turn(hwnd, EXTENSION_AT)) repaint_window_in_front();
+  } else if (g_timer_state == TIMER_TURN_IS_THERE) {
+    FlashWindow(g_main_window, true);
+  } else {
+    while (show_players_out(hwnd, &out)) {
+      repaint_window_in_front();
+      if (out != 0) break;
+      show_progress_if_wanted();
+      make_turn();
+      CALL(close_progress_window);
+      if (starts_with(STARTUP_GENERATE)) {
+        PostQuitMessage((int16_t)g_quit_exit_code);
+        break;
+      }
+      CALL(run_computer_player_turns);
     }
-    CALL(close_game);
-    if (CALL16(load_game, 0x5764, bpoff(-0xa)) == 0) {
-      CALL(show_message, 0x001b, 0x0010);
-      goto L4fc3;
-    }
-    dwr16(0x014c, di);
-    (void)call4(0x02ca, NULL, 0);
-    ax = SetTimer(0, 0x000f, 0x03e8, drd32(0x53e2));
-    dwr16(0x0162, ax);
-    dwr16(0x0164, 0x000f);
-    (void)FlashWindow(drd16(0x2806), 1);
-    pushw(drd16(0x2806)); /* PUSH [0x2806] is still on the stack while 8:0x8df4 runs */
-    ax = CALL16(string_by_number, 0x0309);
-    SetWindowText(drd16(0x2806), dsfp(ax));
-    popw(1);
-    MessageBeep(0x30);
-    L16(-4) = 1;
-    goto L4f33;
   }
-  if (drd16(0x0164) == 0x000f) {
-    (void)FlashWindow(drd16(0x2806), 1);
-    goto L4fc3;
-  }
-L4f92:
-  L16(-4) = (uint16_t)call4(0x4580, NULL, 0);
-  if ((drd8(0x0792) & 0x10) != 0) {
-    CALL(show_message, 0x02b8, 0x0010);
-    ax = GetDlgItem(hwnd, 0x0408);
-    (void)EnableWindow(ax, 0);
-    goto L4fc3;
-  }
-  /* 4eaa: PUSH AX (the count), string 0x30a of 8:0x8df4, _wsprintf(DS:0x5866, fmt, count) */
-  {
-    uint16_t sp0 = rt_sp;
-    wr16(rt_ss, (uint16_t)(sp0 - 2), L16(-4));
-    rt_sp = (uint16_t)(sp0 - 2);
-    ax = CALL16(string_by_number, 0x030a);
-    (void)_wsprintf(dsfp(0x5866), dsfp(ax), MK_FP(rt_ss, (uint16_t)(sp0 - 2)));
-    rt_sp = sp0;
-  }
-  if (L16(-4) != 1) strcat_at(MEM_SEL_DGROUP, 0x5866, 0x03cd);
-  ax = CALL16(string_by_number, 0x030b);
-  strcat_at(MEM_SEL_DGROUP, 0x5866, ax);
-  SetWindowText(drd16(0x2806), dsfp(0x5866));
-L4f33:
-  L16(-2) = GetWindow(drd16(0x2806), 3);
-  if (GetWindow(L16(-2), 4) == drd16(0x2806)) InvalidateRect(L16(-2), 0, 1);
-  if (L16(-4) != 0) goto L4fc3;
-  if ((drd8(0x0793) & 4) != 0) CALL(open_progress_window);
-  (void)call4(0x39f8, NULL, 0);
-  (void)call22(0x0000, NULL, 0);
-  CALL(close_progress_window);
-  if ((drd8(0x251a) & 8) != 0) {
-    PostQuitMessage((int16_t)drd16(0x0366));
-    goto L4fc3;
-  }
-  (void)call4(0x39f8, NULL, 0);
-  goto L4f92;
-L4fc3:
-  dwr16(0x03c0, 0);
-  dwr16(0x076e, L16(-6));
+  g_host_timer_busy = 0;
+  g_computer_turns_running = was_running;
   FRAME_LEAVE();
 }
 
-/* run_host_mode: 4:0x4090 (Ghidra FUN_1018_4090, alias fn_04_4090).
- * 360 bytes. ENTER 0xc,0; PUSH SI. FAR CDECL, no argument; returns
- * nothing used (every caller ignores AX). Runs the "host mode" dialog (template 0x73, procedure
- * 4:0x467c through MakeProcInstance) over the main window DS:0x2806. Bit 3 of DS:0x790 and bit 5 of
- * DS:0x792 select a status message (14:0x54ea). The main window is hidden first (ShowWindow(DS:0x2806,
- * 0)); when bit 2 of DS:0x251a is set it clears the bit and goes straight to the timer start (41c6).
- * Otherwise it shows the dialog again and again: the result -1 or a timer start (41c6) ends it; a
- * non-zero result runs 8:0xb8cc (when DS:0x793 bit 2), 4:0x39f8 and 22:0x0000, then, while DS:0x378 is
- * still counting down and neither Shift (VK 0x10) nor Control (0x11) is held, again, and finally
- * 8:0xb8f6 and a new dialog; the result 0 (the host chose to continue) clears bit 3 of DS:0x790, runs 14:0x2992,
- * and, unless bit 3 of DS:0x251a is set, creates the window of class DS:0x1ea at the size of the screen
- * (DS:0x312, DS:0x314 = 0) and returns. 41c6 shows the main window minimised (ShowWindow(.., 2)), starts a
- * 10000 ms timer (id 0xd, procedure DS:0x53e2) into DS:0x162 / DS:0x164 = 0xd and calls the timer procedure
- * 4:0x4dba(0, 0, id, 0) once. */
+/* One more of the turns that the host asked for, unless a key is held down. */
+static bool makes_another_turn(void) {
+  if (g_turns_to_generate == 0) return false;
+  g_turns_to_generate--;
+  return !is_down(VK_SHIFT) && !is_down(VK_CONTROL);
+}
+
+/* run_host_mode: show the host mode dialog, again after each turn, until the host closes it or lets the game wait for the players.
+ * Tag: 4:0x4090 FUN_1018_4090, FAR CDECL (); no result. */
 DECOMP(4, 0x4090, run_host_mode, FAR_CDECL)
 void run_host_mode(void)
 {
-  FRAME_ENTER_REGS(0xc, 1);
-  uint16_t si, ax, dx, w;
-  uint32_t pi;
-  if ((drd8(0x0790) & 8) == 0) {
-    if ((drd8(0x0792) & 0x20) == 0) CALL(change_file_mark, 0x0002, 0xffff, 0x0001, 0x0001);
-    dwr8(0x0790, (uint8_t)(drd8(0x0790) | 8));
+  enum { FRAME = 12, CLOSE = 0, AUTO_GENERATE = 0xffff };
+  FRAME_ENTER_REGS(FRAME, 1);
+  if ((g_ui_flags_a_maybe & UIA_HOSTING) == 0) {
+    mark_host_file(true);
+    g_ui_flags_a_maybe |= UIA_HOSTING;
   }
-  (void)ShowWindow(drd16(0x2806), 0);
-  if ((drd8(0x251a) & 4) != 0) {
-    dwr8(0x251a, (uint8_t)(drd8(0x251a) & 0xfb));
-    goto L41c6;
+  ShowWindow(g_main_window, SW_HIDE);
+  uint16_t choice = AUTO_GENERATE;
+  if (starts_with(STARTUP_WAIT)) STARTUP_OPTIONS &= (uint16_t)~STARTUP_WAIT;
+  else choice = run_dialog((uint32_t)FN_HOSTMODEDIALOG, IDD_HOST_MODE, g_main_window);
+  while (choice != AUTO_GENERATE && choice != CLOSE) {
+    do {
+      show_progress_if_wanted();
+      make_turn();
+    } while (makes_another_turn());
+    g_turns_to_generate = 0;
+    CALL(close_progress_window);
+    choice = run_dialog((uint32_t)FN_HOSTMODEDIALOG, IDD_HOST_MODE, g_main_window);
   }
-L40d6:
-  pi = MakeProcInstance((uint32_t)FN_HOSTMODEDIALOG, drd16(0x54f4));
-  ax = (uint16_t)pi;
-  dx = (uint16_t)(pi >> 16);
-  L16(-0xc) = ax;
-  L16(-0xa) = dx;
-  si = (uint16_t)DialogBox(drd16(0x54f4), 0x00000073, drd16(0x2806), pi);
-  FreeProcInstance(L32(-0xc));
-  if ((int16_t)si == -1) goto L41c6;
-  if (si == 0) goto L4158;
-L4113:
-  if ((drd8(0x0793) & 4) != 0) CALL(open_progress_window);
-  (void)call4(0x39f8, NULL, 0);
-  (void)call22(0x0000, NULL, 0);
-  if (drd16(0x0378) != 0) {
-    dwr16(0x0378, (uint16_t)(drd16(0x0378) - 1));
-    if ((int16_t)GetAsyncKeyState(0x10) < 0) goto L4149;
-    if ((int16_t)GetAsyncKeyState(0x11) >= 0) goto L4113;
-  }
-L4149:
-  dwr16(0x0378, 0);
-  CALL(close_progress_window);
-  goto L40d6;
-L4158:
-  if ((drd8(0x0792) & 0x20) == 0) CALL(change_file_mark, 0x0002, 0xffff, 0x0001, 0x0000);
-  dwr8(0x0790, (uint8_t)(drd8(0x0790) & 0xf7));
-  CALL(close_game);
-  if ((drd8(0x251a) & 8) != 0) {
-    FRAME_LEAVE();
-    return;
-  }
-  w = (uint16_t)GetSystemMetrics(0);
-  L16(-8) = w;
-  ax = (uint16_t)GetSystemMetrics(1);
-  ax = CreateWindow(dsfp(0x01ea), dsfp(0x03b5), 0x90000000u, 0, 0, (int16_t)L16(-8), (int16_t)ax, drd16(0x2806), 0,
-                    drd16(0x54f4), 0);
-  dwr16(0x0312, ax);
-  dwr16(0x0314, 0);
-  FRAME_LEAVE();
-  return;
-L41c6:
-  (void)ShowWindow(drd16(0x2806), 2);
-  ax = SetTimer(0, 0x000d, 0x2710, drd32(0x53e2));
-  dwr16(0x0162, ax);
-  dwr16(0x0164, 0x000d);
-  {
-    const uint16_t a[5] = {0, 0, ax, 0, 0};
-    (void)far_call(4, 0x4dba, a, 5, FAR_PASCAL);
+  if (choice == AUTO_GENERATE) {
+    start_waiting(TIMER_HOST);
+  } else {
+    mark_host_file(false);
+    g_ui_flags_a_maybe &= (uint8_t)~UIA_HOSTING;
+    CALL(close_game);
+    if (!starts_with(STARTUP_GENERATE)) open_title_window(DS_HOST_TITLE);
   }
   FRAME_LEAVE();
 }
 
-/* Create (or invalidate) one of the small child windows of the main window: CreateWindow(class DS:cls,
- * no title, WS_CHILD | WS_VISIBLE, x, y, cx, cy, parent DS:0x2806, no id, instance DS:0x54f4). */
-static uint16_t child_window(uint16_t cls, int16_t x, int16_t y, int16_t cx, int16_t cy)
-{
-  return CreateWindow(dsfp(cls), 0, 0x50000000u, x, y, cx, cy, drd16(0x2806), 0, drd16(0x54f4), 0);
+/* A pane of the main window. It gets its place later. */
+static uint16_t create_pane(uint16_t class_name, int16_t away, int16_t width, int16_t height) {
+  return CreateWindow(ds_far(class_name), 0, WS_CHILD | WS_VISIBLE, away, away, width, height, g_main_window, 0, g_app_instance, 0);
+}
+/* The name of the game file without its path, at most 8 characters in small letters, and ".m" with the number of the player. */
+static void print_short_file_name(int16_t out_at) {
+  enum { LONGEST = 8 };
+  uint16_t start = (uint16_t)(DS_GAME_FILE_NAME + strlen(LINN(DS_GAME_FILE_NAME)) - 1);
+  while (start > DS_GAME_FILE_NAME && NEAR_AT(uint8_t, start - 1) != '\\' && NEAR_AT(uint8_t, start - 1) != ':') start--;
+  BP_LOCAL(uint8_t, out_at + LONGEST) = 0;
+  CALL(crt_strncpy, bp_near(out_at), start, LONGEST);
+  CALL(crt_strlwr, bp_near(out_at));
+  uint16_t end = (uint16_t)(bp_near(out_at) + strlen(LIN(bp_far(out_at))));
+  print_int(MK_FP(rt_ss, end), DS_TURN_SUFFIX, (uint16_t)(g_current_player + 1));
 }
 
-/* update_caption_and_panels: 4:0x02ca (Ghidra FUN_1018_02ca, alias fn_04_02ca).
- * 606 bytes. ENTER 0x7a,0; PUSH DI; PUSH SI. FAR CDECL, no argument; no
- * result (AX left over). Sets the caption of the main window DS:0x2806 to game-name + player (the
- * text of 7:0x0b84 for the current player DS:0x14c), or to the string DS:0x34c (_wsprintf(BP-0x78,
- * DS:0x34c, DS:0x90)) when there is no current player (DS:0x14c = 0xffff). With a player: takes the
- * base name of the file DS:0x5764 (after the last '\' or ':'), copies up to 8 characters to BP-0x14,
- * upper-cases them (34:0x05a0), appends DS:0x32e formatted with player + 1, and the caption is
- * _wsprintf(BP-0x78, DS:0x333, DS:0x90, 7:0x0b84(player, 0, 1L, 0L), BP-0x14). Then the four small child
- * windows of the class names DS:0x1a2, 0x1ac, 0x1b6, 0x202 are created, or invalidated when they
- * exist; the first one is also given 0x3e8 in DS:0x27ea/0x27ec and 11:0x4c62 runs on it, and the
- * window DS:0x158 (class DS:0x1c2) is destroyed and recreated, followed by 4:0x5d98. The second window
- * uses the widths BP-4 and BP-2 (uninitialised stack words, as in the original). */
+/* update_caption_and_panels: after a game was loaded, write its name and that of the player in the caption, and make the panes or repaint them.
+ * Tag: 4:0x02ca FUN_1018_02ca, FAR CDECL (); no result. For the host there is only the caption.
+ * The width and the height that the pane of the mines is made with are words of the frame that were never set; layout_panels corrects them. */
 DECOMP(4, 0x02ca, update_caption_and_panels, FAR_CDECL)
 void update_caption_and_panels(void)
 {
-  FRAME_ENTER_REGS(0x7a, 2);
-  uint16_t si, di, dx, ax, bx;
-  if (drd16(0x014c) == 0xffff) goto L038a;
-  dx = 0x5764;
-  si = (uint16_t)(0x5763 + strlen_at(MEM_SEL_DGROUP, 0x5764));
-  if (si > dx) {
-    do {
-      bx = (uint16_t)(si - 1);
-      L16(-0x7a) = bx;
-      if (drd8(bx) == 0x5c) break;
-      if (drd8(bx) == 0x3a) break;
-      si = bx;
-    } while (si > 0x5764);
+  enum { FRAME = 122, CAPTION_AT = -120, FILE_AT = -20, NEVER_SET_WIDTH_AT = -4, NEVER_SET_HEIGHT_AT = -2, MAP_AWAY = -200, AWAY = -500, SMALL = 10, MAP_START = 1000 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  if (!has_player()) {
+    PRINT(bp_far(CAPTION_AT), ds_far(DS_HOST_CAPTION), ARG32(ds_far(DS_GAME_NAME)));
+    SetWindowText(g_main_window, bp_far(CAPTION_AT));
+    FRAME_LEAVE();
+    return;
   }
-  L8(-0xc) = 0;
-  CALL(crt_strncpy, bpoff(-0x14), si, 8);
-  CALL(crt_strlwr, bpoff(-0x14));
-  {
-    uint16_t sp0 = rt_sp;
-    wr16(rt_ss, (uint16_t)(sp0 - 2), (uint16_t)(drd16(0x014c) + 1));
-    rt_sp = (uint16_t)(sp0 - 2);
-    di = bpoff(-0x14);
-    si = strlen_at(rt_ss, di);
-    (void)_wsprintf(MK_FP(rt_ss, (uint16_t)(bpoff(-0x14) + si)), dsfp(0x032e), MK_FP(rt_ss, (uint16_t)(sp0 - 2)));
-    rt_sp = sp0;
-  }
-  /* the stack still holds PUSH SS; PUSH BP-0x14 (the third string of the caption) when 7:0x0b84 is called */
-  pushw(rt_ss);
-  pushw(bpoff(-0x14));
-  ax = CALL16(format_player_name, drd16(0x014c), 0, 1, 0, 0, 0);
-  pushw(MEM_SEL_DGROUP);
-  pushw(ax);
-  pushw(MEM_SEL_DGROUP);
-  pushw(0x0090);
-  (void)_wsprintf(bpfp(-0x78), dsfp(0x0333), MK_FP(rt_ss, rt_sp));
-  popw(6);
-  goto L039f;
-L038a:
-  {
-    pushw(MEM_SEL_DGROUP);
-    pushw(0x0090);
-    (void)_wsprintf(bpfp(-0x78), dsfp(0x034c), MK_FP(rt_ss, rt_sp));
-    popw(2);
-  }
-L039f:
-  SetWindowText(drd16(0x2806), bpfp(-0x78));
-  if (drd16(0x014c) == 0xffff) goto L0524;
-  if (drd16(0x0150) == 0) {
-    dwr16(0x0150, child_window(0x01a2, (int16_t)0xff38, (int16_t)0xff38, 0x0a, 0x0a));
+  print_short_file_name(FILE_AT);
+  push32(bp_far(FILE_AT));
+  uint16_t name = CALL16(format_player_name, g_current_player, 0, 1, 0, 0, 0);
+  push32(ds_far(name));
+  push32(ds_far(DS_GAME_NAME));
+  _wsprintf(bp_far(CAPTION_AT), ds_far(DS_PLAYER_CAPTION), MK_FP(rt_ss, rt_sp));
+  drop_words(6);
+  SetWindowText(g_main_window, bp_far(CAPTION_AT));
+
+  if (g_hwnd_map == 0) {
+    g_hwnd_map = create_pane(DS_CLASS_SCANNER, MAP_AWAY, SMALL, SMALL);
   } else {
-    InvalidateRect(drd16(0x0150), 0, 1);
-    dwr16(0x27ea, 0x03e8);
-    dwr16(0x27ec, 0x03e8);
-    CALL(set_map_scroll_range, drd16(0x0150));
+    repaint(g_hwnd_map);
+    g_map_scroll_y = MAP_START;
+    g_map_scroll_x = MAP_START;
+    CALL(set_map_scroll_range, g_hwnd_map);
   }
-  if (drd16(0x0154) == 0)
-    dwr16(0x0154, child_window(0x01ac, (int16_t)0xfe0c, (int16_t)0xfe0c, (int16_t)L16(-4), (int16_t)L16(-2)));
-  else
-    InvalidateRect(drd16(0x0154), 0, 1);
-  if (drd16(0x0156) == 0)
-    dwr16(0x0156, child_window(0x01b6, (int16_t)0xfe0c, (int16_t)0xfe0c, 0x0a, 0x0a));
-  else
-    InvalidateRect(drd16(0x0156), 0, 1);
-  if (drd16(0x015a) == 0)
-    dwr16(0x015a, child_window(0x0202, (int16_t)0xfe0c, (int16_t)0xfe0c, 0x0a, 0x0a));
-  else
-    InvalidateRect(drd16(0x015a), 0, 1);
-  if (drd16(0x0158) != 0) (void)DestroyWindow(drd16(0x0158));
-  dwr16(0x0158, child_window(0x01c2, (int16_t)0xfe0c, (int16_t)0xfe0c, 0x0a, 0x0a));
-  (void)call4(0x5d98, NULL, 0);
-L0524:
+  if (g_hwnd_info_panel == 0) g_hwnd_info_panel = create_pane(DS_CLASS_MINES, AWAY, BP_LOCAL(int16_ua, NEVER_SET_WIDTH_AT), BP_LOCAL(int16_ua, NEVER_SET_HEIGHT_AT));
+  else repaint(g_hwnd_info_panel);
+  if (g_hwnd_top_left_panel_maybe == 0) g_hwnd_top_left_panel_maybe = create_pane(DS_CLASS_PLANET, AWAY, SMALL, SMALL);
+  else repaint(g_hwnd_top_left_panel_maybe);
+  if (g_hwnd_toolbar_maybe == 0) g_hwnd_toolbar_maybe = create_pane(DS_CLASS_TOOLBAR, AWAY, SMALL, SMALL);
+  else repaint(g_hwnd_toolbar_maybe);
+  if (g_hwnd_message_window != 0) DestroyWindow(g_hwnd_message_window);
+  g_hwnd_message_window = create_pane(DS_CLASS_MESSAGES, AWAY, SMALL, SMALL);
+  CALL(layout_panels);
   FRAME_LEAVE();
 }
 
-/* open_game_file: 4:0x3b66 (Ghidra FUN_1018_3b66, alias fn_04_3b66).
- * 869 bytes. ENTER 0x34a,0; PUSH DI; PUSH SI. FAR CDECL (hwnd [BP+6],
- * mode [BP+8]); returns AX (0, 1, 0xffff or the result of 4:0x3ecc). "Open a game file" for the main
- * window: BP-0x14a is a path buffer, BP-0x24a the filter text, BP-0x34a the file title and BP-0x4a an
- * OPENFILENAME (0x48 bytes, nFileOffset BP-0x16, nFileExtension BP-0x14) for GetOpenFileName.
- * With bit 0 of DS:0x251a ("use the current name") the name DS:0x5764 is copied to the buffer, its
- * last '\' cut off in DS:0x5764 itself (34:0x0578), and the extension looked up with 34:0x0578(buf,
- * '.'); with no extension 14:0x52bc(2, 0xffff) gives a name in DS:0x5866 that replaces the buffer.
- * Without the bit the filter string of 8:0x8dc0 (string 0x306 + (mode == 0), '|' turned to NUL) and the
- * dialog GetOpenFileName(BP-0x4a) (flags 0x1804, initial dir DS:0x212) choose the name; it asks again from
- * the check at 3c11 while the dialog answers non-zero. DS:0x76e is 1 while the check 4:0x3ecc(name,
- * mode == 0) runs. mode != 0 returns its result (a name copy to DS:0x1444 when positive). Mode 0: a
- * positive result clears bit 0 of DS:0x251a and, unless it was -1, calls 28:0x0000(hwnd, 0L); a
- * zero result loads the game with 14:0x2992 and 14:0x0508(buf, ext), clears bit 0 of DS:0x251a, keeps
- * the directory in DS:0x212 (34:0x0352), resets the selection DS:0x4b74.., redraws the caption (4:0x02ca),
- * and posts the "new game" command 0xfa1 to the main window DS:0x2806; with no current player it
- * destroys the start window DS:0x312 once and runs 4:0x4090. */
+/* Let the player choose a file; the path goes to the frame. */
+static bool ask_for_file(uint16_t hwnd, bool only_races, int16_t dialog_at, int16_t path_at, int16_t filter_at, int16_t title_at) {
+  enum { RACE_FILTER = 774, GAME_FILTER = 775, PATH_SIZE = 256 };
+  BP_LOCAL(uint8_t, path_at) = 0;
+  CALL(load_string_near, only_races ? RACE_FILTER : GAME_FILTER, bp_near(filter_at));
+  for (uint8_t *c = LIN(bp_far(filter_at)); *c != 0; c++) {
+    if (*c == '|') *c = 0;
+  }
+  OPENFILENAME16 *dialog = LIN(bp_far(dialog_at));
+  memset(dialog, 0, sizeof *dialog);
+  dialog->lStructSize = sizeof *dialog;
+  dialog->hwndOwner = hwnd;
+  dialog->lpstrFilter = bp_far(filter_at);
+  dialog->nFilterIndex = 1;
+  dialog->lpstrFile = bp_far(path_at);
+  dialog->nMaxFile = PATH_SIZE;
+  dialog->lpstrFileTitle = bp_far(title_at);
+  dialog->nMaxFileTitle = PATH_SIZE;
+  dialog->lpstrInitialDir = ds_far(DS_INITIAL_DIRECTORY);
+  dialog->Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
+  return GetOpenFileName(bp_far(dialog_at)) != 0;
+}
+/* Take the file that was named at the start. Without an extension it is the file of the host. */
+static void take_named_file(int16_t dialog_at, int16_t path_at) {
+  copy_text(bp_near(path_at), DS_GAME_FILE_NAME);
+  uint16_t slash = CALL16(crt_strrchr, DS_GAME_FILE_NAME, '\\');
+  NEAR_AT(uint8_t, slash) = 0; /* of a name without a path that is DS:0 */
+  uint16_t dot = CALL16(crt_strrchr, bp_near(path_at), '.');
+  if (dot == 0) {
+    CALL(make_file_name, HOST_FILE, PLAYER_INDEX_HOST);
+    copy_text(bp_near(path_at), DS_TEXT_BUFFER);
+    dot = CALL16(crt_strrchr, bp_near(path_at), '.');
+  }
+  OPENFILENAME16 *dialog = LIN(bp_far(dialog_at));
+  dialog->nFileExtension = (uint16_t)(dot - bp_near(path_at) + 1);
+  dialog->nFileOffset = 0;
+}
+/* The game was named at the start: keep its directory for the next open dialog, and see whether what the ini file says about the selection is about it. */
+static void note_named_game(uint16_t path) {
+  STARTUP_OPTIONS &= (uint16_t)~STARTUP_OPEN_FILE;
+  uint16_t slash = CALL16(crt_strrchr, path, '\\');
+  if (slash != 0) {
+    uint16_t length = (uint16_t)(slash - path);
+    CALL(crt_strncpy, DS_INITIAL_DIRECTORY, path, length);
+    NEAR_AT(uint8_t, DS_INITIAL_DIRECTORY + length) = 0;
+  }
+  if (!has_player() && !starts_with(STARTUP_GENERATE)) g_ui_flags_e_maybe |= UIE_FOR_HOST;
+  if (g_ini_game_id != g_game_id || g_ini_selection_turn < g_current_turn) STARTUP_OPTIONS &= (uint16_t)~STARTUP_WHEN_COMPLETE;
+}
+static void select_nothing(void) {
+  NEAR_AT(uint32_ua, DS_SELECTION) = 0;
+  NEAR_AT(uint32_ua, DS_SELECTED_ID) = (uint32_t)-1;
+  g_selection_allowed_mask = 0;
+  g_selection_mode = 0;
+  NEAR_AT(uint32_ua, DS_SELECTED_FLEET_ID) = (uint32_t)-1;
+  g_selected_planet = SELECTION_NONE;
+  g_selection_paths_drawn = 0;
+}
+
+/* open_game_file: open a file that the player chooses, or the one that was named at the start: a game, or a race for the race wizard.
+ * Tag: 4:0x3b66 FUN_1018_3b66, FAR CDECL (parent window, 1 = only read a race); AX = 1 when a game was opened that is not for the host, 0 otherwise,
+ * -1 when the file was refused; for a race the result of read_race_file.
+ * Host mode is over when this returns. */
 DECOMP(4, 0x3b66, open_game_file, FAR_CDECL)
-uint16_t open_game_file(uint16_t hwnd, uint16_t mode)
+uint16_t open_game_file(uint16_t hwnd, uint16_t only_race)
 {
-  FRAME_ENTER_REGS(0x34a, 2);
-  uint16_t si, di, ax, bx;
-  if ((drd8(0x251a) & 1) != 0) {
-    strcpy_at(rt_ss, bpoff(-0x14a), 0x5764);
-    bx = CALL16(crt_strrchr, 0x5764, 0x5c);
-    dwr8(bx, 0);
-    L16(-2) = CALL16(crt_strrchr, bpoff(-0x14a), 0x2e);
-    if (L16(-2) == 0) {
-      CALL(make_file_name, 0x0002, 0xffff);
-      strcpy_at(MEM_SEL_DGROUP, bpoff(-0x14a), 0x5866);
-      L16(-2) = CALL16(crt_strrchr, bpoff(-0x14a), 0x2e);
-    }
-    L16(-0x14) = (uint16_t)(L16(-2) - bpoff(-0x14b));
-    L16(-0x16) = 0;
-    dwr16(0x076e, 1);
-    dwr8(0x0212, 0);
-    goto L3c1e;
-  }
-  L8(-0x14a) = 0;
-  (void)CALL(load_string_near, (uint16_t)((mode == 0 ? 1 : 0) + 0x306), bpoff(-0x24a));
-  si = 0;
-  if (L8(-0x24a) != 0) {
-    do {
-      if (L8((int16_t)(-0x24a + (int16_t)si)) == 0x7c) L8((int16_t)(-0x24a + (int16_t)si)) = 0;
-      si++;
-    } while (L8((int16_t)(-0x24a + (int16_t)si)) != 0);
-  }
-  for (uint16_t k = 0; k < 0x48; k++) L8((int16_t)(-0x4a + (int16_t)k)) = 0;
-  L16(-0x4a) = 0x48;
-  L16(-0x48) = 0;
-  L16(-0x46) = hwnd;
-  L16(-0x42) = bpoff(-0x24a);
-  L16(-0x40) = rt_ss;
-  L16(-0x36) = 1;
-  L16(-0x34) = 0;
-  L16(-0x32) = bpoff(-0x14a);
-  L16(-0x30) = rt_ss;
-  L16(-0x2a) = bpoff(-0x34a);
-  L16(-0x28) = rt_ss;
-  L32(-0x2e) = 0x100;
-  L32(-0x26) = 0x100;
-  L16(-0x22) = 0x0212;
-  L16(-0x20) = MEM_SEL_DGROUP;
-  L16(-0x1a) = 0x1804;
-  L16(-0x18) = 0;
-  if (GetOpenFileName(bpfp(-0x4a)) == 0) goto L3ec5;
-  dwr8(0x0212, 0); /* 3c11 */
-L3c1e:
-  {
-    /* PUSH (mode == 0); PUSH BP + [BP-0x16] - 0x14a; CALL 4:0x3ecc */
-    const uint16_t a[2] = {(uint16_t)(bpoff(-0x14a) + L16(-0x16)), (uint16_t)(mode == 0 ? 1 : 0)};
-    L16(-2) = (uint16_t)call4(0x3ecc, a, 2);
-  }
-  if (mode != 0) {
-    if ((int16_t)L16(-2) > 0) {
-      di = (uint16_t)(bpoff(-0x14a) + L16(-0x16));
-      strcpy_at(rt_ss, 0x1444, di);
-    }
-    ax = L16(-2);
+  enum { FRAME = 842, DIALOG_AT = -74, PATH_AT = -330, FILTER_AT = -586, TITLE_AT = -842 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  const OPENFILENAME16 *dialog = LIN(bp_far(DIALOG_AT));
+  if (starts_with(STARTUP_OPEN_FILE)) {
+    take_named_file(DIALOG_AT, PATH_AT);
+    g_computer_turns_running = 1;
+  } else if (!ask_for_file(hwnd, only_race != 0, DIALOG_AT, PATH_AT, FILTER_AT, TITLE_AT)) {
     FRAME_LEAVE();
-    return ax;
+    return 0;
   }
-  if (L16(-2) != 0) {
-    if ((drd8(0x251a) & 1) != 0 && drd32(0x0872) == 0) L16(-2) = 0xffff;
-    dwr16(0x076e, 0);
-    dwr8(0x251a, (uint8_t)(drd8(0x251a) & 0xfe));
-    if (L16(-2) == 0xffff) {
-      FRAME_LEAVE();
-      return 0xffff;
-    }
-    CALL(run_race_wizard, hwnd, 0, 0);
-    goto L3ec5;
+  NEAR_AT(uint8_t, DS_INITIAL_DIRECTORY) = 0;
+  uint16_t name = (uint16_t)(bp_near(PATH_AT) + dialog->nFileOffset);
+  uint16_t race = CALL16(read_race_file, name, only_race == 0);
+  if (only_race != 0) {
+    if ((int16_t)race > 0) copy_text(DS_RACE_FILE_NAME, name);
+    FRAME_LEAVE();
+    return race;
   }
-  /* 3d5e */
-  L8((int16_t)(-0x14b + (int16_t)L16(-0x14))) = 0;
+  if (race != NOT_A_RACE) {
+    if (starts_with(STARTUP_OPEN_FILE) && g_serial_number == 0) race = RACE_IS_REFUSED;
+    g_computer_turns_running = 0;
+    STARTUP_OPTIONS &= (uint16_t)~STARTUP_OPEN_FILE;
+    if (race != RACE_IS_REFUSED) CALL(run_race_wizard, hwnd, 0, 0);
+    FRAME_LEAVE();
+    return race == RACE_IS_REFUSED ? RACE_IS_REFUSED : 0;
+  }
+  uint16_t extension = (uint16_t)(bp_near(PATH_AT) + dialog->nFileExtension);
+  NEAR_AT(uint8_t, extension - 1) = 0;
   CALL(close_game);
-  strcpy_at(rt_ss, 0x5764, bpoff(-0x14a));
-  if (CALL16(load_game, bpoff(-0x14a), (uint16_t)(bpoff(-0x14a) + L16(-0x14))) == 0) {
-    if ((drd8(0x251a) & 1) != 0) {
-      dwr16(0x251a, 0);
-      dwr16(0x076e, 0);
+  copy_text(DS_GAME_FILE_NAME, bp_near(PATH_AT));
+  if (CALL16(load_game, bp_near(PATH_AT), extension) == 0) {
+    if (starts_with(STARTUP_OPEN_FILE)) {
+      STARTUP_OPTIONS = 0;
+      g_computer_turns_running = 0;
     }
-    goto L3ec5;
+    FRAME_LEAVE();
+    return 0;
   }
-  if ((drd8(0x251a) & 1) != 0) {
-    dwr16(0x076e, 0);
-    dwr8(0x251a, (uint8_t)(drd8(0x251a) & 0xfe));
-    si = CALL16(crt_strrchr, bpoff(-0x14a), 0x5c);
-    if (si != 0) {
-      di = (uint16_t)(si - bpoff(-0x14a));
-      CALL(crt_strncpy, 0x0212, bpoff(-0x14a), di);
-      dwr8((uint16_t)(di + 0x0212), 0);
-    }
-    if (drd16(0x014c) == 0xffff && (drd8(0x251a) & 8) == 0) dwr8(0x0794, (uint8_t)(drd8(0x0794) | 4));
-    if (drd32(0x2522) != drd32(0x0070) || drd16(0x251c) < drd16(0x0082)) dwr8(0x251a, (uint8_t)(drd8(0x251a) & 0xef));
+  if (starts_with(STARTUP_OPEN_FILE)) {
+    g_computer_turns_running = 0;
+    note_named_game(bp_near(PATH_AT));
   }
-  dwr32(0x4b74, 0);
-  dwr32(0x4b78, 0xffffffffu);
-  dwr16(0x4b82, 0);
-  dwr16(0x4b80, 0);
-  dwr32(0x4b86, 0xffffffffu);
-  dwr16(0x4b84, 0xffff);
-  dwr16(0x055c, 0);
-  (void)call4(0x02ca, NULL, 0);
-  if (drd16(0x014c) == 0xffff) {
-    if (drd16(0x0312) != 0 && drd16(0x0314) == 0) {
-      dwr16(0x0314, 1);
-      (void)DestroyWindow(drd16(0x0312));
-      dwr16(0x0312, 0);
-    }
-    (void)call4(0x4090, NULL, 0);
-    goto L3ec5;
+  select_nothing();
+  CALL(update_caption_and_panels);
+  if (!has_player()) {
+    if (g_start_window != 0) close_title_window();
+    CALL(run_host_mode);
+    FRAME_LEAVE();
+    return 0;
   }
-  si = (uint16_t)((drd16(0x251a) & 0x01e0) >> 5);
-  (void)SendMessage(drd16(0x2806), 0x0111, 0x0fa1, 0);
-  if (si != 0 && (drd16(0x251a) & 0x01e0) == 0) goto L3e7b;
-  dwr16(0x251a, (uint16_t)(drd16(0x251a) & 0xfe1f));
-  if ((drd16(0x251a) & 0x01e0) != 0) goto L3e7b;
-  if (drd16(0x4d96) != 0) (void)call4(0x1e5e, NULL, 0);
-L3e7b:
+  bool restores = selection_to_restore() != 0;
+  send_game_loaded();
+  if (!restores || selection_to_restore() != 0) {
+    set_selection_to_restore(0);
+    if (g_planet_count != 0) CALL(select_home_object);
+  }
   FRAME_LEAVE();
   return 1;
-L3ec5:
-  FRAME_LEAVE();
-  return 0;
 }
 
-/* 16-bit IDIV (CWD; IDIV cx): the original traps (#DE) on a zero divisor and on a quotient outside 16 bits. */
-__attribute__((unused)) static void idiv16_cwd(uint16_t ax, uint16_t den, uint16_t *q, uint16_t *r)
-{
-  int16_t n = (int16_t)ax, d = (int16_t)den;
-  if (d == 0 || (n == INT16_MIN && d == -1)) {
-    fprintf(stderr, "4:idiv: divide error\n");
-    abort();
-  }
-  *q = (uint16_t)(int16_t)(n / d);
-  *r = (uint16_t)(int16_t)(n % d);
-}
-
-/* register_window_classes: 4:0x0000 (Ghidra FUN_1018_0000, alias fn_04_0000).
- * 689 bytes. ENTER 0x1a,0. FAR CDECL, no argument; returns 1 when every
- * class was registered, else 0 (the first failing RegisterClass). WNDCLASS16 at BP-0x1a (style, proc
- * offset/selector, cbClsExtra, cbWndExtra, hInstance DS:0x54f4, hIcon, hCursor, hbrBackground, menu name,
- * class name). Eleven classes, in order (proc segment:offset, style, background, class name DS:off):
- *   4:0x528 0xb brush 0xd (a literal, not a stock object), menu 0x324, name 0x196, LoadCursor(0, IDC_ARROW) |
- *   6:0 0x20b stock 1 name 0x1c2 (icon and menu cleared) | 11:0 0x20b stock 4 0x1a2 | 5:0 0x20b stock 1 0x1ac |
- *   13:0 0x208 stock 1 0x202 | 9:0 0x200 stock 1 0x1b6 | 24:0 0xa00 stock 0 0x1d0 | 13:0x1224 0xa00 stock 0 0x20a |
- *   27:0x1c68 0x200 stock 1 0x1dc | 4:0x60f6 style 0 stock 4 0x1ea, new LoadCursor | 32:0 0xb stock 1 0x1f6, new
- *   LoadCursor. Fields a class does not set keep the previous class's values (the same stack words). */
+/* register_window_classes: register the classes of all the windows of the game.
+ * Tag: 4:0x0000 FUN_1018_0000, FAR CDECL (); AX = 0 when one of them could not be registered.
+ * A window without a cursor of its own keeps the arrow of the class before it. */
 DECOMP(4, 0x0000, register_window_classes, FAR_CDECL)
 uint16_t register_window_classes(void)
 {
-  FRAME_ENTER(0x1a);
-  L16(-0x1a) = 0x000b;
-  L16(-0x18) = 0x0528;
-  L16(-0x16) = SEG_SEL(4);
-  L16(-0x14) = 0;
-  L16(-0x12) = 0;
-  L16(-0x10) = drd16(0x54f4);
-  L16(-0x0e) = 0;
-  L16(-0x0c) = LoadCursor(0, 0x00007f00);
-  L16(-0x0a) = 0x000d;
-  L16(-8) = 0x0324;
-  L16(-6) = MEM_SEL_DGROUP;
-  L16(-4) = 0x0196;
-  L16(-2) = MEM_SEL_DGROUP;
-  if (RegisterClass(bpfp(-0x1a)) == 0) goto fail;
-  {
-    /* classes 2 to 9: { style, proc off, proc seg, stock brush, name, clears hIcon (and the menu for the first) } */
-    static const struct { uint16_t style, off, seg, brush, name; uint8_t first, icon; } t[] = {
-        {0x020b, 0x0000, 6, 1, 0x01c2, 1, 0},  {0x020b, 0x0000, 11, 4, 0x01a2, 0, 0},
-        {0x020b, 0x0000, 5, 1, 0x01ac, 0, 0},  {0x0208, 0x0000, 13, 1, 0x0202, 0, 0},
-        {0x0200, 0x0000, 9, 1, 0x01b6, 0, 1},  {0x0a00, 0x0000, 24, 0, 0x01d0, 0, 1},
-        {0x0a00, 0x1224, 13, 0, 0x020a, 0, 1}, {0x0200, 0x1c68, 27, 1, 0x01dc, 0, 1},
-    };
-    for (uint16_t i = 0; i < sizeof t / sizeof t[0]; i++) {
-      L16(-0x1a) = t[i].style;
-      L16(-0x18) = t[i].off;
-      L16(-0x16) = SEG_SEL(t[i].seg);
-      if (t[i].first) {
-        L16(-0x0e) = 0;
-        L32(-8) = 0;
-      }
-      L16(-0x0a) = GetStockObject((int16_t)t[i].brush);
-      if (t[i].icon) L16(-0x0e) = 0;
-      L16(-4) = t[i].name;
-      L16(-2) = MEM_SEL_DGROUP;
-      if (RegisterClass(bpfp(-0x1a)) == 0) goto fail;
-    }
+  enum { FRAME = 26, CLASS_AT = -26, CS_SAVEBITS = 2048, WORKSPACE = 13 /* COLOR_APPWORKSPACE + 1 */, REDRAWS = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS };
+  static const struct { uint32_t procedure; uint16_t style, name, brush; bool loads_arrow; } classes[] = {
+    {FN_FRAMEWNDPROC, REDRAWS, DS_CLASS_FRAME, WORKSPACE, true},
+    {FN_MESSAGEWNDPROC, REDRAWS | CS_NOCLOSE, DS_CLASS_MESSAGES, LTGRAY_BRUSH, false},
+    {FN_SCANNERWNDPROC, REDRAWS | CS_NOCLOSE, DS_CLASS_SCANNER, BLACK_BRUSH, false},
+    {FN_MINEWNDPROC, REDRAWS | CS_NOCLOSE, DS_CLASS_MINES, LTGRAY_BRUSH, false},
+    {FN_TBWNDPROC, CS_NOCLOSE | CS_DBLCLKS, DS_CLASS_TOOLBAR, LTGRAY_BRUSH, false},
+    {FN_PLANETWNDPROC, CS_NOCLOSE, DS_CLASS_PLANET, LTGRAY_BRUSH, false},
+    {FN_POPUPWNDPROC, CS_NOCLOSE | CS_SAVEBITS, DS_CLASS_POPUP, WHITE_BRUSH, false},
+    {FN_TOOLTIPWNDPROC, CS_NOCLOSE | CS_SAVEBITS, DS_CLASS_TOOLTIP, WHITE_BRUSH, false},
+    {FN_BROWSERWNDPROC, CS_NOCLOSE, DS_CLASS_BROWSER, LTGRAY_BRUSH, false},
+    {FN_TITLEWNDPROC, 0, DS_CLASS_TITLE, BLACK_BRUSH, true},
+    {FN_REPORTDLG, REDRAWS, DS_CLASS_REPORT, LTGRAY_BRUSH, true},
+  };
+  FRAME_ENTER(FRAME);
+  WNDCLASS16 *class = LIN(bp_far(CLASS_AT));
+  class->cbClsExtra = 0;
+  class->cbWndExtra = 0;
+  class->hInstance = g_app_instance;
+  class->hIcon = 0;
+  bool good = true;
+  for (uint16_t i = 0; good && i < sizeof classes / sizeof classes[0]; i++) {
+    bool is_frame = classes[i].brush == WORKSPACE;
+    class->style = classes[i].style;
+    class->lpfnWndProc = classes[i].procedure;
+    if (classes[i].loads_arrow) class->hCursor = LoadCursor(0, IDC_ARROW_ID);
+    class->hbrBackground = is_frame ? WORKSPACE : GetStockObject((int16_t)classes[i].brush);
+    class->lpszMenuName = is_frame ? ds_far(DS_MENU) : 0;
+    class->lpszClassName = ds_far(classes[i].name);
+    good = RegisterClass(bp_far(CLASS_AT)) != 0;
   }
-  /* title class 4:0x60f6 */
-  L16(-0x18) = 0x60f6;
-  L16(-0x16) = SEG_SEL(4);
-  L16(-0x14) = 0;
-  L16(-0x12) = 0;
-  L16(-0x10) = drd16(0x54f4);
-  L16(-0x1a) = 0;
-  L16(-0x0e) = 0;
-  L16(-0x0c) = LoadCursor(0, 0x00007f00);
-  L16(-0x0a) = GetStockObject(4);
-  L32(-8) = 0;
-  L16(-4) = 0x01ea;
-  L16(-2) = MEM_SEL_DGROUP;
-  if (RegisterClass(bpfp(-0x1a)) == 0) goto fail;
-  L16(-0x1a) = 0x000b;
-  L16(-0x18) = 0;
-  L16(-0x16) = SEG_SEL(32);
-  L16(-0x14) = 0;
-  L16(-0x12) = 0;
-  L16(-0x10) = drd16(0x54f4);
-  L16(-0x0e) = 0;
-  L16(-0x0c) = LoadCursor(0, 0x00007f00);
-  L16(-0x0a) = GetStockObject(1);
-  L32(-8) = 0;
-  L16(-4) = 0x01f6;
-  L16(-2) = MEM_SEL_DGROUP;
-  {
-    uint16_t r = RegisterClass(bpfp(-0x1a)) != 0 ? 1 : 0;
-    FRAME_LEAVE();
-    return r;
-  }
-fail:
   FRAME_LEAVE();
-  return 0;
+  return good;
 }
 
-/* layout_panels: 4:0x5d98 (Ghidra FUN_1018_5d98, alias fn_04_5d98).
- * 862 bytes. ENTER 0xa,0; PUSH DI; PUSH SI. FAR CDECL, no argument; no
- * result (AX left over). Lays out the child windows of the main window DS:0x2806 (not when it does not exist or
- * is iconic): the marker/side panels DS:0x150 (map), 0x154, 0x156, 0x158 and 0x15a, sized from the client size
- * DS:0x264a / 0x264c, the font height DS:0x267a and the minimum sizes DS:0x2654..0x265e. The mode word DS:0x255e
- * is 1 or 2 (the panels along the right side: layout B, columns DS:0x2650 / 0x2652 are the rows' tops) or any
- * other (layout A: the panels below the map). It stores the boundaries in DS:0x264e, 0x2650, 0x2652 (and
- * 0x2656 / 0x2658 / 0x265c / 0x265e), calls MoveWindow on each existing panel (DS:0x150 must exist) and
- * finally checks the three menu items 0x82 to 0x84 of the pop-up 4:0x3b30(DS:0x2806, 1) item 4 (8 for the
- * item 0x82 + DS:0x255e, else 0). */
+/* ---- the places of the panes ---- */
+
+/* The heights that the pane of the messages and that of the mines need at least. */
+enum { MESSAGE_AND_MINE_LINES = 13 };
+static int16_t least_message_height(void) { return (int16_t)(((int16_t)(MESSAGE_AND_MINE_LINES * g_text_line_height) >> 1) + 10); }
+static int16_t least_mine_height(void) { return (int16_t)(MESSAGE_AND_MINE_LINES * g_text_line_height - 36); }
+static int16_t larger(int16_t a, int16_t b) { return a < b ? b : a; }
+static void move_pane(uint16_t window, int16_t x, int16_t y, int16_t width, int16_t height) { MoveWindow(window, x, y, width, height, true); }
+
+/* Put the toolbar at the top, or out of sight; the result is the height that it takes. */
+static int16_t place_toolbar(int16_t x, int16_t width) {
+  enum { AWAY = -100, SMALL = 50 };
+  if ((g_ui_flags_d_maybe & UID_TOOLBAR) == 0) {
+    move_pane(g_hwnd_toolbar_maybe, 0, AWAY, SMALL, SMALL);
+    return 0;
+  }
+  move_pane(g_hwnd_toolbar_maybe, x, 0, width, TOOLBAR_HEIGHT);
+  return TOOLBAR_HEIGHT;
+}
+/* The divider between the left column and the map: the column is as wide as was asked for, as long as the map keeps its least width. */
+static void place_vertical_divider(int16_t wanted, int16_t least_map) {
+  int16_t x = (int16_t)(g_client_width - (uint16_t)wanted) >= least_map ? wanted : (int16_t)(g_client_width - least_map);
+  g_divider_x = (uint16_t)larger(x, LEFT_LEAST);
+}
+
+/* The planet, the messages and the mines are a column to the left of the map. */
+static void place_large_layout(void) {
+  enum { LEAST_MAP = 100, LEAST_PLANET = 50 };
+  place_vertical_divider((int16_t)g_style1_width, LEAST_MAP);
+  int16_t least_messages = least_message_height(), least_mines = least_mine_height();
+  int16_t messages = larger(least_messages, (int16_t)g_style1_height), mines = larger(least_mines, (int16_t)g_style1_height2);
+  g_style1_height = (uint16_t)messages;
+  g_style1_height2 = (uint16_t)mines;
+  if ((int16_t)(g_client_height - mines - messages - 2 * DIVIDER) < LEAST_PLANET) {
+    int16_t together = (int16_t)(mines + messages), room = (int16_t)(g_client_height - (LEAST_PLANET + 2 * DIVIDER));
+    messages = MulDiv(room, messages, together);
+    mines = MulDiv(room, mines, together);
+    if (least_messages > messages) {
+      mines = (int16_t)(mines + messages - least_messages);
+      messages = least_messages;
+    } else if (least_mines > mines) {
+      messages = (int16_t)(messages + mines - least_mines);
+      mines = least_mines;
+    }
+  }
+  g_divider_y1 = (uint16_t)(g_client_height - mines - messages - 2 * DIVIDER);
+  g_divider_y2 = (uint16_t)(g_divider_y1 + messages + DIVIDER);
+  if (g_hwnd_map == 0) return;
+  int16_t right = (int16_t)(g_divider_x + DIVIDER), right_width = (int16_t)(g_client_width - g_divider_x - DIVIDER), left_width = (int16_t)g_divider_x;
+  int16_t top = place_toolbar(right, right_width);
+  move_pane(g_hwnd_map, right, top, right_width, (int16_t)(g_client_height - top));
+  move_pane(g_hwnd_top_left_panel_maybe, 0, 0, left_width, (int16_t)g_divider_y1);
+  move_pane(g_hwnd_message_window, 0, (int16_t)(g_divider_y1 + DIVIDER), left_width, messages);
+  move_pane(g_hwnd_info_panel, 0, (int16_t)(g_divider_y2 + DIVIDER), left_width, mines);
+}
+
+/* The mines are below the map, the messages below the planet. */
+static void place_small_layout(void) {
+  enum { LEAST_MAP = 200, LEAST_TOP = 100 };
+  place_vertical_divider((int16_t)g_style2_width, LEAST_MAP);
+  int16_t messages = larger(least_message_height(), (int16_t)g_style2_height), mines = larger(least_mine_height(), (int16_t)g_style2_height2);
+  g_style2_height = (uint16_t)messages;
+  g_style2_height2 = (uint16_t)mines;
+  if ((int16_t)(g_client_height - messages - DIVIDER) < LEAST_TOP) messages = (int16_t)(g_client_height - (LEAST_TOP + DIVIDER));
+  if ((int16_t)(g_client_height - mines - DIVIDER) < LEAST_TOP) mines = (int16_t)(g_client_height - (LEAST_TOP + DIVIDER));
+  g_divider_y1 = (uint16_t)(g_client_height - messages - DIVIDER);
+  g_divider_y2 = (uint16_t)(g_client_height - mines - DIVIDER);
+  if (g_hwnd_map == 0) return;
+  int16_t right = (int16_t)(g_divider_x + DIVIDER), right_width = (int16_t)(g_client_width - g_divider_x - DIVIDER), left_width = (int16_t)g_divider_x;
+  int16_t top = place_toolbar(0, (int16_t)g_client_width);
+  move_pane(g_hwnd_map, right, top, right_width, (int16_t)(g_divider_y2 - top));
+  move_pane(g_hwnd_top_left_panel_maybe, 0, top, left_width, (int16_t)(g_divider_y1 - top));
+  move_pane(g_hwnd_message_window, 0, (int16_t)(g_divider_y1 + DIVIDER), left_width, messages);
+  move_pane(g_hwnd_info_panel, right, (int16_t)(g_divider_y2 + DIVIDER), right_width, mines);
+}
+
+/* layout_panels: put the panes of the main window in their places, and check the layout in the menu.
+ * Tag: 4:0x5d98 FUN_1018_5d98, FAR CDECL (); no result. */
 DECOMP(4, 0x5d98, layout_panels, FAR_CDECL)
 void layout_panels(void)
 {
-  FRAME_ENTER_REGS(0xa, 2);
-  int16_t ax, cx, si, di, bx;
-  if (drd16(0x2806) == 0) {
-    FRAME_LEAVE();
-    return;
-  }
-  if (IsIconic(drd16(0x2806)) != 0) {
-    FRAME_LEAVE();
-    return;
-  }
-  {
-    int16_t v = (int16_t)drd16(0x255e);
-    bool b = (v == 1 || v == 2);
-    if (!b) {
-      /* layout A (5dc3) */
-      if ((int16_t)(drd16(0x264a) - drd16(0x2654)) >= 100)
-        ax = (int16_t)drd16(0x2654);
-      else
-        ax = (int16_t)(drd16(0x264a) - 100);
-      dwr16(0x264e, (uint16_t)ax);
-      if (ax < 0xc6) ax = 0xc6;
-      dwr16(0x264e, (uint16_t)ax);
-      ax = (int16_t)drd16(0x267a);
-      cx = ax;
-      ax = (int16_t)(uint16_t)(ax + ax);
-      ax = (int16_t)(uint16_t)(ax + cx);
-      ax = (int16_t)(uint16_t)((uint16_t)ax << 2);
-      ax = (int16_t)(uint16_t)(ax + cx);
-      cx = ax;
-      ax = (int16_t)(ax >> 1);
-      ax = (int16_t)(uint16_t)(ax + 10);
-      L16(-4) = (uint16_t)ax;
-      cx = (int16_t)(uint16_t)(cx - 0x24);
-      L16(-6) = (uint16_t)cx;
-      if (ax < (int16_t)drd16(0x2656)) ax = (int16_t)drd16(0x2656);
-      si = ax;
-      dwr16(0x2656, (uint16_t)ax);
-      if (cx < (int16_t)drd16(0x2658)) cx = (int16_t)drd16(0x2658);
-      di = cx;
-      dwr16(0x2658, (uint16_t)cx);
-      ax = (int16_t)(uint16_t)(drd16(0x264c) - (uint16_t)cx - (uint16_t)si - 0x10);
-      if (ax < 0x32) {
-        ax = (int16_t)(uint16_t)(cx + si);
-        L16(-8) = (uint16_t)ax;
-        cx = (int16_t)(uint16_t)(drd16(0x264c) - 0x42);
-        L16(-0xa) = (uint16_t)cx;
-        si = MulDiv(cx, si, ax);
-        ax = MulDiv((int16_t)L16(-0xa), di, (int16_t)L16(-8));
-        di = ax;
-        if ((int16_t)L16(-4) > si) {
-          ax = (int16_t)(uint16_t)(si - (int16_t)L16(-4));
-          di = (int16_t)(uint16_t)(di + ax);
-          si = (int16_t)L16(-4);
-        } else {
-          int16_t dx = (int16_t)L16(-6);
-          if (dx > di) {
-            ax = (int16_t)(uint16_t)(ax - dx);
-            si = (int16_t)(uint16_t)(si + ax);
-            di = dx;
-          }
-        }
-      }
-      ax = (int16_t)(uint16_t)(drd16(0x264c) - (uint16_t)di - (uint16_t)si - 0x10);
-      dwr16(0x2650, (uint16_t)ax);
-      ax = (int16_t)(uint16_t)(ax + si + 8);
-      dwr16(0x2652, (uint16_t)ax);
-      if (drd16(0x0150) == 0) goto L60b5;
-      if ((drd8(0x0793) & 0x80) != 0) {
-        (void)MoveWindow(drd16(0x015a), (int16_t)(drd16(0x264e) + 8), 0, (int16_t)(drd16(0x264a) - drd16(0x264e) - 8), 0x24, 1);
-        L16(-4) = 0x24;
-      } else {
-        (void)MoveWindow(drd16(0x015a), 0, (int16_t)0xff9c, 0x32, 0x32, 1);
-        L16(-4) = 0;
-      }
-      (void)MoveWindow(drd16(0x0150), (int16_t)(drd16(0x264e) + 8), (int16_t)L16(-4),
-                       (int16_t)(drd16(0x264a) - drd16(0x264e) - 8), (int16_t)(drd16(0x264c) - L16(-4)), 1);
-      (void)MoveWindow(drd16(0x0156), 0, 0, (int16_t)drd16(0x264e), (int16_t)drd16(0x2650), 1);
-      (void)MoveWindow(drd16(0x0158), 0, (int16_t)(drd16(0x2650) + 8), (int16_t)drd16(0x264e), si, 1);
-      (void)MoveWindow(drd16(0x0154), 0, (int16_t)(drd16(0x2652) + 8), (int16_t)drd16(0x264e), di, 1);
-    } else {
-      /* layout B (5f50) */
-      if ((int16_t)(drd16(0x264a) - drd16(0x265a)) >= 0xc8)
-        ax = (int16_t)drd16(0x265a);
-      else
-        ax = (int16_t)(drd16(0x264a) - 0xc8);
-      dwr16(0x264e, (uint16_t)ax);
-      if (ax < 0xc6) ax = 0xc6;
-      dwr16(0x264e, (uint16_t)ax);
-      ax = (int16_t)drd16(0x267a);
-      cx = ax;
-      ax = (int16_t)(uint16_t)(ax + ax);
-      ax = (int16_t)(uint16_t)(ax + cx);
-      ax = (int16_t)(uint16_t)((uint16_t)ax << 2);
-      ax = (int16_t)(uint16_t)(ax + cx);
-      cx = ax;
-      ax = (int16_t)(ax >> 1);
-      ax = (int16_t)(uint16_t)(ax + 10);
-      if (ax < (int16_t)drd16(0x265c)) ax = (int16_t)drd16(0x265c);
-      bx = ax;
-      dwr16(0x265c, (uint16_t)ax);
-      cx = (int16_t)(uint16_t)(cx - 0x24);
-      if (cx < (int16_t)drd16(0x265e)) cx = (int16_t)drd16(0x265e);
-      di = cx;
-      dwr16(0x265e, (uint16_t)cx);
-      L16(-2) = (uint16_t)bx;
-      ax = (int16_t)(uint16_t)(drd16(0x264c) - (uint16_t)bx - 8);
-      if (ax < 100) L16(-2) = (uint16_t)(drd16(0x264c) - 0x6c);
-      ax = (int16_t)(uint16_t)(drd16(0x264c) - (uint16_t)di - 8);
-      if (ax < 100) di = (int16_t)(uint16_t)(drd16(0x264c) - 0x6c);
-      dwr16(0x2650, (uint16_t)(drd16(0x264c) - L16(-2) - 8));
-      dwr16(0x2652, (uint16_t)(drd16(0x264c) - (uint16_t)di - 8));
-      if (drd16(0x0150) == 0) goto L60b5;
-      if ((drd8(0x0793) & 0x80) != 0) {
-        (void)MoveWindow(drd16(0x015a), 0, 0, (int16_t)drd16(0x264a), 0x24, 1);
-        si = 0x24;
-      } else {
-        (void)MoveWindow(drd16(0x015a), 0, (int16_t)0xff9c, 0x32, 0x32, 1);
-        si = 0;
-      }
-      (void)MoveWindow(drd16(0x0150), (int16_t)(drd16(0x264e) + 8), si, (int16_t)(drd16(0x264a) - drd16(0x264e) - 8),
-                       (int16_t)(uint16_t)(0 - (uint16_t)(si - (int16_t)drd16(0x2652))), 1);
-      (void)MoveWindow(drd16(0x0156), 0, si, (int16_t)drd16(0x264e),
-                       (int16_t)(uint16_t)(0 - (uint16_t)(si - (int16_t)drd16(0x2650))), 1);
-      (void)MoveWindow(drd16(0x0158), 0, (int16_t)(drd16(0x2650) + 8), (int16_t)drd16(0x264e), (int16_t)L16(-2), 1);
-      (void)MoveWindow(drd16(0x0154), (int16_t)(drd16(0x264e) + 8), (int16_t)(drd16(0x2652) + 8),
-                       (int16_t)(drd16(0x264a) - drd16(0x264e) - 8), di, 1);
-    }
-  }
-L60b5:
-  {
-    const uint16_t a[2] = {drd16(0x2806), 1};
-    uint16_t m = (uint16_t)call4(0x3b30, a, 2);
-    di = (int16_t)GetSubMenu(m, 4);
-    for (si = 0x82; si <= 0x84; si++) {
-      uint16_t flag = ((uint16_t)(si - drd16(0x255e)) == 0x82) ? 8 : 0;
-      (void)CheckMenuItem((uint16_t)di, (uint16_t)si, flag);
+  enum { FRAME = 10 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  if (g_main_window != 0 && IsIconic(g_main_window) == 0) {
+    if (has_pane_below_map()) place_small_layout();
+    else place_large_layout();
+    uint16_t menu = GetSubMenu(view_menu(), VIEW_LAYOUT);
+    for (uint16_t id = IDM_VIEW_LAYOUT_LARGE; id <= IDM_VIEW_LAYOUT_SMALL; id++) {
+      CheckMenuItem(menu, id, (uint16_t)(id - g_panel_layout_mode) == IDM_VIEW_LAYOUT_LARGE ? MF_CHECKED : 0);
     }
   }
   FRAME_LEAVE();
 }
 
-/* PatBlt(PATCOPY) of the frame lines of 4:0x0528 (WM_PAINT): every call in the original pushes the ROP 0xf00021. */
-static void frame_patblt(uint16_t dc, uint16_t x, uint16_t y, uint16_t w, uint16_t h)
-{
-  (void)PatBlt(dc, (int16_t)x, (int16_t)y, (int16_t)w, (int16_t)h, 0x00f00021u);
+/* ---- dragging the dividers ---- */
+
+enum { BAR = 6 /* a divider is 8 pixels wide, the bar that is dragged goes from 1 to 6 */ };
+static void invert(uint16_t dc, uint16_t x, uint16_t y, uint16_t width, uint16_t height) {
+  PatBlt(dc, (int16_t)x, (int16_t)y, (int16_t)width, (int16_t)height, PATINVERT);
 }
-/* 11 bytes of DS:a against DS:b (REPE CMPSW x5, REPE CMPSB x1): equal or not. */
-static bool ds_equal11(uint16_t a, uint16_t b)
-{
-  for (uint16_t k = 0; k < 11; k++)
-    if (drd8((uint16_t)(a + k)) != drd8((uint16_t)(b + k))) return false;
-  return true;
-}
-/* MOVSD x2, MOVSW, MOVSB: 11 bytes from DS:src to DS:dst. */
-static void ds_copy11(uint16_t dst, uint16_t src)
-{
-  for (uint16_t k = 0; k < 11; k++) dwr8((uint16_t)(dst + k), drd8((uint16_t)(src + k)));
-}
-/* The common exit of the "quit" paths (4:0x067d): PostQuitMessage(DS:0x366), or ExitWindows when bit 6 of DS:0x792. */
-static void frame_quit(void)
-{
-  if ((drd8(0x0792) & 0x40) == 0)
-    PostQuitMessage((int16_t)drd16(0x0366));
-  else
-    (void)ExitWindows((uint32_t)(int32_t)(int16_t)drd16(0x0366), 0);
+static void invert_vertical_bar(uint16_t dc, uint16_t x) { invert(dc, (uint16_t)(x + 1), 0, BAR, g_client_height); }
+/* The bar at the left, below the planet or the messages. */
+static void invert_left_bar(uint16_t dc, uint16_t divider_x, uint16_t y) { invert(dc, 0, (uint16_t)(y + 1), (uint16_t)(divider_x + 1), BAR); }
+/* The bar at the second horizontal divider: at the left in the large layout, else below the map. */
+static void invert_lower_bar(uint16_t dc, uint16_t divider_x, uint16_t y, bool at_left) {
+  if (at_left) invert_left_bar(dc, divider_x, y);
+  else invert(dc, (uint16_t)(divider_x + BAR + 1), (uint16_t)(y + 1), (uint16_t)(g_client_width - divider_x - (BAR + 1)), BAR);
 }
 
-/* 4:0x0528 FRAMEWNDPROC (Ghidra FRAMEWNDPROC), 3858 bytes (to 4:0x143a). ENTER 0x24,0; PUSH DI; PUSH SI. FAR PASCAL
- * (hwnd [BP+0xE], msg [BP+0xC], wParam [BP+0xA], lParam [BP+6]), returns DX:AX (DX = 0 except for DefWindowProc /
- * SendMessage results). The window procedure of the main window of the game. The jump table at 4:0x055c (21 words
- * for the messages 1 to 0x15) is replaced by the switch below; the messages and what they do:
- *   0x01 WM_CREATE     fonts (1:0x08a4(dc), GetTextMetrics: DS:0x59dc = height; DS:0x2646 = (DS:0x267a + 12) * 2),
- *                      1:0x0bb4, 9:0x3aa8(DS:0x255e == 2)
- *   0x02 WM_DESTROY    kills the timer DS:0x162, 4:0x506c, 14:0x54ea / 14:0x2992, quits (4:0x067d)
- *   0x05 WM_SIZE       restored or normal: DS:0x264a / 0x264c = the client size, 4:0x5d98
- *   0x0f WM_PAINT      the icon (iconic) or the frame lines between the panels (layout of DS:0x255e as in 4:0x5d98)
- *   0x10 WM_CLOSE      DestroyWindow;  0x14 WM_ERASEBKGND;  0x15 / 0x1a  3:0x054c
- *   0x20 WM_SETCURSOR  the divider bars 4:0x18b0;  0x24 WM_GETMINMAXINFO  (0x208, 0x17c);  0x37 WM_QUERYDRAGICON
- *   0x102 WM_CHAR      keys to the panels, 9:0x2ed8 / 10:0x26b2 for next / previous object
- *   0x111 WM_COMMAND   4:0x1f40(hwnd, id);  0x112 WM_SYSCOMMAND (maximise, restore);  0x116 4:0x379a;  0x121 31:0x61b0
- *   0x201 WM_LBUTTONDOWN  drags a divider (4:0x18b0, 4:0x143a, 8:0xa2c6) and stores the panel sizes
- *   0x30f / 0x311 the palette;  0x464 start-up/continue;  0x465 4:0x4090;  0x466 load the game DS:0x5764
- * Everything else, and the cases that fall through, go to DefWindowProc. */
+/* How far the vertical divider may move to the side. */
+static uint16_t limit_dx(uint16_t dx, int16_t least_map) {
+  if ((int16_t)(dx + g_divider_x) < LEFT_LEAST) dx = (uint16_t)(LEFT_LEAST - g_divider_x);
+  if ((int16_t)(g_client_width - dx - g_divider_x) < least_map) dx = (uint16_t)(g_client_width - g_divider_x - least_map);
+  if ((int16_t)(dx + g_divider_x) > LEFT_MOST) dx = (uint16_t)(LEFT_MOST - g_divider_x);
+  return dx;
+}
+/* How far the horizontal dividers may move up or down. */
+static uint16_t limit_dy(uint16_t dy, uint16_t dividers) {
+  enum { LEAST_PLANET = 50, LEAST_TOP = 100 };
+  bool below = has_pane_below_map();
+  uint16_t messages = (uint16_t)((below ? g_client_height : g_divider_y2) - g_divider_y1 - DIVIDER);
+  if ((dividers & DIVIDER_Y1) != 0) {
+    int16_t least_planet = below ? LEAST_TOP : LEAST_PLANET;
+    if ((int16_t)(dy + g_divider_y1) < least_planet) dy = (uint16_t)(least_planet - g_divider_y1);
+    else if ((int16_t)(messages - dy) < least_message_height()) dy = (uint16_t)(messages - least_message_height());
+  }
+  if ((dividers & DIVIDER_Y2) != 0) {
+    /* What is above the divider: the map, or the messages. For the map the original turns the sign of the limit round. */
+    uint16_t above = below ? g_divider_y2 : messages;
+    int16_t least_above = below ? LEAST_TOP : least_message_height();
+    if ((int16_t)(above + dy) < least_above) dy = (uint16_t)(below ? above - least_above : least_above - above);
+    else if ((int16_t)(g_client_height - dy - g_divider_y2 - DIVIDER) < least_mine_height())
+      dy = (uint16_t)(g_client_height - least_mine_height() - g_divider_y2 - DIVIDER);
+  }
+  return dy;
+}
+/* Take the vertical bar from where it was, `moved` pixels to the left, and draw it at x. When the two places overlap only the edges change. */
+static void move_vertical_bar(uint16_t dc, uint16_t x, int16_t moved) {
+  if (moved == 0) return;
+  if (abs16(moved) >= BAR) {
+    invert_vertical_bar(dc, (uint16_t)(x - moved));
+    invert_vertical_bar(dc, x);
+    return;
+  }
+  uint16_t left = (uint16_t)((moved > 0 ? x - moved : x) + 1), width = (uint16_t)abs16(moved);
+  invert(dc, left, 0, width, g_client_height);
+  invert(dc, (uint16_t)(left + BAR), 0, width, g_client_height);
+}
+
+/* drag_divider_bars: draw the bars of the dividers that are dragged, inverted, and take the old ones away.
+ * Tag: 4:0x143a FUN_1018_143a, FAR CDECL (dc, DIVIDER_* bits, dx, dy: how far the mouse has moved since the start, last: near pointer to how far it
+ * has moved since the last call, or 0); DX:AX = dy and dx, as far as the limits allow. */
+DECOMP(4, 0x143a, drag_divider_bars, FAR_CDECL)
+uint32_t drag_divider_bars(uint16_t hdc, uint16_t dividers, uint16_t dx, uint16_t dy, uint16_t last)
+{
+  enum { FRAME = 20, LEAST_MAP = 100, LEAST_MAP_SMALL = 200 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  uint16_t old_dx = 0;
+  if (last != 0) {
+    old_dx = (uint16_t)(dx - (uint16_t)NEAR_AT(PointUA, last).x);
+    if (dividers != DIVIDER_X) CALL(drag_divider_bars, hdc, dividers, old_dx, (uint16_t)(dy - (uint16_t)NEAR_AT(PointUA, last).y), 0);
+  }
+  int16_t least_map = has_pane_below_map() ? LEAST_MAP_SMALL : LEAST_MAP;
+  dx = limit_dx(dx, least_map);
+  dy = limit_dy(dy, dividers);
+  bool is_large = g_panel_layout_mode == LAYOUT_LARGE;
+  uint16_t x = (uint16_t)(dx + g_divider_x);
+  switch (dividers) {
+    case DIVIDER_Y1:
+      dx = 0;
+      invert_left_bar(hdc, g_divider_x, (uint16_t)(dy + g_divider_y1));
+      break;
+    case DIVIDER_X | DIVIDER_Y1:
+      invert_vertical_bar(hdc, x);
+      invert_left_bar(hdc, x, (uint16_t)(dy + g_divider_y1));
+      break;
+    case DIVIDER_Y2:
+      dx = 0;
+      invert_lower_bar(hdc, g_divider_x, (uint16_t)(dy + g_divider_y2), is_large);
+      break;
+    case DIVIDER_X | DIVIDER_Y2:
+      invert_vertical_bar(hdc, x);
+      invert_lower_bar(hdc, x, (uint16_t)(dy + g_divider_y2), is_large);
+      break;
+    case DIVIDER_X | DIVIDER_Y1 | DIVIDER_Y2:
+      invert_vertical_bar(hdc, x);
+      invert_left_bar(hdc, x, (uint16_t)(dy + g_divider_y1));
+      invert_lower_bar(hdc, x, (uint16_t)(dy + g_divider_y2), false);
+      break;
+    default:
+      dy = 0;
+      if (last != 0) move_vertical_bar(hdc, x, (int16_t)(dx - limit_dx(old_dx, least_map)));
+      else invert_vertical_bar(hdc, x);
+      break;
+  }
+  FRAME_LEAVE();
+  return (uint32_t)dy << 16 | dx;
+}
+
+/* Let the player drag the dividers at a point, until the button is up, and keep the new sizes of the panes. */
+static void drag_dividers(uint16_t hwnd, uint32_t point) {
+  enum { MOUSE_AT = -10, DIVIDERS_AT = -6, STEP_AT = -30 };
+  BP_LOCAL(uint32_ua, MOUSE_AT) = point;
+  if (CALL16(hit_test_dividers, ARG32(point), bp_near(DIVIDERS_AT)) == 0) return;
+  uint16_t dividers = BP_LOCAL(uint16_ua, DIVIDERS_AT);
+  uint16_t dc = GetDC(hwnd);
+  uint16_t old_brush = SelectObject(dc, g_brush_divider_drag);
+  CALL(drag_divider_bars, dc, dividers, 0, 0, 0);
+  PointUA start = BP_LOCAL(PointUA, MOUSE_AT), last = start;
+  uint16_t dx = 0, dy = 0;
+  uint32_t moved = 0;
+  SetCapture(hwnd);
+  while (CALL16(left_button_down, bp_near(MOUSE_AT)) != 0) {
+    PointUA mouse = BP_LOCAL(PointUA, MOUSE_AT);
+    if (mouse.x == last.x && mouse.y == last.y) continue;
+    dx = (uint16_t)(mouse.x - start.x);
+    dy = (uint16_t)(mouse.y - start.y);
+    BP_LOCAL(PointUA, STEP_AT).x = (int16_t)(mouse.x - last.x);
+    BP_LOCAL(PointUA, STEP_AT).y = (int16_t)(mouse.y - last.y);
+    moved = CALL(drag_divider_bars, dc, dividers, dx, dy, bp_near(STEP_AT));
+    last = mouse;
+  }
+  CALL(drag_divider_bars, dc, dividers, dx, dy, 0);
+  ReleaseCapture();
+  SelectObject(dc, old_brush);
+  ReleaseDC(hwnd, dc);
+  if (moved == 0) return;
+
+  bool is_large = g_panel_layout_mode == LAYOUT_LARGE;
+  uint16_t moved_x = (uint16_t)moved, moved_y = (uint16_t)(moved >> 16);
+  if ((dividers & DIVIDER_X) != 0) {
+    if (is_large) g_style1_width = (uint16_t)(moved_x + g_divider_x);
+    else g_style2_width = (uint16_t)(moved_x + g_divider_x);
+  }
+  if ((dividers & DIVIDER_Y1) != 0) {
+    if (is_large) g_style1_height = (uint16_t)(g_divider_y2 - moved_y - g_divider_y1 - DIVIDER);
+    else g_style2_height = (uint16_t)(g_client_height - moved_y - g_divider_y1 - DIVIDER);
+  }
+  if ((dividers & DIVIDER_Y2) != 0) {
+    uint16_t mines = (uint16_t)(g_client_height - moved_y - g_divider_y2 - DIVIDER);
+    if (is_large) {
+      g_style1_height = (uint16_t)(moved_y - g_divider_y1 + g_divider_y2 - DIVIDER);
+      g_style1_height2 = mines;
+    } else {
+      g_style2_height2 = mines;
+    }
+  }
+  repaint(hwnd);
+  CALL(layout_panels);
+}
+
+/* ---- the main window ---- */
+
+static uint16_t player_icon(void) { return g_timer_id == 0 ? g_icon_idle : g_icon_host_timer_running; }
+/* A line of the frame around the panes, with the brush that is selected. */
+static void line(uint16_t dc, uint16_t x, uint16_t y, uint16_t width, uint16_t height) { fill_box(dc, (int16_t)x, (int16_t)y, (int16_t)width, (int16_t)height); }
+
+/* The dividers between the panes: a dark line of two pixels and a light one of one pixel each. */
+static void paint_dividers(uint16_t dc) {
+  const uint16_t x = g_divider_x, y1 = g_divider_y1, y2 = g_divider_y2, width = g_client_width, height = g_client_height;
+  const uint16_t dark_x = (uint16_t)(x + 5), light_x = (uint16_t)(x + 1), to_dark = (uint16_t)(x + 2), y1_end = (uint16_t)(y1 + 6), y2_end = (uint16_t)(y2 + 6);
+  const uint16_t top = (g_ui_flags_d_maybe & UID_TOOLBAR) != 0 ? TOOLBAR_HEIGHT : 0;
+  if (!has_pane_below_map()) {
+    line(dc, dark_x, 0, 2, height);
+    line(dc, 0, (uint16_t)(y1 + 5), to_dark, 2);
+    line(dc, 0, (uint16_t)(y2 + 5), to_dark, 2);
+    SelectObject(dc, g_brush_btnhighlight);
+    line(dc, light_x, 0, 1, (uint16_t)(y1 + 2));
+    line(dc, 0, (uint16_t)(y1 + 1), light_x, 1);
+    line(dc, light_x, y1_end, 1, (uint16_t)(y2 - y1 - 4));
+    line(dc, 0, (uint16_t)(y2 + 1), light_x, 1);
+    line(dc, light_x, y2_end, 1, (uint16_t)(height - y2 - 6));
+  } else {
+    line(dc, dark_x, top, 2, (uint16_t)(y2 - top + 2));
+    line(dc, 0, (uint16_t)(y1 + 5), to_dark, 2);
+    line(dc, dark_x, (uint16_t)(y2 + 5), (uint16_t)(width - x - 5), 2);
+    line(dc, dark_x, y2_end, 2, (uint16_t)(height - y2 - 5));
+    SelectObject(dc, g_brush_btnhighlight);
+    line(dc, light_x, top, 1, (uint16_t)(y1 - top + 2));
+    line(dc, 0, (uint16_t)(y1 + 1), light_x, 1);
+    line(dc, light_x, y1_end, 1, (uint16_t)(height - y1 - 6));
+    line(dc, (uint16_t)(x + 6), (uint16_t)(y2 + 1), (uint16_t)(width - x - 6), 1);
+  }
+}
+
+static void set_up_main_window(uint16_t hwnd) {
+  enum { METRICS_AT = -34, HEADER_MARGIN = 12 };
+  uint16_t dc = GetDC(hwnd);
+  CALL(create_fonts, dc);
+  GetTextMetrics(dc, bp_far(METRICS_AT));
+  g_text_metrics_height = BP_LOCAL(uint16_ua, METRICS_AT);
+  g_panel_header_height_maybe = (uint16_t)((g_text_line_height + HEADER_MARGIN) * 2);
+  ReleaseDC(hwnd, dc);
+  CALL(lay_out_tiles);
+  CALL(set_compact_pane, g_panel_layout_mode == LAYOUT_SMALL);
+}
+
+static void quit(void) {
+  if ((g_ui_flags_c_maybe & UIC_EXIT_WINDOWS) == 0) PostQuitMessage((int16_t)g_quit_exit_code);
+  else ExitWindows((uint32_t)(int16_t)g_quit_exit_code, 0);
+}
+
+static void paint_main_window(uint16_t hwnd) {
+  enum { ICON_PAINT_AT = -34, PAINT_AT = -36, ICON_MARGIN = 2 };
+  if (IsIconic(hwnd) != 0) {
+    uint16_t dc = BeginPaint(hwnd, bp_far(ICON_PAINT_AT));
+    DrawIcon(dc, ICON_MARGIN, ICON_MARGIN, !has_player() && g_game_id != 0 ? g_icon_no_player : player_icon());
+    EndPaint(hwnd, bp_far(ICON_PAINT_AT));
+    return;
+  }
+  uint16_t dc = BeginPaint(hwnd, bp_far(PAINT_AT));
+  uint16_t old_brush = SelectObject(dc, g_brush_btnshadow);
+  paint_dividers(dc);
+  SelectObject(dc, old_brush);
+  EndPaint(hwnd, bp_far(PAINT_AT));
+}
+
+/* The background without the place of the map; the icon stands on the colour of the desktop. True when the message is answered with 1. */
+static bool erase_main_window(uint16_t hwnd, uint16_t dc) {
+  enum { MAP_AT = -8, CLIENT_AT = -16, POINTS_OF_RECT = 2 };
+  if (IsIconic(hwnd) != 0) {
+    GetClientRect(hwnd, bp_far(MAP_AT));
+    FillRect(dc, bp_far(MAP_AT), g_brush_background);
+    return false;
+  }
+  GetClientRect(hwnd, bp_far(CLIENT_AT));
+  if (g_hwnd_map != 0) {
+    GetClientRect(g_hwnd_map, bp_far(MAP_AT));
+    MapWindowPoints(g_hwnd_map, hwnd, bp_far(MAP_AT), POINTS_OF_RECT);
+    RectUA map = BP_LOCAL(RectUA, MAP_AT);
+    ExcludeClipRect(dc, map.left, map.top, map.right, map.bottom);
+  }
+  FillRect(dc, bp_far(CLIENT_AT), g_brush_btnface);
+  return true;
+}
+
+/* The cursor over a divider. */
+static bool set_divider_cursor(uint16_t hwnd) {
+  enum { MOUSE_AT = -4, CLIENT_AT = -12 };
+  if (IsIconic(hwnd) != 0) return false;
+  GetCursorPos(bp_far(MOUSE_AT));
+  ScreenToClient(g_main_window, bp_far(MOUSE_AT));
+  GetClientRect(hwnd, bp_far(CLIENT_AT));
+  uint32_t mouse = BP_LOCAL(uint32_ua, MOUSE_AT);
+  if (PtInRect(bp_far(CLIENT_AT), mouse) == 0) return false;
+  uint16_t cursor = CALL16(hit_test_dividers, ARG32(mouse), 0);
+  if (cursor == 0) return false;
+  SetCursor(cursor);
+  return true;
+}
+
+/* A key: + and - zoom the map or go through the messages, F and Q belong to the selected thing, N and P go to the next and the previous one. */
+static void type_character(uint16_t key, uint32_t lParam) {
+  bool plus_or_minus = key == '-' || key == '+';
+  if (g_hwnd_map != 0 && plus_or_minus) {
+    SendMessage(g_hwnd_map, WM_CHAR, key, lParam);
+  } else if (g_hwnd_message_window != 0 && (plus_or_minus || key == '\r')) {
+    SendMessage(g_hwnd_message_window, WM_CHAR, key, lParam);
+  } else if (g_hwnd_top_left_panel_maybe != 0 && (key == 'f' || key == 'F')) {
+    SendMessage(g_hwnd_top_left_panel_maybe, WM_CHAR, key, lParam);
+  } else if (g_hwnd_top_left_panel_maybe != 0 && g_selection_kind_maybe == KIND_PLANET && (key == 'q' || key == 'Q')) {
+    CALL(production_dialog, 0);
+  } else if ((g_selection_kind_maybe & (KIND_PLANET | KIND_FLEET)) != 0) {
+    uint16_t step = 0, id = 0;
+    if (key == 'n') step = 1;
+    else if (key == 'p') step = (uint16_t)-1;
+    else if ((key == 'N' || key == 'P') && g_selection_kind_maybe == KIND_PLANET) id = CALL16(neighbour_with_dock, g_cursor_planet_maybe, key == 'N');
+    else if (key == 'N') step = 1;
+    else if (key == 'P') step = (uint16_t)-1;
+    else if ((key == 'r' || key == 'R') && g_selection_kind_maybe == KIND_FLEET)
+      CALL(fleet_pane_command, g_hwnd_top_left_panel_maybe, 0, g_pane_buttons[PANE_RENAME], 0);
+    if (step == 0 && id == 0) return;
+    if (g_selection_kind_maybe == KIND_FLEET) CALL(show_fleet, step, id);
+    else CALL(show_planet, step, id);
+  }
+}
+
+static void load_new_turn(int16_t extension_at) {
+  if (open_turn_of(g_current_player, extension_at)) CALL(update_caption_and_panels);
+  else say_turn_cannot_be_opened();
+}
+static void post_wait_command(void) { PostMessage(g_main_window, WM_COMMAND, IDM_TURN_WAIT, 0); }
+
+/* The icon becomes a window again: stop waiting, and load the new turn or take back the one that was turned in, if the player wants that. True when the
+ * window stays an icon. */
+static bool restore_main_window(uint16_t hwnd) {
+  enum { EXTENSION_AT = -4, LOAD_NEW_TURN = 693, UNSUBMIT = 394, IS_BEING_GENERATED = 395, MAP_START = 1000 };
+  bool waited = g_timer_id != 0;
+  if (waited) {
+    KillTimer(0, g_timer_id);
+    g_timer_id = 0;
+    CALL(update_caption_and_panels);
+  }
+  if (has_player() && CALL16(has_newer_turn, g_current_player) != 0) {
+    uint16_t answer = IDYES;
+    if (waited) CALL(show_message, NEW_TURN_IS_THERE, MB_ICONASTERISK);
+    else answer = CALL16(show_message, LOAD_NEW_TURN, YES_NO_OR_CANCEL);
+    if (answer == IDYES) {
+      load_new_turn(EXTENSION_AT);
+    } else if (answer == IDCANCEL) {
+      if (waited) post_wait_command();
+      else PostMessage(g_main_window, WM_SYSCOMMAND, SC_MINIMIZE, 0);
+      return true;
+    }
+    send_game_loaded();
+    return false;
+  }
+  if (!waited) return false;
+  if (g_timer_state == TIMER_HOST) {
+    PostMessage(hwnd, MSG_HOST_MODE, 0, 0);
+    return false;
+  }
+  if (g_timer_state == TIMER_WAIT_FOR_TURN) {
+    uint16_t answer = CALL16(show_message, UNSUBMIT, YES_NO_OR_CANCEL);
+    if (answer == IDYES && CALL16(change_file_mark, ORDERS_FILE, g_current_player, MARK_TURNED_IN, 0) == 0) {
+      CALL(show_message, IS_BEING_GENERATED, MB_ICONHAND);
+      load_new_turn(EXTENSION_AT);
+    }
+    if (answer == IDCANCEL) {
+      post_wait_command();
+      return true;
+    }
+  }
+  send_game_loaded();
+  PointUA place = NEAR_AT(PointUA, DS_GOTO_PLACE);
+  if (place.x > MAP_START && place.y > MAP_START) CALL(scroll_map_to, (uint16_t)place.x, (uint16_t)place.y, 1);
+  return false;
+}
+
+/* The palette was lost or another window took it: true when colours changed. */
+static bool realize_palette(uint16_t hwnd, uint16_t palette) {
+  uint16_t dc = GetDC(hwnd);
+  uint16_t old_palette = SelectPalette(dc, palette, 0);
+  uint16_t changed = RealizePalette(dc);
+  SelectPalette(dc, old_palette, 0);
+  ReleaseDC(hwnd, dc);
+  if (changed == 0) return false;
+  repaint(hwnd);
+  return true;
+}
+
+/* ---- the start of the program ---- */
+
+static bool has_more_files(void) { return starts_with(STARTUP_BATCH) && g_file_text_end > g_file_text_ptr; }
+/* Take the next name from the text with the names of the games: a line of its own. */
+static void take_next_file_name(void) {
+  CALL(close_game);
+  uint16_t to = DS_GAME_FILE_NAME;
+  for (;;) {
+    uint8_t c = *FAR_REC(uint8_t, g_file_text_ptr_segment_maybe, g_file_text_ptr);
+    if (c == '\n' || (g_file_text_end == g_file_text_ptr && g_file_text_end_segment_maybe == g_file_text_ptr_segment_maybe)) break;
+    NEAR_AT(uint8_t, to++) = c;
+    g_file_text_ptr++;
+  }
+  g_file_text_ptr++;
+  NEAR_AT(uint8_t, to - 1) = 0; /* over the carriage return */
+  STARTUP_OPTIONS |= STARTUP_OPEN_FILE;
+}
+/* Generate the turns that the command line asks for, for each of its games. True when the last one is not complete and is to be opened, false when the
+ * program is to end. */
+static bool generate_turns_of_command_line(void) {
+  for (;;) {
+    bool is_complete = !(starts_with(STARTUP_WAIT) || starts_with(STARTUP_WHEN_COMPLETE)) || CALL16(refresh_turn_states_as_host) == 0;
+    if (is_complete) make_turn();
+    else if (!starts_with(STARTUP_WHEN_COMPLETE)) return true;
+    if (has_more_files()) {
+      take_next_file_name();
+    } else {
+      if (!is_complete || g_cmdline_turn_count == 0) return false;
+      g_cmdline_turn_count--;
+    }
+  }
+}
+
+/* Ask for the serial number when there is none, or when it was entered on another computer. Without one the program ends. */
+static void check_registration(void) {
+  enum { SERIAL_AT = -4 };
+  if (g_serial_number != 0 && memcmp(g_serial_computer_id, g_computer_id, COMPUTER_ID_SIZE) == 0) return;
+  g_msgdlg_text_index = g_serial_number != 0;
+  bool stays = false;
+  if (run_dialog((uint32_t)FN_MSGDLG, IDD_SERIAL, g_start_window != 0 ? g_start_window : g_main_window) == 0) {
+    g_serial_number = 0;
+  } else if (CALL16(check_registration_key, DS_TEXT_BUFFER, bp_near(SERIAL_AT)) != 0) {
+    g_serial_number = BP_LOCAL(uint32_ua, SERIAL_AT);
+    memcpy(g_serial_computer_id, g_computer_id, COMPUTER_ID_SIZE);
+    stays = true;
+  } else {
+    stays = g_serial_number != 0;
+  }
+  if (!stays) {
+    memcpy(g_serial_computer_id, g_computer_id, COMPUTER_ID_SIZE);
+    PostQuitMessage((int16_t)g_quit_exit_code);
+  }
+  CALL(save_settings);
+}
+
+/* Do what the command line asks for with the file it names. */
+enum StartResult { SHOW_TITLE, SHOW_GAME, QUIT };
+static enum StartResult start_with_file(uint16_t hwnd) {
+  enum { DUMPS = STARTUP_DUMP_FLEETS | STARTUP_DUMP_PLANETS | STARTUP_DUMP_UNIVERSE };
+  STARTUP_OPTIONS &= (uint16_t)~STARTUP_HAS_FILE;
+  if (starts_with(STARTUP_CREATE_GAME)) {
+    if (g_serial_number != 0) CALL(create_game_from_definition, DS_GAME_FILE_NAME);
+    return QUIT;
+  }
+  if (starts_with(STARTUP_GENERATE) && !generate_turns_of_command_line()) return QUIT;
+  CALL(frame_on_command, hwnd, IDM_FILE_OPEN);
+  if (starts_with(STARTUP_WHEN_COMPLETE)) return QUIT;
+  if (starts_with(STARTUP_GENERATE)) return SHOW_GAME;
+  if (g_game_id == 0) return SHOW_TITLE;
+  if (has_player() && starts_with(DUMPS)) {
+    if (starts_with(STARTUP_DUMP_UNIVERSE)) PostMessage(g_main_window, WM_COMMAND, IDM_DUMP_UNIVERSE, 0);
+    if (starts_with(STARTUP_DUMP_PLANETS)) PostMessage(g_main_window, WM_COMMAND, IDM_DUMP_PLANET, 0);
+    if (starts_with(STARTUP_DUMP_FLEETS)) PostMessage(g_main_window, WM_COMMAND, IDM_DUMP_FLEET, 0);
+    return QUIT;
+  }
+  ShowWindow(g_main_window, SW_SHOW);
+  CALL(update_main_menu, 0);
+  PostMessage(g_main_window, WM_COMMAND, CMD_GAME_LOADED, 0);
+  if (starts_with(STARTUP_WAIT)) {
+    STARTUP_OPTIONS &= (uint16_t)~STARTUP_WAIT;
+    CALL(frame_on_command, hwnd, IDM_TURN_WAIT);
+  }
+  return SHOW_GAME;
+}
+static void start_program(uint16_t hwnd) {
+  g_current_player = NO_PLAYER;
+  enum StartResult result = starts_with(STARTUP_HAS_FILE) ? start_with_file(hwnd) : SHOW_TITLE;
+  if (result == QUIT) {
+    quit();
+    return;
+  }
+  if (result == SHOW_TITLE) {
+    if (g_start_window == 0) open_title_window(DS_FIRST_TITLE);
+    STARTUP_OPTIONS &= (uint16_t)~STARTUP_OPEN_FILE;
+    CALL(close_game);
+  }
+  check_registration();
+}
+
+/* The tutorial starts its year again, or, with play, does what the player had to do. */
+static void restart_tutorial_year(bool play) {
+  enum { YEAR_DONE = 8, GAME_PLAYS = 2 };
+  CALL(show_tutorial_window, 0);
+  g_unsaved_changes = 0;
+  CALL(close_game);
+  uint16_t was_running = g_computer_turns_running;
+  g_computer_turns_running = 1;
+  g_ui_flags_c_maybe |= UIC_LEAVE_ORDERS;
+  bool loaded = CALL16(load_game, DS_GAME_FILE_NAME, DS_FIRST_TURN) != 0;
+  g_ui_flags_c_maybe &= (uint8_t)~UIC_LEAVE_ORDERS;
+  g_computer_turns_running = was_running;
+  if (!loaded) return;
+  g_current_player = 0;
+  if (play) {
+    g_ui_flags_a_maybe |= UIA_MAKING_TURNS;
+    PRINT(ds_far(DS_TEXT_BUFFER), ds_far(DSSTR_X1), ARG32(ds_far(DS_GAME_FILE_NAME)));
+    if (CALL16(load_orders, DS_TEXT_BUFFER) != 0) CALL(replay_orders);
+    g_ui_flags_a_maybe &= (uint8_t)~UIA_MAKING_TURNS;
+  }
+  CALL(update_caption_and_panels);
+  send_game_loaded();
+  if (play) SendMessage(g_hwnd_message_window, WM_KEYDOWN, VK_END, 0);
+  g_tutorial_step = 0;
+  g_tutorial_flags &= (uint8_t)~YEAR_DONE;
+  g_tutorial_flags_high = with_bits(g_tutorial_flags_high, GAME_PLAYS, play);
+  CALL(next_tutorial_step);
+}
+
+/* FRAMEWNDPROC: the window procedure of the main window.
+ * Tag: 4:0x0528 FRAMEWNDPROC, FAR PASCAL (window, message, wParam, lParam: dword); DX:AX = the answer.
+ * The game itself sends MSG_START, MSG_HOST_MODE and, from the tutorial, MSG_RESTART_YEAR. */
 DECOMP(4, 0x0528, FRAMEWNDPROC, FAR_PASCAL)
 uint32_t FRAMEWNDPROC(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lParam)
 {
-  FRAME_ENTER_REGS(0x24, 2);
-  uint16_t di, si, ax, cx;
-  const uint16_t lp_lo = (uint16_t)lParam, lp_hi = (uint16_t)(lParam >> 16);
-  di = msg;
-  if (msg == 0x37) goto m37;
-  if (msg > 0x37) {
-    if (msg == 0x201) goto m201;
-    if (msg > 0x201) {
-      if (msg == 0x30f) goto m30f;
-      if (msg == 0x311) goto m311;
-      if (msg == 0x464) goto m464;
-      if (msg == 0x465) goto m465;
-      if (msg == 0x466) goto m466;
-      goto deflt;
-    }
-    if (msg == 0x102) goto m102;
-    if (msg == 0x111) goto m111;
-    if (msg == 0x112) goto m112;
-    if (msg == 0x116) goto m116;
-    if (msg == 0x121) goto m121;
-    goto deflt;
-  }
-  if (msg == 0x24) goto m24;
-  if (msg > 0x24) goto deflt;
-  if (msg == 0x1a) goto m15;
-  if (msg > 0x1a) {
-    if (msg == 0x20) goto m20;
-    goto deflt;
-  }
-  ax = (uint16_t)((msg & 0xff00u) | (uint8_t)(msg - 1)); /* DEC AL */
-  if (ax > 0x14) goto deflt;
-  switch (ax) {
-    case 0x00: goto m01;
-    case 0x01: goto m02;
-    case 0x04: goto m05;
-    case 0x05: goto ret0;
-    case 0x0e: goto m0f;
-    case 0x0f: goto m10;
-    case 0x13: goto m14;
-    case 0x14: goto m15;
-    default: goto deflt;
-  }
-
-deflt: {
-    uint32_t r = DefWindowProc(hwnd, msg, wParam, lParam);
-    FRAME_LEAVE();
-    return r;
-  }
-ret0:
-  FRAME_LEAVE();
-  return 0;
-ret1:
-  FRAME_LEAVE();
-  return 1;
-
-m01: /* WM_CREATE */
-  di = hwnd;
-  si = GetDC(di);
-  {
-    const uint16_t a[1] = {si};
-    (void)rt_call_far((uint32_t)FN_fn_01_08a4, FAR_CDECL, a, 1);
-  }
-  (void)GetTextMetrics(si, bpfp(-0x22));
-  dwr16(0x59dc, L16(-0x22));
-  dwr16(0x2646, (uint16_t)((uint16_t)(drd16(0x267a) + 0x0c) * 2));
-  (void)ReleaseDC(di, si);
-  (void)CALL(fn_01_0bb4);
-  CALL(set_compact_pane, drd16(0x255e) == 2 ? 1 : 0);
-  goto ret0;
-
-m02: /* WM_DESTROY */
-  if (drd16(0x0162) != 0) (void)KillTimer(0, drd16(0x0162));
-  (void)call4(0x506c, NULL, 0);
-  dwr16(0x0162, 0);
-  if ((drd8(0x0790) & 8) != 0) CALL(change_file_mark, 2, 0xffff, 1, 0);
-  CALL(close_game);
-L067d:
-  frame_quit();
-  goto ret0;
-
-m05: /* WM_SIZE */
-  if (wParam != 2 && wParam != 0) goto deflt;
-  dwr16(0x264a, lp_lo);
-  dwr16(0x264c, lp_hi);
-  (void)call4(0x5d98, NULL, 0);
-  goto ret0;
-
-m0f: /* WM_PAINT */
-  di = hwnd;
-  if (IsIconic(di) != 0) {
-    L16(-2) = BeginPaint(di, bpfp(-0x22));
-    if (drd16(0x014c) == 0xffff && drd32(0x0070) != 0)
-      cx = drd16(0x0318);
-    else if (drd16(0x0162) == 0)
-      cx = drd16(0x0316);
-    else
-      cx = drd16(0x031a);
-    (void)DrawIcon(L16(-2), 2, 2, cx);
-    EndPaint(di, bpfp(-0x22));
-    goto ret0;
-  }
-  L16(-2) = BeginPaint(di, bpfp(-0x24));
-  L16(-4) = SelectObject(L16(-2), drd16(0x0016));
-  {
-    const uint16_t dc = L16(-2);
-    const int16_t v = (int16_t)drd16(0x255e);
-    if (!(v == 1 || v == 2)) {
-      /* layout A */
-      frame_patblt(dc, (uint16_t)(drd16(0x264e) + 5), 0, 2, drd16(0x264c));
-      frame_patblt(dc, 0, (uint16_t)(drd16(0x2650) + 5), (uint16_t)(drd16(0x264e) + 2), 2);
-      frame_patblt(dc, 0, (uint16_t)(drd16(0x2652) + 5), (uint16_t)(drd16(0x264e) + 2), 2);
-      (void)SelectObject(dc, drd16(0x0014));
-      frame_patblt(dc, (uint16_t)(drd16(0x264e) + 1), 0, 1, (uint16_t)(drd16(0x2650) + 2));
-      frame_patblt(dc, 0, (uint16_t)(drd16(0x2650) + 1), (uint16_t)(drd16(0x264e) + 1), 1);
-      frame_patblt(dc, (uint16_t)(drd16(0x264e) + 1), (uint16_t)(drd16(0x2650) + 6), 1,
-                   (uint16_t)(drd16(0x2652) - drd16(0x2650) - 4));
-      frame_patblt(dc, 0, (uint16_t)(drd16(0x2652) + 1), (uint16_t)(drd16(0x264e) + 1), 1);
-      frame_patblt(dc, (uint16_t)(drd16(0x264e) + 1), (uint16_t)(drd16(0x2652) + 6), 1,
-                   (uint16_t)(drd16(0x264c) - drd16(0x2652) - 6));
-    } else {
-      /* layout B */
-      si = (drd8(0x0793) & 0x80) != 0 ? 0x24 : 0;
-      frame_patblt(dc, (uint16_t)(drd16(0x264e) + 5), si, 2, (uint16_t)(drd16(0x2652) - si + 2));
-      frame_patblt(dc, 0, (uint16_t)(drd16(0x2650) + 5), (uint16_t)(drd16(0x264e) + 2), 2);
-      frame_patblt(dc, (uint16_t)(drd16(0x264e) + 5), (uint16_t)(drd16(0x2652) + 5),
-                   (uint16_t)(drd16(0x264a) - drd16(0x264e) - 5), 2);
-      frame_patblt(dc, (uint16_t)(drd16(0x264e) + 5), (uint16_t)(drd16(0x2652) + 6), 2,
-                   (uint16_t)(drd16(0x264c) - drd16(0x2652) - 5));
-      (void)SelectObject(dc, drd16(0x0014));
-      frame_patblt(dc, (uint16_t)(drd16(0x264e) + 1), si, 1, (uint16_t)(drd16(0x2650) - si + 2));
-      frame_patblt(dc, 0, (uint16_t)(drd16(0x2650) + 1), (uint16_t)(drd16(0x264e) + 1), 1);
-      frame_patblt(dc, (uint16_t)(drd16(0x264e) + 1), (uint16_t)(drd16(0x2650) + 6), 1,
-                   (uint16_t)(drd16(0x264c) - drd16(0x2650) - 6));
-      frame_patblt(dc, (uint16_t)(drd16(0x264e) + 6), (uint16_t)(drd16(0x2652) + 1),
-                   (uint16_t)(drd16(0x264a) - drd16(0x264e) - 6), 1);
-    }
-    /* the eighth line of each layout is the one the original reaches through the shared tail at 4:0x0974 */
-  }
-  (void)SelectObject(L16(-2), L16(-4));
-  EndPaint(di, bpfp(-0x24));
-  goto ret0;
-
-m10: /* WM_CLOSE */
-  (void)DestroyWindow(hwnd);
-  goto ret0;
-
-m14: /* WM_ERASEBKGND */
-  si = hwnd;
-  if (IsIconic(si) != 0) {
-    GetClientRect(si, bpfp(-8));
-    (void)FillRect(wParam, bpfp(-8), drd16(0x001e));
-    goto ret0;
-  }
-  GetClientRect(si, bpfp(-0x10));
-  if (drd16(0x0150) != 0) {
-    GetClientRect(drd16(0x0150), bpfp(-8));
-    MapWindowPoints(drd16(0x0150), si, bpfp(-8), 2);
-    (void)ExcludeClipRect(wParam, (int16_t)L16(-8), (int16_t)L16(-6), (int16_t)L16(-4), (int16_t)L16(-2));
-  }
-  (void)FillRect(wParam, bpfp(-0x10), drd16(0x0010));
-  goto ret1;
-
-m15: /* WM_SYSCOLORCHANGE, WM_WININICHANGE */
-  (void)CALL(update_system_colors);
-  goto ret0;
-
-m20: /* WM_SETCURSOR */
-  di = hwnd;
-  if (IsIconic(di) != 0) goto deflt;
-  GetCursorPos(bpfp(-4));
-  ScreenToClient(drd16(0x2806), bpfp(-4));
-  GetClientRect(di, bpfp(-0xc));
-  if (PtInRect(bpfp(-0xc), L32(-4)) == 0) goto deflt;
-  {
-    const uint16_t a[3] = {L16(-4), L16(-2), 0};
-    si = (uint16_t)call4(0x18b0, a, 3);
-  }
-  if (si == 0) goto deflt;
-  (void)SetCursor(si);
-  goto ret1;
-
-m24: /* WM_GETMINMAXINFO */
-  wr32((uint16_t)(lParam >> 16), (uint16_t)((uint16_t)lParam + 0x0c), 0x017c0208u);
-  goto ret0;
-
-m37: /* WM_QUERYDRAGICON */
-  {
-    uint16_t bx;
-    if (drd16(0x014c) == 0xffff)
-      bx = drd16(0x0318);
-    else if (drd16(0x0162) == 0)
-      bx = drd16(0x0316);
-    else
-      bx = drd16(0x031a);
-    FRAME_LEAVE();
-    return bx;
-  }
-
-m102: /* WM_CHAR */
-  si = wParam;
-  if (drd16(0x0150) != 0 && (si == 0x2d || si == 0x2b)) {
-    (void)SendMessage(drd16(0x0150), 0x0102, si, lParam);
-    goto ret0;
-  }
-  if (drd16(0x0158) != 0 && (si == 0x2d || si == 0x2b || si == 0x0d)) {
-    (void)SendMessage(drd16(0x0158), 0x0102, si, lParam);
-    goto ret0;
-  }
-  if (drd16(0x0156) != 0 && (si == 0x66 || si == 0x46)) {
-    (void)SendMessage(drd16(0x0156), 0x0102, si, lParam);
-    goto ret0;
-  }
-  if (drd16(0x0156) != 0 && drd16(0x4b74) == 1 && (si == 0x71 || si == 0x51)) {
-    (void)CALL(production_dialog, 0);
-    goto ret0;
-  }
-  if ((drd8(0x4b74) & 3) == 0) goto ret0;
-  L16(-4) = 0;
-  L16(-2) = 0;
-  if (si == 0x6e) {
-    L16(-4) = 1;
-  } else if (si == 0x4e || si == 0x50) {
-    if (drd16(0x4b74) == 1) {
-      L16(-2) = CALL16(neighbour_with_dock, drd16(0x4c08), si == 0x4e ? 1 : 0);
-    } else {
-      L16(-4) = si == 0x4e ? 1 : 0xffff;
-    }
-  } else if (si == 0x70) {
-    L16(-4) = 0xffff;
-  } else if ((si == 0x72 || si == 0x52) && drd16(0x4b74) == 2) {
-    CALL(fleet_pane_command, drd16(0x0156), 0, drd16(0x291e), 0);
-  }
-  if (L16(-4) == 0 && L16(-2) == 0) goto ret0;
-  if (drd16(0x4b74) == 2)
-    CALL(show_fleet, L16(-4), L16(-2));
-  else
-    CALL(show_planet, L16(-4), L16(-2));
-  goto ret0;
-
-m111: /* WM_COMMAND */
-  {
-    const uint16_t a[2] = {hwnd, wParam};
-    (void)call4(0x1f40, a, 2);
-  }
-  goto ret0;
-
-m112: /* WM_SYSCOMMAND */
-  if ((wParam & 0xfff0u) != 0xf030 && (wParam & 0xfff0u) != 0xf120) goto deflt;
-  di = drd16(0x0162);
-  if (di != 0) {
-    (void)KillTimer(0, di);
-    dwr16(0x0162, 0);
-    (void)call4(0x02ca, NULL, 0);
-  }
-  if (drd16(0x014c) != 0xffff && CALL16(has_newer_turn, drd16(0x014c)) != 0) {
-    if (di != 0) {
-      CALL(show_message, 0x02b6, 0x0040);
-      si = 6;
-    } else {
-      si = CALL16(show_message, 0x02b5, 0x2023);
-    }
-    if (si == 6) {
-      {
-        uint16_t sp0 = rt_sp;
-        wr16(rt_ss, (uint16_t)(sp0 - 2), (uint16_t)(drd16(0x014c) + 1));
-        rt_sp = (uint16_t)(sp0 - 2);
-        (void)_wsprintf(bpfp(-4), dsfp(drd16(0x0190)), MK_FP(rt_ss, (uint16_t)(sp0 - 2)));
-        rt_sp = sp0;
-      }
+  enum { FRAME = 36, SYSTEM_COMMAND_MASK = 65520, LEAST_WIDTH = 520, LEAST_HEIGHT = 380, ORDER_SEEN = 4, PLAY_THE_YEAR = 2506 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  bool is_answered = true;
+  uint32_t answer = 0;
+  switch (msg) {
+    case WM_CREATE:
+      set_up_main_window(hwnd);
+      break;
+    case WM_DESTROY:
+      if (g_timer_id != 0) KillTimer(0, g_timer_id);
+      CALL(save_settings);
+      g_timer_id = 0;
+      if ((g_ui_flags_a_maybe & UIA_HOSTING) != 0) CALL(change_file_mark, HOST_FILE, PLAYER_INDEX_HOST, MARK_IN_USE, 0);
       CALL(close_game);
-      if (CALL16(load_game, 0x5764, bpoff(-4)) == 0)
-        CALL(show_message, 0x001b, 0x0010);
-      else
-        (void)call4(0x02ca, NULL, 0);
-    } else if (si == 2) {
-      if (di != 0) {
-        (void)PostMessage(drd16(0x2806), 0x0111, 0x006a, 0);
-      } else {
-        (void)PostMessage(drd16(0x2806), 0x0112, 0xf020, 0);
+      quit();
+      break;
+    case WM_SIZE:
+      is_answered = wParam == SIZE_MAXIMIZED || wParam == SIZE_RESTORED;
+      if (is_answered) {
+        g_client_width = (uint16_t)lParam;
+        g_client_height = (uint16_t)(lParam >> 16);
+        CALL(layout_panels);
       }
-      goto ret1;
-    }
-    (void)SendMessage(drd16(0x2806), 0x0111, 0x0fa1, 0);
-    goto deflt;
+      break;
+    case WM_ACTIVATE:
+      break;
+    case WM_PAINT:
+      paint_main_window(hwnd);
+      break;
+    case WM_CLOSE:
+      DestroyWindow(hwnd);
+      break;
+    case WM_ERASEBKGND:
+      answer = erase_main_window(hwnd, wParam);
+      break;
+    case WM_SYSCOLORCHANGE:
+    case WM_WININICHANGE:
+      CALL(update_system_colors);
+      break;
+    case WM_SETCURSOR:
+      answer = is_answered = set_divider_cursor(hwnd);
+      break;
+    case WM_GETMINMAXINFO:
+      FAR_AT(MINMAXINFO16, lParam)->ptMinTrackSize = (POINT16){LEAST_WIDTH, LEAST_HEIGHT};
+      break;
+    case WM_QUERYDRAGICON:
+      answer = has_player() ? player_icon() : g_icon_no_player;
+      break;
+    case WM_CHAR:
+      type_character(wParam, lParam);
+      break;
+    case WM_COMMAND:
+      CALL(frame_on_command, hwnd, wParam);
+      break;
+    case WM_SYSCOMMAND:
+      is_answered = ((wParam & SYSTEM_COMMAND_MASK) == SC_MAXIMIZE || (wParam & SYSTEM_COMMAND_MASK) == SC_RESTORE) && restore_main_window(hwnd);
+      answer = is_answered;
+      break;
+    case WM_INITMENU:
+      CALL(update_main_menu, wParam);
+      break;
+    case WM_ENTERIDLE:
+      if (is_tutorial() && (g_tutorial_flags & ORDER_SEEN) != 0) CALL(next_tutorial_step);
+      break;
+    case WM_LBUTTONDOWN:
+      drag_dividers(hwnd, lParam);
+      break;
+    case WM_PALETTECHANGED:
+    case WM_QUERYNEWPALETTE:
+      if (msg == WM_PALETTECHANGED && wParam == hwnd) break;
+      if (g_start_window != 0) answer = SendMessage(g_start_window, msg, wParam, lParam);
+      else answer = realize_palette(hwnd, g_palette);
+      break;
+    case MSG_START:
+      start_program(hwnd);
+      break;
+    case MSG_HOST_MODE:
+      CALL(run_host_mode);
+      answer = 1;
+      break;
+    case MSG_RESTART_YEAR:
+      restart_tutorial_year(wParam == PLAY_THE_YEAR);
+      break;
+    default:
+      is_answered = false;
   }
-  /* 4:0x0cfe */
-  if (di == 0) goto deflt;
-  if (drd16(0x0164) == 0x000d) {
-    (void)PostMessage(hwnd, 0x0465, 0, 0);
-    goto deflt;
-  }
-  if (drd16(0x0164) == 0x000e) {
-    di = CALL16(show_message, 0x018a, 0x2023);
-    if (di == 6) {
-      if (CALL16(change_file_mark, 1, drd16(0x014c), 2, 0) == 0) {
-        CALL(show_message, 0x018b, 0x0010);
-        {
-          uint16_t sp0 = rt_sp;
-          wr16(rt_ss, (uint16_t)(sp0 - 2), (uint16_t)(drd16(0x014c) + 1));
-          rt_sp = (uint16_t)(sp0 - 2);
-          (void)_wsprintf(bpfp(-4), dsfp(drd16(0x0190)), MK_FP(rt_ss, (uint16_t)(sp0 - 2)));
-          rt_sp = sp0;
-        }
-        CALL(close_game);
-        if (CALL16(load_game, 0x5764, bpoff(-4)) == 0)
-          CALL(show_message, 0x001b, 0x0010);
-        else
-          (void)call4(0x02ca, NULL, 0);
-        goto L0da0;
-      }
-    }
-    if (di == 2) {
-      (void)PostMessage(drd16(0x2806), 0x0111, 0x006a, 0);
-      goto ret1;
-    }
-  }
-L0da0:
-  (void)SendMessage(drd16(0x2806), 0x0111, 0x0fa1, 0);
-  if ((int16_t)drd16(0x4b70) > 0x3e8 && (int16_t)drd16(0x4b72) > 0x3e8)
-    CALL(scroll_map_to, drd16(0x4b70), drd16(0x4b72), 1);
-  goto deflt;
+  if (!is_answered) answer = DefWindowProc(hwnd, msg, wParam, lParam);
+  FRAME_LEAVE();
+  return answer;
+}
 
-m116: /* 0x116 */
-  {
-    const uint16_t a[1] = {wParam};
-    (void)call4(0x379a, a, 1);
-  }
-  goto ret0;
+/* ---- the commands of the menu, the toolbar and the keys ---- */
 
-m121: /* 0x121 */
-  if ((drd8(0x0791) & 8) == 0) goto ret0;
-  if ((drd8(0x53f0) & 4) == 0) goto ret0;
-L0e0c:
-  CALL(next_tutorial_step);
-  goto ret0;
+/* The commands that are not in the menu; the names of the others are in src/stars.h. Many commands have a second number for a key or a button. */
+enum {
+  CMD_SCORE = 96, CMD_DELETE_WAYPOINT_BACK = 103 /* and select the one before */, CMD_DELETE_WAYPOINT = 104, CMD_GENERATE = 108, CMD_OPEN = 109, CMD_NEW = 110,
+  CMD_SAVE = 111, CMD_RESEARCH = 135, CMD_TECH_BROWSER = 136, CMD_SHIP_DESIGN = 137, CMD_HELP = 138, CMD_RACE = 157, CMD_GAME_PARAMS = 159,
+  CMD_TITLE_BUTTON_FIRST = 250, CMD_TITLE_BUTTON_LAST = 253, CMD_SAVE_SUBMIT = 1064, CMD_RELATIONS = 2009, CMD_WAIT = 2010, CMD_BATTLE_PLANS = 2011,
+  CMD_NEXT_REPORT = 2302, CMD_HELP_SECOND_TOPIC = 2497, CMD_TUTORIAL = 2500, CMD_FIND = 4201
+};
+/* The places in the frame of frame_on_command that callees see. */
+enum { EXTENSION_AT = -56, TIMER_INFO_AT = -22, NOW_AT = -8, MAP_RECT_AT = -80, RECENT_PATH_AT = -336 };
 
-m201: /* WM_LBUTTONDOWN */
-  L16(-0xa) = lp_lo;
-  L16(-8) = lp_hi;
-  {
-    const uint16_t a[3] = {L16(-0xa), L16(-8), bpoff(-6)};
-    ax = (uint16_t)call4(0x18b0, a, 3);
-  }
-  if (ax == 0) goto ret0;
-  di = hwnd;
-  si = GetDC(di);
-  L16(-4) = SelectObject(si, drd16(0x4d92));
-  L32(-0x12) = 0;
-  {
-    const uint16_t a[5] = {si, L16(-6), 0, 0, 0};
-    (void)call4(0x143a, a, 5);
-  }
-  L32(-0x1a) = L32(-0xa);
-  (void)SetCapture(di);
-  L32(-0x16) = L32(-0xa);
-  L32(-0xe) = 0;
-  if (CALL16(left_button_down, bpoff(-0xa)) != 0) {
-    do {
-      L16(-2) = si;
-      if (!(L16(-0x16) == L16(-0xa) && L16(-0x14) == L16(-8))) {
-        L16(-0x12) = (uint16_t)(L16(-0xa) - L16(-0x1a));
-        L16(-0x10) = (uint16_t)(L16(-8) - L16(-0x18));
-        L16(-0x1e) = (uint16_t)(L16(-0xa) - L16(-0x16));
-        L16(-0x1c) = (uint16_t)(L16(-8) - L16(-0x14));
-        const uint16_t a[5] = {si, L16(-6), L16(-0x12), L16(-0x10), bpoff(-0x1e)};
-        uint32_t r = call4(0x143a, a, 5);
-        L16(-0xe) = (uint16_t)r;
-        L16(-0xc) = (uint16_t)(r >> 16);
-        L32(-0x16) = L32(-0xa);
-      }
-    } while (CALL16(left_button_down, bpoff(-0xa)) != 0);
-  }
-  {
-    const uint16_t a[5] = {si, L16(-6), L16(-0x12), L16(-0x10), 0};
-    (void)call4(0x143a, a, 5);
-  }
-  ReleaseCapture();
-  (void)SelectObject(si, L16(-4));
-  (void)ReleaseDC(hwnd, si);
-  if (L16(-0xe) == 0 && L16(-0xc) == 0) goto ret0;
-  if ((L8(-6) & 1) != 0) {
-    if (drd16(0x255e) == 0)
-      dwr16(0x2654, (uint16_t)(L16(-0xe) + drd16(0x264e)));
-    else
-      dwr16(0x265a, (uint16_t)(L16(-0xe) + drd16(0x264e)));
-  }
-  if ((L8(-6) & 2) != 0) {
-    if (drd16(0x255e) == 0)
-      dwr16(0x2656, (uint16_t)(drd16(0x2652) - L16(-0xc) - drd16(0x2650) - 8));
-    else
-      dwr16(0x265c, (uint16_t)(drd16(0x264c) - L16(-0xc) - drd16(0x2650) - 8));
-  }
-  if ((L8(-6) & 4) != 0) {
-    if (drd16(0x255e) == 0) {
-      dwr16(0x2656, (uint16_t)(L16(-0xc) - drd16(0x2650) + drd16(0x2652) - 8));
-      dwr16(0x2658, (uint16_t)(drd16(0x264c) - L16(-0xc) - drd16(0x2652) - 8));
-    } else {
-      dwr16(0x265e, (uint16_t)(drd16(0x264c) - L16(-0xc) - drd16(0x2652) - 8));
-    }
-  }
-  InvalidateRect(hwnd, 0, 1);
-  (void)call4(0x5d98, NULL, 0);
-  goto ret0;
+static void check_item(uint16_t menu, uint16_t id, bool on) { CheckMenuItem(menu, id, on ? MF_CHECKED : 0); }
+/* The question whether to make several turns in a row. */
+static bool may_force_turns(uint16_t caption) {
+  PRINT_TEXT(FORCE_TURNS, g_turns_to_generate);
+  return MessageBox(GetFocus(), ds_far(DS_TEXT_BUFFER), ds_far(caption), MB_TASKMODAL | MB_ICONEXCLAMATION | MB_YESNO) == IDYES;
+}
+static void show_loaded_turn(void) {
+  CALL(update_caption_and_panels);
+  send_game_loaded();
+}
+static void save_turn(uint16_t player) {
+  CALL(save_orders, DS_GAME_FILE_NAME, player);
+  CALL(write_history_file, player);
+}
 
-m311: /* WM_PALETTECHANGED */
-  if (wParam == hwnd) goto ret0;
-m30f: /* WM_QUERYNEWPALETTE */
-  if (drd16(0x0312) != 0) {
-    uint32_t r = SendMessage(drd16(0x0312), di, wParam, lParam);
-    FRAME_LEAVE();
-    return r;
-  }
-  si = GetDC(hwnd);
-  di = SelectPalette(si, drd16(0x54f8), 0);
-  L16(-4) = RealizePalette(si);
-  (void)SelectPalette(si, di, 0);
-  (void)ReleaseDC(hwnd, si);
-  if (L16(-4) == 0) goto ret0;
-  InvalidateRect(hwnd, 0, 1);
-  goto ret1;
-
-m465: /* 0x465 */
-  (void)call4(0x4090, NULL, 0);
-  goto ret1;
-
-m464: /* 0x464 */
-  dwr16(0x014c, 0xffff);
-  if ((drd8(0x251a) & 2) == 0) goto L11b6;
-  dwr8(0x251a, (uint8_t)(drd8(0x251a) & 0xfd));
-  if ((drd8(0x251b) & 4) != 0) {
-    if (drd32(0x0872) != 0) CALL(create_game_from_definition, 0x5764);
-    goto L067d;
-  }
-  if ((drd8(0x251a) & 8) == 0) goto L10dc;
-L1039:
-  if ((drd8(0x251a) & 4) != 0 || (drd8(0x251a) & 0x10) != 0) {
-    if ((uint16_t)call4(0x451c, NULL, 0) != 0) {
-      if ((drd8(0x251a) & 0x10) == 0) goto L10dc;
-      if ((drd8(0x251b) & 2) == 0) goto L067d;
-      if (drd16(0x5394) <= drd16(0x015e)) goto L067d;
-      goto L1087;
-    }
-  }
-  (void)call4(0x39f8, NULL, 0);
-  (void)call22(0x0000, NULL, 0);
-  if ((drd8(0x251b) & 2) != 0 && drd16(0x5394) > drd16(0x015e)) goto L1087;
-  if (drd16(0x2526) == 0) goto L067d;
-  dwr16(0x2526, (uint16_t)(drd16(0x2526) - 1));
-  goto L1039;
-L1087:
-  CALL(close_game);
-  {
-    uint16_t dst = 0x5764;
-    uint16_t offs = drd16(0x015e), segs = drd16(0x0160);
-    while (rd8(segs, offs) != 0x0a) {
-      if (drd16(0x5394) == offs && drd16(0x5396) == segs) break;
-      dwr8(dst, rd8(segs, offs));
-      dst++;
-      dwr16(0x015e, (uint16_t)(drd16(0x015e) + 1));
-      offs = drd16(0x015e);
-      segs = drd16(0x0160);
-    }
-    dwr16(0x015e, (uint16_t)(drd16(0x015e) + 1));
-    dwr8((uint16_t)(dst - 1), 0);
-  }
-  dwr8(0x251a, (uint8_t)(drd8(0x251a) | 1));
-  goto L1039;
-L10dc:
-  {
-    const uint16_t a[2] = {hwnd, 0x0ed9};
-    (void)call4(0x1f40, a, 2);
-  }
-  if ((drd8(0x251a) & 0x10) != 0) goto L067d;
-  if ((drd8(0x251a) & 8) != 0) goto L120b;
-  if (drd32(0x0070) == 0) goto L11b6;
-  if (drd16(0x014c) != 0xffff && ((drd8(0x251b) & 0x18) != 0 || (drd8(0x251b) & 0x20) != 0)) {
-    if ((drd8(0x251b) & 0x20) != 0) (void)PostMessage(drd16(0x2806), 0x0111, 0x0055, 0);
-    if ((drd8(0x251b) & 0x10) != 0) (void)PostMessage(drd16(0x2806), 0x0111, 0x0054, 0);
-    if ((drd8(0x251b) & 8) != 0) (void)PostMessage(drd16(0x2806), 0x0111, 0x0053, 0);
-    goto L067d;
-  }
-  (void)ShowWindow(drd16(0x2806), 5);
-  {
-    const uint16_t a[1] = {0};
-    (void)call4(0x379a, a, 1);
-  }
-  (void)PostMessage(drd16(0x2806), 0x0111, 0x0fa1, 0);
-  if ((drd8(0x251a) & 4) != 0) {
-    dwr8(0x251a, (uint8_t)(drd8(0x251a) & 0xfb));
-    const uint16_t a[2] = {hwnd, 0x006a};
-    (void)call4(0x1f40, a, 2);
-  }
-  goto L120b;
-L11b6:
-  if (drd16(0x0312) == 0) {
-    L16(-0xa) = (uint16_t)GetSystemMetrics(0);
-    ax = (uint16_t)GetSystemMetrics(1);
-    ax = CreateWindow(dsfp(0x01ea), dsfp(0x0368), 0x90000000u, 0, 0, (int16_t)L16(-0xa), (int16_t)ax, drd16(0x2806), 0,
-                      drd16(0x54f4), 0);
-    dwr16(0x0312, ax);
-    dwr16(0x0314, 0);
-  }
-  dwr8(0x251a, (uint8_t)(drd8(0x251a) & 0xfe));
-  CALL(close_game);
-L120b:
-  if (drd32(0x0872) != 0 && ds_equal11(0x5382, 0x564c)) goto ret0;
-  dwr8(0x588e, (drd32(0x0872) != 0) ? 1 : 0);
-  {
-    uint32_t pi = MakeProcInstance((uint32_t)FN_MSGDLG, drd16(0x54f4));
-    si = (uint16_t)pi;
-    L16(-4) = (uint16_t)(pi >> 16);
-    cx = drd16(0x0312) != 0 ? drd16(0x0312) : drd16(0x2806);
-    L16(-2) = (uint16_t)DialogBox(drd16(0x54f4), 0x00000056, cx, pi);
-    FreeProcInstance(pi);
-  }
-  if (L16(-2) != 0) {
-    if (CALL16(check_registration_key, 0x5866, bpoff(-4)) != 0) {
-      dwr32(0x0872, L32(-4));
-      ds_copy11(0x5382, 0x564c);
-      goto L12f1;
-    }
-    if (drd32(0x0872) != 0) goto L12f1;
+/* The turn has been generated while the player was still at it: load the new one. */
+static void take_generated_turn(void) {
+  enum { CHANGES_ARE_LOST = 695 };
+  CALL(write_history_file, g_current_player);
+  if (g_unsaved_changes != 0) {
+    if (CALL16(show_message, CHANGES_ARE_LOST, MB_ICONEXCLAMATION | MB_OKCANCEL) == IDCANCEL) return;
   } else {
-    dwr32(0x0872, 0);
+    CALL(show_message, NEW_TURN_IS_THERE, MB_ICONASTERISK);
   }
-  ds_copy11(0x5382, 0x564c);
-  PostQuitMessage((int16_t)drd16(0x0366));
-L12f1:
-  (void)call4(0x506c, NULL, 0);
-  goto ret0;
-
-m466: /* 0x466 */
-  CALL(show_tutorial_window, 0);
-  dwr16(0x007e, 0);
-  CALL(close_game);
-  di = drd16(0x076e);
-  dwr16(0x076e, 1);
-  dwr8(0x0792, (uint8_t)(drd8(0x0792) | 2));
-  if (CALL16(load_game, 0x5764, 0x036f) == 0) {
-    dwr16(0x076e, di);
-    dwr8(0x0792, (uint8_t)(drd8(0x0792) & 0xfd));
-    goto ret0;
-  }
-  si = wParam;
-  dwr8(0x0792, (uint8_t)(drd8(0x0792) & 0xfd));
-  dwr16(0x076e, di);
-  dwr16(0x014c, 0);
-  if (si == 0x09ca) {
-    dwr8(0x0790, (uint8_t)(drd8(0x0790) | 2));
-    {
-      pushw(MEM_SEL_DGROUP);
-      pushw(0x5764);
-      (void)_wsprintf(dsfp(0x5866), dsfp(0x0372), MK_FP(rt_ss, rt_sp));
-      popw(2);
-    }
-    if (CALL16(load_orders, 0x5866) != 0) CALL(replay_orders);
-    dwr8(0x0790, (uint8_t)(drd8(0x0790) & 0xfd));
-  }
-  (void)call4(0x02ca, NULL, 0);
-  (void)SendMessage(drd16(0x2806), 0x0111, 0x0fa1, 0);
-  if (si == 0x09ca) (void)SendMessage(drd16(0x0158), 0x0100, 0x0023, 0);
-  dwr16(0x53f2, 0);
-  {
-    uint16_t axx = (uint16_t)((si == 0x09ca ? 1 : 0) << 9);
-    dwr8(0x53f0, (uint8_t)(drd8(0x53f0) & 0xf7));
-    uint8_t ah = (uint8_t)((axx >> 8) ^ drd8(0x53f1));
-    axx = (uint16_t)(((uint16_t)ah << 8 | (axx & 0xff)) & 0x0200);
-    dwr16(0x53f0, (uint16_t)(drd16(0x53f0) ^ axx));
-  }
-  goto L0e0c;
+  uint16_t player = g_current_player;
+  g_unsaved_changes = 0;
+  if (open_turn_of(player, EXTENSION_AT)) show_loaded_turn();
+  else say_turn_cannot_be_opened();
 }
 
-/* PatBlt(PATINVERT) of the drag bars of 4:0x143a (the original pushes the ROP 0x5a0049 each time). */
-static void drag_patblt(uint16_t dc, uint16_t x, uint16_t y, uint16_t w, uint16_t h)
-{
-  (void)PatBlt(dc, (int16_t)x, (int16_t)y, (int16_t)w, (int16_t)h, 0x005a0049u);
-}
-/* (13 * DS:0x267a) in 16 bits: ADD AX,AX; ADD AX,DX; SHL AX,2; ADD AX,DX. */
-static uint16_t times13(void)
-{
-  uint16_t h = drd16(0x267a);
-  return (uint16_t)((uint16_t)((uint16_t)(h + h) + h) * 4u + h);
-}
-
-/* drag_divider_bars: 4:0x143a (Ghidra FUN_1018_143a, alias fn_04_143a).
- * 1142 bytes. ENTER 0x14,0; PUSH DI; PUSH SI. FAR CDECL (hdc [BP+6], bits
- * [BP+8], dx [BP+0xA], dy [BP+0xC], prev [BP+0xE] a near pointer to two words or 0). Returns DX:AX = (dy':dx')
- * (AX = [BP+0xA], DX = [BP+0xC] at the end). Draws (PATINVERT) and limits the drag bars of the main window while a divider
- * is dragged (4:0x0528 WM_LBUTTONDOWN): bits 1 = the vertical divider at DS:0x264e, 2 = the first horizontal one
- * (DS:0x2650), 4 = the second (DS:0x2652); the mode word DS:0x255e (1 or 2: the panels along the right side, else
- * below the map) chooses the limits (0x64 / 0xc8 minimum widths, 0x32 / 0x64 minimum heights, 13 * DS:0x267a / 2 + 10).
- * With a previous delta (prev) it first erases the previous bars by calling itself with the difference (when
- * bits is not 1), then computes the change of the limited delta and draws the bars of the new position. */
-DECOMP(4, 0x143a, drag_divider_bars, FAR_CDECL)
-uint32_t drag_divider_bars(uint16_t hdc, uint16_t bits, uint16_t dx, uint16_t dy, uint16_t prev)
-{
-  FRAME_ENTER_REGS(0x14, 2);
-  uint16_t si = bits, px = dx, py = dy, ax, bx, cx;
-  L32(-0x10) = ((uint32_t)dy << 16) | dx;
-  if (prev != 0 && si != 1) {
-    L16(-4) = (uint16_t)(dx - drd16(prev));
-    L16(-2) = (uint16_t)(dy - drd16((uint16_t)(prev + 2)));
-    const uint16_t a[5] = {hdc, bits, L16(-4), L16(-2), 0};
-    (void)call4(0x143a, a, 5);
+/* Turn in and wait for the next turn as an icon. */
+static void wait_for_turn(void) {
+  if (!has_planet_table() || !has_player() || is_for_one_person()) return;
+  if (CALL16(has_newer_turn, g_current_player) != 0) {
+    take_generated_turn();
+    return;
   }
-  {
-    const int16_t v = (int16_t)drd16(0x255e);
-    if (!(v == 1 || v == 2)) {
-      bx = 0x64;
-      cx = 0x32;
-      ax = (uint16_t)(drd16(0x2652) - drd16(0x2650) - 8);
-      L16(-2) = ax;
-      L16(-8) = ax;
-      L16(-6) = 1;
-      L16(-4) = (uint16_t)((uint16_t)((int16_t)times13() >> 1) + 10);
-    } else {
-      bx = 0xc8;
-      ax = (uint16_t)(drd16(0x264c) - drd16(0x2650) - 8);
-      L16(-2) = ax;
-      L16(-8) = drd16(0x2652);
-      L16(-6) = 0xffff;
-      cx = 0x64;
-      L16(-4) = cx;
-    }
-  }
-  /* limit the x delta */
-  if ((int16_t)(uint16_t)(px + drd16(0x264e)) < 0xc6) px = (uint16_t)(0xc6 - drd16(0x264e));
-  if ((int16_t)(uint16_t)(drd16(0x264a) - px - drd16(0x264e)) < (int16_t)bx) px = (uint16_t)(drd16(0x264a) - drd16(0x264e) - bx);
-  if ((int16_t)(uint16_t)(px + drd16(0x264e)) > 0x18c) px = (uint16_t)(0x18c - drd16(0x264e));
-  if ((si & 2) != 0) {
-    if ((int16_t)(uint16_t)(py + drd16(0x2650)) < (int16_t)cx) {
-      py = (uint16_t)(cx - drd16(0x2650));
-    } else {
-      cx = (uint16_t)((uint16_t)((int16_t)times13() >> 1) + 10);
-      if (!((int16_t)cx <= (int16_t)(uint16_t)(L16(-2) - py))) py = (uint16_t)(L16(-2) - cx);
-    }
-  }
-  if ((si & 4) != 0) {
-    if ((int16_t)(uint16_t)(L16(-8) + py) < (int16_t)L16(-4)) {
-      py = (uint16_t)((int32_t)(int16_t)(uint16_t)(L16(-4) - L16(-8)) * (int16_t)L16(-6));
-    } else {
-      cx = (uint16_t)(times13() - 0x24);
-      if ((int16_t)(uint16_t)(drd16(0x264c) - py - drd16(0x2652) - 8) < (int16_t)cx)
-        py = (uint16_t)(drd16(0x264c) - cx - drd16(0x2652) - 8);
-    }
-  }
-  if (prev != 0) {
-    const uint16_t di = prev;
-    L16(-0x14) = px;
-    L16(-0x12) = py;
-    px = (uint16_t)(L16(-0x10) - drd16(di));
-    cx = (uint16_t)(L16(-0xe) - drd16((uint16_t)(di + 2)));
-    py = cx;
-    if ((int16_t)(uint16_t)(px + drd16(0x264e)) < 0xc6) px = (uint16_t)(0xc6 - drd16(0x264e));
-    if ((int16_t)(uint16_t)(drd16(0x264a) - px - drd16(0x264e)) < (int16_t)bx) px = (uint16_t)(drd16(0x264a) - drd16(0x264e) - bx);
-    if ((int16_t)(uint16_t)(px + drd16(0x264e)) > 0x18c) px = (uint16_t)(0x18c - drd16(0x264e));
-    if ((si & 2) != 0) {
-      if ((int16_t)(uint16_t)(cx + drd16(0x2650)) < 0x32) {
-        py = (uint16_t)(0x32 - drd16(0x2650));
-      } else {
-        cx = L16(-2);
-        bx = (uint16_t)((uint16_t)((int16_t)times13() >> 1) + 10);
-        if (!((int16_t)bx <= (int16_t)(uint16_t)(cx - py))) py = (uint16_t)(cx - bx);
-      }
-    } else if ((si & 4) != 0) {
-      bx = L16(-8);
-      if ((int16_t)(uint16_t)(cx + bx) < (int16_t)L16(-4)) {
-        py = (uint16_t)((int32_t)(int16_t)(uint16_t)(L16(-4) - bx) * (int16_t)L16(-6));
-      } else {
-        bx = (uint16_t)(times13() - 0x24);
-        if ((int16_t)(uint16_t)(drd16(0x264c) - cx - drd16(0x2652) - 8) < (int16_t)bx)
-          py = (uint16_t)(drd16(0x264c) - bx - drd16(0x2652) - 8);
-      }
-    }
-    L16(-0xc) = (uint16_t)(L16(-0x14) - px);
-    px = L16(-0x14);
-    py = L16(-0x12);
-  }
-  switch (si) {
-    case 2:
-      px = 0;
-      drag_patblt(hdc, 0, (uint16_t)(py + drd16(0x2650) + 1), (uint16_t)(drd16(0x264e) + 1), 6);
-      break;
-    case 3:
-      drag_patblt(hdc, (uint16_t)(px + drd16(0x264e) + 1), 0, 6, drd16(0x264c));
-      drag_patblt(hdc, 0, (uint16_t)(py + drd16(0x2650) + 1), (uint16_t)(px + drd16(0x264e) + 1), 6);
-      break;
-    case 4:
-      px = 0;
-      if (drd16(0x255e) == 0)
-        drag_patblt(hdc, 0, (uint16_t)(py + drd16(0x2652) + 1), (uint16_t)(drd16(0x264e) + 1), 6);
-      else
-        drag_patblt(hdc, (uint16_t)(drd16(0x264e) + 7), (uint16_t)(py + drd16(0x2652) + 1),
-                    (uint16_t)(drd16(0x264a) - drd16(0x264e) - 7), 6);
-      break;
-    case 5:
-      drag_patblt(hdc, (uint16_t)(px + drd16(0x264e) + 1), 0, 6, drd16(0x264c));
-      if (drd16(0x255e) == 0)
-        drag_patblt(hdc, 0, (uint16_t)(py + drd16(0x2652) + 1), (uint16_t)(px + drd16(0x264e) + 1), 6);
-      else
-        drag_patblt(hdc, (uint16_t)(px + drd16(0x264e) + 7), (uint16_t)(py + drd16(0x2652) + 1),
-                    (uint16_t)(drd16(0x264a) - px - drd16(0x264e) - 7), 6);
-      break;
-    case 7:
-      drag_patblt(hdc, (uint16_t)(px + drd16(0x264e) + 1), 0, 6, drd16(0x264c));
-      drag_patblt(hdc, 0, (uint16_t)(py + drd16(0x2650) + 1), (uint16_t)(px + drd16(0x264e) + 1), 6);
-      drag_patblt(hdc, (uint16_t)(px + drd16(0x264e) + 7), (uint16_t)(py + drd16(0x2652) + 1),
-                  (uint16_t)(drd16(0x264a) - px - drd16(0x264e) - 7), 6);
-      break;
-    default: {
-      py = 0;
-      if (prev != 0) {
-        const int16_t t = (int16_t)L16(-0xc);
-        const int16_t sg = (int16_t)(t >> 15);
-        const uint16_t absv = (uint16_t)((uint16_t)(t ^ sg) - (uint16_t)sg);
-        if ((int16_t)absv < 6) {
-          si = (uint16_t)t;
-          if (si == 0) {
-            FRAME_LEAVE();
-            return ((uint32_t)py << 16) | px;
-          }
-          uint16_t di;
-          if ((int16_t)si >= 0) {
-            di = (uint16_t)(px - si + drd16(0x264e) + 1);
-          } else {
-            di = (uint16_t)(px + drd16(0x264e) + 1);
-            si = (uint16_t)(0 - si);
-          }
-          drag_patblt(hdc, di, 0, si, drd16(0x264c));
-          drag_patblt(hdc, (uint16_t)(di + 6), 0, si, drd16(0x264c));
-          break;
-        }
-        drag_patblt(hdc, (uint16_t)(px - L16(-0xc) + drd16(0x264e) + 1), 0, 6, drd16(0x264c));
-      }
-      drag_patblt(hdc, (uint16_t)(px + drd16(0x264e) + 1), 0, 6, drd16(0x264c));
-      break;
-    }
-  }
-  FRAME_LEAVE();
-  return ((uint32_t)py << 16) | px;
+  g_ui_flags_a_maybe |= UIA_TURN_IN;
+  save_turn(g_current_player);
+  SetWindowText(g_main_window, ds_far(DS_WAITING));
+  start_waiting(TIMER_WAIT_FOR_TURN);
 }
 
-/* DialogBox over a procedure of this module, as 4:0x1f40 does it for most commands: MakeProcInstance(seg:off, DS:0x54f4),
- * DialogBox(DS:0x54f4, template, parent, proc), FreeProcInstance. The result is not used. */
-static void cmd_dialog(uint16_t seg, uint16_t off, uint32_t tmpl, uint16_t parent)
-{
-  uint32_t pi = MakeProcInstance(MK_FP(SEG_SEL(seg), off), drd16(0x54f4));
-  (void)DialogBox(drd16(0x54f4), tmpl, parent, pi);
-  FreeProcInstance(pi);
+struct TimerInfo { uint32_t size, since_start, this_vm; };
+static uint32_t milliseconds(void) {
+  TimerCount(bp_far(TIMER_INFO_AT));
+  return BP_LOCAL(struct TimerInfo, TIMER_INFO_AT).since_start;
 }
-/* The window of class DS:0x1ea (the "start" window) at the size of the screen, as 4:0x4090 and 4:0x1f40 create it. */
-static void cmd_start_window(uint16_t title)
-{
-  L16(-4) = (uint16_t)GetSystemMetrics(0);
-  L16(-2) = (uint16_t)GetSystemMetrics(1);
-  uint16_t w = CreateWindow(dsfp(0x01ea), dsfp(title), 0x90000000u, 0, 0, (int16_t)L16(-4), (int16_t)L16(-2), drd16(0x2806), 0,
-                            drd16(0x54f4), 0);
-  dwr16(0x0312, w);
-}
-/* (a * b) / c with the original's 32-bit steps: IMUL ECX (the low 32 bits of the product are kept), CDQ, IDIV ECX. */
-static int32_t map_scale(int16_t a, int16_t b, int16_t c)
-{
-  int32_t prod = (int32_t)((uint32_t)(int32_t)a * (uint32_t)(int32_t)b);
-  if (c == 0 || (prod == INT32_MIN && c == -1)) {
-    fprintf(stderr, "4:1f40: divide error\n");
-    abort();
+/* The tutorial does not generate its turns: they are in the program. The progress bar moves for half a second.
+ * The bar starts at a place that depends on a word of the frame that was never set. */
+static bool make_tutorial_turn(uint16_t player, uint16_t *cursor) {
+  enum { LAST_YEAR = 35, SEED_A = 722, SEED_B = 18838, SHOWN_FOR = 500 };
+  CALL(seed_random, SEED_A, SEED_B);
+  CALL(write_history_file, player);
+  bool written = CALL16(write_tutorial_file, (uint16_t)(g_current_turn + 1)) != 0;
+  if (written && g_current_turn == LAST_YEAR) written = CALL16(write_tutorial_file, (uint16_t)(g_current_turn + 2)) != 0;
+  if (!written) {
+    CALL(show_message, g_file_error_code_maybe, MB_ICONHAND);
+    return false;
   }
-  return prod / (int32_t)c;
-}
-
-/* frame_on_command: 4:0x1f40 (Ghidra FUN_1018_1f40, alias fn_04_1f40).
- * 6234 bytes (to 4:0x379a). ENTER 0x17e,0; PUSH DI; PUSH SI. FAR CDECL (hwnd [BP+6], id
- * [BP+8]). The WM_COMMAND handler of the main window: one branch per menu / button command id (a jump table at
- * 4:0x1f80 for ids 0x53 to 0xb3, comparisons for the others). Commands that open a dialog use MakeProcInstance /
- * DialogBox / FreeProcInstance (procedures of segments 3, 6, 8, 11, 27, 30, 32); the list of ids, by the label of the
- * original code (the C label is L<address>):
- *   0x3a98 to 0x3afb  DS:0x4c84 = id - 0x3a98 (a recent-file slot), return
- *   0x53 to 0x55      32:0x67a8 / 0x5ada / 0x5954 (no argument)
- *   0x5f, 0x60 (2168) the dialog 0x66 (32:0x0a66);  0x63 (21a6) About, dialog 0x5a (3:0x0ca0)
- *   0x67, 0x68        10:0x606a(id == 0x67) unless the focus is DS:0x83a (DS:0x4b74 must be 2)
- *   0x69, 0x6c, 0x5208 to 0x520a (220e)  start the game (the turn files; 0x5208 / 0x5209 / 0x520a count down 10 / 100 /
- *                     1000 turns in DS:0x378 with a Shift or Control key test); 0x6a, 0x7da (33df) the host mode
- *   0x6d, 0xed9 (2224) open a game file (4:0x3b66);  0x6e, 0xed8 (2288), 0x9e, 0x9f, 0x71 (22aa) the other file commands
- *   0x7d, 0x89 (22fe), 0x7e, 0x87 (233e), 0x81, 0x9c, 0x9d, 0x82 to 0x84 (the layout, 23e6), 0x88, 0x100 (the report
- *                     window), 0x8a, 0x101 (WinHelp), 0xb3 (the toolbar toggle)
- *   0x6f, 0xeda, 0xedb, 0x428 (2dc3) save;  0x7d9, 0x7de, 0x7db, 0x7dc, 0x10e (2d6c), 0x1068, 0x1069, 0x10cc to 0x10d4 ...
- *   0x8fd to 0x901, 0x8fe (2e52) the report window list;  0x98d, 0x9c1, 0x9c2, 0x9c4, 0x9c5, 0xee2, 0xf3d to 0xf45, 0xfa1
- *   0xd5 (2524)       the print dialog and the map printing loop (PrintDlg answers FALSE in the runtime, so the printing body is
- *                     not reached by the diff tests)
- * All others go to DefWindowProc(hwnd, WM_COMMAND, id, 0). */
-DECOMP(4, 0x1f40, frame_on_command, FAR_CDECL)
-void frame_on_command(uint16_t hwnd, uint16_t idarg)
-{
-  FRAME_ENTER_REGS(0x17e, 2);
-  uint16_t si = idarg, di = 0, ax, cx, bx;
-  uint16_t id = idarg; /* [BP+8], which a few commands change */
-  if (si >= 0x3a98 && si < 0x3afc) {
-    dwr16(0x4c84, (uint16_t)(si - 0x3a98));
-    goto L3796;
-  }
-  if (si == 0xd5) goto L2524;
-  if (si > 0xd5) goto L2042;
-  ax = (uint16_t)(si - 0x53);
-  if (ax > 0x60) goto L2073;
-  switch (ax) {
-    case 0x00: goto L2150;
-    case 0x01: goto L2158;
-    case 0x02: goto L2160;
-    case 0x0c: case 0x0d: goto L2168;
-    case 0x10: goto L21a6;
-    case 0x14: case 0x15: goto L21c4;
-    case 0x16: goto L21f2;
-    case 0x17: goto L33df;
-    case 0x19: goto L220e;
-    case 0x1a: goto L2224;
-    case 0x1b: goto L2288;
-    case 0x1c: goto L2dc3;
-    case 0x1e: goto L22aa;
-    case 0x2a: case 0x36: goto L22fe;
-    case 0x2b: case 0x34: goto L233e;
-    case 0x2e: goto L23c2;
-    case 0x2f: case 0x30: case 0x31: goto L23e6;
-    case 0x35: goto L2422;
-    case 0x37: goto L247a;
-    case 0x49: case 0x4a: goto L2492;
-    case 0x4b: case 0x4c: goto L24c6;
-    case 0x60: goto L24de;
-    default: goto L2073;
-  }
-L2042:
-  if (si > 0x901) goto L20c2;
-  if (si >= 0x8ff) goto L2e52;
-  if (si == 0x7d9) goto L2dd6;
-  if (si > 0x7d9) goto L2096;
-  if (si == 0x101) goto L247a;
-  if (si > 0x101) {
-    if (si == 0x10e) goto L2d6c;
-    if (si == 0x428) goto L2dc0;
-    goto L2073;
-  }
-  if (si < 0xfa) goto L2073;
-  if ((uint16_t)(si - 0xfa) <= 3) goto L2d4c;
-  if (si == 0x100) goto L2422;
-  goto L2073;
-L2096:
-  if (si == 0x7de) goto L2dd6;
-  if (si > 0x7de) {
-    if (si == 0x8fd) goto L2e52;
-    if (si == 0x8fe) goto L2e46;
-    goto L2073;
-  }
-  if (si == 0x7da) goto L33df;
-  if (si == 0x7db || si == 0x7dc) goto L2e12;
-  goto L2073;
-L20c2:
-  if (si > 0xedb) goto L2100;
-  if (si >= 0xeda) goto L2dc3;
-  if (si > 0x9c5) {
-    if (si == 0xed8) goto L2288;
-    if (si == 0xed9) goto L2224;
-    goto L2073;
-  }
-  if (si >= 0x9c4) goto L2f2c;
-  if (si == 0x98d) goto L2ec2;
-  {
-    const uint16_t t = (uint16_t)(si - 0x98d);
-    if (t < 0x34) goto L2073;
-    if ((uint16_t)(t - 0x34) <= 1) goto L2f0c;
-    goto L2073;
-  }
-L2100:
-  if (si == 0xfa1) goto L3030;
-  if (si > 0xfa1) goto L2122;
-  if (si == 0xee2) goto L2f40;
-  {
-    const uint16_t t = (uint16_t)(si - 0xee2);
-    if (t < 0x5b) goto L2073;
-    if ((uint16_t)(t - 0x5b) <= 8) goto L2f54;
-    goto L2073;
-  }
-L2122:
-  if (si < 0x1068) goto L2073;
-  if ((uint16_t)(si - 0x1068) <= 1) goto L3066;
-  if (si < 0x10cc) goto L2073;
-  if (si <= 0x10d4) goto L3090;
-  if (si < 0x5208) goto L2073;
-  if (si <= 0x520a) goto L220e;
-  goto L2073;
-
-L2073: /* the default: DefWindowProc(hwnd, WM_COMMAND, si, 0) */
-  (void)DefWindowProc(hwnd, 0x0111, si, 0);
-  FRAME_LEAVE();
-  return;
-L3796:
-  FRAME_LEAVE();
-  return;
-
-L2150:
-  (void)CALL_ORIG(32, 0x67a8, FAR_CDECL, 0);
-  goto L3796;
-L2158:
-  (void)CALL_ORIG(32, 0x5ada, FAR_CDECL, 0);
-  goto L3796;
-L2160:
-  (void)CALL_ORIG(32, 0x5954, FAR_CDECL, 0);
-  goto L3796;
-L2168:
-  if (drd16(0x014c) == 0xffff) goto L3796;
-  cmd_dialog(32, 0x0a66, 0x00000066u, hwnd);
-  goto L3796;
-L21a6:
-  cmd_dialog(3, 0x0ca0, 0x0000005au, hwnd);
-  goto L3796;
-L21c4:
-  if (drd16(0x4b74) != 2) goto L2073;
-  if (GetFocus() == drd16(0x083a)) goto L2073;
-  CALL(delete_selected_waypoint, si == 0x67 ? 1 : 0);
-  goto L2073;
-L21f2:
-  if ((drd8(0x0080) & 4) == 0) {
-    if (CALL16(show_message, 0x0062, 0x2024) != 6) goto L3796;
-  }
-L220e:
-  di = drd16(0x014c);
-  if (si == 0x5209) {
-    dwr16(0x0378, 0x0064);
-    goto L320f;
-  }
-  if (si == 0x520a) {
-    dwr16(0x0378, 0x03e8);
-    goto L320f;
-  }
-  dwr16(0x0378, si == 0x5208 ? 0x000a : 0);
-L320f:
-  if ((drd8(0x0080) & 4) != 0 && drd16(0x0378) != 0) {
-    pushw(drd16(0x0378));
-    ax = CALL16(string_by_number, 0x0520);
-    (void)_wsprintf(dsfp(0x5866), dsfp(ax), MK_FP(rt_ss, rt_sp));
-    popw(1);
-    if (MessageBox(GetFocus(), dsfp(0x5866), dsfp(0x0384), 0x2034) != 6) goto L3796;
-  }
-  if (drd16(0x014c) == 0xffff) goto L3796;
-  if ((drd8(0x0791) & 8) == 0) goto L3398;
-  CALL(next_tutorial_step);
-  if ((drd8(0x53f0) & 8) == 0) {
-    CALL(show_message, 0x01e6, 0x0010);
-    goto L3796;
-  }
-  CALL(show_tutorial_window, 0);
-  if (drd16(0x0082) > 0x23) goto L3398;
-  CALL(seed_random, 0x02d2, 0x4996);
-  CALL(write_history_file, di);
-  if (CALL16(write_tutorial_file, (uint16_t)(drd16(0x0082) + 1)) == 0) goto L32b9;
-  L16(-0xa) = di;
-  if (drd16(0x0082) == 0x23) {
-    if (CALL16(write_tutorial_file, (uint16_t)(drd16(0x0082) + 2)) == 0) goto L32b9;
-  }
-  strcpy_at(MEM_SEL_DGROUP, 0x5866, 0x5764);
-  strcat_at(MEM_SEL_DGROUP, 0x5866, 0x038b);
-  CALL(crt_remove, 0x5866);
+  copy_text(DS_TEXT_BUFFER, DS_GAME_FILE_NAME);
+  add_text(DS_TEXT_BUFFER, DS_FIRST_ORDERS);
+  CALL(crt_remove, DS_TEXT_BUFFER);
   CALL(set_game_changed, 0);
   CALL(open_progress_window);
-  L32(-0x16) = 0x0c;
-  (void)TimerCount(bpfp(-0x16));
-  L32(-4) = L32(-0x12);
-  di = L16(-0xa);
-  for (;;) {
-    CALL(set_progress, (uint16_t)(2 * (uint16_t)(L16(-8) - L16(-4))));
-    (void)TimerCount(bpfp(-0x16));
-    L32(-8) = L32(-0x12);
-    if (L32(-8) < L32(-4)) break;
-    if (!((uint32_t)(L32(-4) + 0x1f4u) > L32(-8))) break;
-  }
-  si = L16(-2);
-  goto L34eb;
-L32b9:
-  CALL(show_message, drd16(0x0770), 0x0010);
-  goto L3796;
-
-L3398:
-  if ((drd8(0x0080) & 4) != 0) {
-    dwr16(0x0770, 0xffff);
-    if (CALL16(file_has_mark, 2, 0xffff, 1) == 0) goto L346e;
-    if (CALL16(is_bad_file_error, drd16(0x0770)) != 0) goto L32b9;
-    if (CALL16(show_message, 0x0062, 0x2024) != 6) goto L3796;
-  }
-L33df:
-  if (drd32(0x00b6) == 0) goto L3796;
-  if (drd16(0x014c) == 0xffff) goto L3796;
-  if ((drd8(0x0080) & 4) != 0) goto L3796;
-  if (CALL16(has_newer_turn, drd16(0x014c)) != 0) goto L356c;
-  dwr8(0x0790, (uint8_t)(drd8(0x0790) | 0x10));
-  CALL(save_orders, 0x5764, drd16(0x014c));
-  CALL(write_history_file, drd16(0x014c));
-  SetWindowText(drd16(0x2806), dsfp(0x038f));
-  (void)ShowWindow(drd16(0x2806), 2);
-  ax = SetTimer(0, 0x000e, 0x2710, drd32(0x53e2));
-  dwr16(0x0162, ax);
-  dwr16(0x0164, 0x000e);
-  {
-    const uint16_t a[5] = {0, 0, ax, 0, 0};
-    (void)far_call(4, 0x4dba, a, 5, FAR_PASCAL);
-  }
-  FRAME_LEAVE();
-  return;
-L346e:
-  {
-    uint16_t cur = LoadCursor(0, 0x00007f02u);
-    si = SetCursor(cur);
-  }
-  CALL(save_orders, 0x5764, di);
-  CALL(write_history_file, di);
-  L16(-2) = si;
-  L16(-0xa) = di;
-  for (;;) {
-    CALL(open_progress_window);
-    (void)call4(0x39f8, NULL, 0);
-    (void)call22(0x0000, NULL, 0);
-    if (idarg != 0x5208 && idarg != 0x5209 && idarg != 0x520a) break;
-    dwr16(0x0378, (uint16_t)(drd16(0x0378) - 1));
-    if ((int16_t)drd16(0x0378) <= 0) break;
-    CALL(close_progress_window);
-    if ((int16_t)GetAsyncKeyState(0x10) >= 0) continue;
-    if ((int16_t)GetAsyncKeyState(0x11) >= 0) continue;
-    break;
-  }
-  dwr16(0x0378, 0);
-L34eb:
-  CALL(close_game);
-  {
-    pushw((uint16_t)(di + 1));
-    (void)_wsprintf(bpfp(-0x38), dsfp(drd16(0x0190)), MK_FP(rt_ss, rt_sp));
-    popw(1);
-  }
-  if (CALL16(load_game, 0x5764, bpoff(-0x38)) == 0) {
-    (void)SetCursor(si);
-    CALL(close_progress_window);
-    CALL(show_message, 0x001b, 0x0010);
-    goto L3796;
-  }
-  CALL(close_progress_window);
-  dwr16(0x014c, di);
-  (void)call4(0x02ca, NULL, 0);
-  (void)SendMessage(drd16(0x2806), 0x0111, 0x0fa1, 0);
-  (void)SetCursor(si);
-  if ((drd8(0x0791) & 8) == 0) goto L3796;
-  dwr16(0x53f0, (uint16_t)(drd16(0x53f0) & 0xfdf7));
-  CALL(next_tutorial_step);
-  goto L3796;
-
-L2224:
-  if ((drd8(0x0791) & 8) != 0) {
-    if (CALL16(confirm_end_of_tutorial) == 0) goto L3796;
-  }
-  {
-    const uint16_t a[2] = {hwnd, 0};
-    ax = (uint16_t)call4(0x3b66, a, 2);
-  }
-  if ((int16_t)ax <= 0) goto L3796;
-  {
-    const uint16_t a[1] = {0};
-    (void)call4(0x379a, a, 1);
-  }
-  if (drd16(0x0162) == 0) (void)PostMessage(hwnd, 0x0111, 0x0fa1, 0);
-  if ((drd8(0x0080) & 8) == 0) goto L3796;
-  if (drd16(0x014c) != 0) goto L3796;
-L227b:
-  CALL(start_tutorial, 0);
-  goto L3796;
-L2288:
-  if ((drd8(0x0791) & 8) != 0) {
-    if (CALL16(confirm_end_of_tutorial) == 0) goto L3796;
-  }
-  CALL(new_game_wizard, hwnd, 0);
-  goto L3796;
-L22aa:
-  if ((drd8(0x0791) & 8) != 0) {
-    if (CALL16(confirm_end_of_tutorial) == 0) goto L3796;
-  }
-  (void)call4(0x506c, NULL, 0);
-  CALL(close_game);
-  strcpy_at(MEM_SEL_DGROUP, 0x5764, 0x5866);
-  dwr16(0x251a, (uint16_t)(drd16(0x251a) & 0xfe1f));
-  dwr16(0x251e, 0);
-  dwr16(0x2520, 0xffff);
-  {
-    const uint16_t a[1] = {0};
-    (void)call4(0x379a, a, 1);
-  }
-L3123:
-  cmd_start_window(0x03a6);
-  dwr16(0x0314, 0);
-  (void)ShowWindow(drd16(0x2806), 0);
-  goto L3796;
-L22fe:
-  if (drd32(0x0070) == 0) goto L3796;
-  if (drd16(0x014c) == 0xffff) goto L3796;
-  L32(-4) = 0x01c20262u;
-  if (drd16(0x0bbe) != 0) (void)SendMessage(drd16(0x0bbe), 0x0205, 0, 0);
-  CALL(open_ship_designer, L16(-4), L16(-2));
-  goto L3796;
-L233e:
-  if (drd32(0x0070) == 0) goto L3796;
-  if (drd16(0x014c) == 0xffff) goto L3796;
-  {
-    uint32_t pi = MakeProcInstance((uint32_t)FN_RESEARCHDLG, drd16(0x54f4));
-    L16(-0x154) = (uint16_t)pi;
-    L16(-0x152) = (uint16_t)(pi >> 16);
-    di = (uint16_t)DialogBox(drd16(0x54f4), 0x0000007fu, drd16(0x2806), pi);
-    FreeProcInstance(pi);
-  }
-  if (di == 0) goto L3796;
-  if (drd16(0x4b74) != 1) goto L3796;
-  if (drd32(0x4c3c) != 0)
-    CALL(fill_production_list, drd16(0x5440), drd16(0x4c3c), drd16(0x4c3e), 0, 0);
-  CALL(draw_pane, 0, 0x0048);
-  goto L3796;
-L23c2:
-  for (uint16_t k = 0; k < 0xc0; k++) dwr8((uint16_t)(0x51b4 + k), drd8((uint16_t)(0x0de2 + k)));
-  CALL(run_race_wizard, hwnd, 0, 0);
-  goto L3796;
-L23e6:
-  if (drd16(0x014c) == 0xffff) goto L3796;
-  dwr16(0x255e, (uint16_t)(si - 0x82));
-  InvalidateRect(drd16(0x2806), 0, 1);
-  CALL(set_compact_pane, drd16(0x255e) == 2 ? 1 : 0);
-  (void)call4(0x5d98, NULL, 0);
-  goto L3796;
-L2422:
-  if (drd32(0x0070) == 0) goto L3796;
-  if (drd16(0x014c) == 0xffff) goto L3796;
-  if (drd16(0x014e) == 0) {
-    si = 8;
-    (void)CreateDialog(drd16(0x54f4), 0x00000080u, drd16(0x2806), drd32(0x53b4));
-  } else {
-    si = 0;
-    (void)DestroyWindow(drd16(0x014e));
-  }
-  {
-    const uint16_t a[2] = {hwnd, 5};
-    ax = (uint16_t)call4(0x3b30, a, 2);
-  }
-  (void)CheckMenuItem(ax, 0x0100, si);
-  goto L3796;
-L247a:
-  (void)WinHelp(hwnd, dsfp(drd16(0x010a)), 3, 0);
-  goto L3796;
-L2492:
-  if (drd32(0x0070) == 0) goto L3796;
-  if (drd16(0x014c) == 0xffff) goto L3796;
-  for (uint16_t k = 0; k < 0xc0; k++) dwr8((uint16_t)(0x51b4 + k), drd8((uint16_t)(0x5a64 + drd16(0x014c) * 0xc0 + k)));
-  CALL(run_race_wizard, hwnd, 1, 0);
-  goto L3796;
-L24c6:
-  if (drd32(0x0070) == 0) goto L3796;
-  if (drd16(0x014c) == 0xffff) goto L3796;
-  CALL(new_game_wizard, hwnd, 1);
-  goto L3796;
-L24de:
-  {
-    const uint16_t a[2] = {hwnd, 1};
-    ax = (uint16_t)call4(0x3b30, a, 2);
-  }
-  {
-    uint16_t w = drd16(0x0792);
-    uint16_t f = (uint16_t)(((w & 0x8000) == 0 ? 1u : 0u) << 15);
-    uint16_t t = (uint16_t)((uint16_t)(f ^ w) & 0x7fffu);
-    uint16_t nw = (uint16_t)(f ^ t);
-    dwr16(0x0792, nw);
-    (void)CheckMenuItem(ax, 0x00b3, (nw & 0x8000) != 0 ? 8 : 0);
-  }
-  (void)call4(0x5d98, NULL, 0);
-  goto L3796;
-L2d4c:
-  if (drd16(0x0312) == 0) goto L3796;
-  (void)PostMessage(drd16(0x0312), 0x0111, (uint16_t)(si - 0xfa), 0);
-  goto L3796;
-L2d6c:
-  if (drd32(0x0070) == 0) goto L3796;
-  if (drd16(0x014c) == 0xffff) goto L3796;
-  if ((drd8(0x0080) & 4) != 0) {
-    if ((int32_t)drd32(0x031c) <= 0) goto L3796;
-  }
-  if (CALL16(ask_password) == 0) goto L3796;
-  cmd_dialog(8, 0xb49e, 0x0000008du, drd16(0x2806));
-  goto L3796;
-L2dc0:
-  si = 0x0edb;
-L2dc3:
-  if (drd16(0x0150) == 0) {
-    CALL(show_message, 0x000e, 0x0010);
-    goto L3796;
-  }
-  if (drd16(0x014c) == 0xffff) {
-    CALL(write_game_file, 0x5764, drd16(0x014c), 0);
-    goto L3796;
-  }
-  if (CALL16(has_newer_turn, drd16(0x014c)) != 0) goto L356c;
-  dwr8(0x0790, (uint8_t)((drd8(0x0790) & 0xef) | (si == 0x0edb ? 0x10 : 0)));
-  CALL(save_orders, 0x5764, drd16(0x014c));
-  CALL(write_history_file, drd16(0x014c));
-  goto L3796;
-L2dd6:
-  if (drd32(0x0070) == 0) goto L3796;
-  if (drd16(0x014c) == 0xffff) goto L3796;
-  if ((drd8(0x0080) & 4) != 0) goto L3796;
-  cmd_dialog(30, 0x0000, 0x000007d8u, drd16(0x2806));
-  goto L3796;
-L2e12:
-  if (drd32(0x0070) == 0) goto L3796;
-  if (drd16(0x014c) == 0xffff) goto L3796;
-  cmd_dialog(30, 0x049a, 0x000007ddu, drd16(0x2806));
-  goto L3796;
-L2e46:
-  if (drd16(0x177e) != 0) goto L2e9c;
-  id = 0x08fd;
-  goto L2e52;
-L2e9c:
-  if (drd16(0x1766) == 0x164e) {
-    id = 0x08ff;
-    goto L2e52;
-  }
-  id = drd16(0x1766) == 0x1684 ? 0x0900 : 0x0901;
-L2e52:
-  L16(-0xc) = 0;
-  if (drd32(0x0070) == 0) goto L3796;
-  if (drd16(0x014c) == 0xffff) goto L3796;
-  {
-    const uint16_t a[2] = {hwnd, 4};
-    L16(-0xe) = (uint16_t)call4(0x3b30, a, 2);
-  }
-  si = id;
-L2e7c:
-  if (drd16(0x177e) == 0) goto L360c;
-  if (si == 0x901 && drd16(0x1766) == 0x16f0)
-    di = 0;
-  else
-    di = 1;
-  (void)DestroyWindow(drd16(0x177e));
-  (void)CheckMenuItem(L16(-0xe), si == 0x08ff ? si : 0x08fd, 0);
-  di = (uint16_t)(di - 1);
-  if (di == 0) goto L2e7c;
-  FRAME_LEAVE();
-  return;
-L360c:
-  L16(-2) = 8;
-  if (id == 0x08ff) {
-    L16(-0xa) = 0x0489;
-    dwr16(0x1766, 0x1684);
-    cx = 0;
-    if ((int16_t)drd16(0x553a) > (int16_t)cx) {
-      bx = drd16(0x00ba);
-      L16(-6) = drd16(0x00bc);
-      do {
-        ax = rd16(L16(-6), bx);
-        L16(-2) = rd16(L16(-6), (uint16_t)(bx + 2));
-        si = ax;
-        if ((L16(-2) | ax) == 0) break;
-        if (rd16(L16(-2), (uint16_t)(si + 2)) == drd16(0x014c)) L16(-0xc) = (uint16_t)(L16(-0xc) + 1);
-        bx = (uint16_t)(bx + 4);
-        cx = (uint16_t)(cx + 1);
-      } while ((int16_t)cx < (int16_t)drd16(0x553a));
-    }
-  } else if (id == 0x0900) {
-    L16(-0xa) = 0x048a;
-    dwr16(0x1766, 0x16ba);
-    cx = 0;
-    if ((int16_t)drd16(0x553a) > (int16_t)cx) {
-      bx = drd16(0x00ba);
-      L16(-6) = drd16(0x00bc);
-      do {
-        ax = rd16(L16(-6), bx);
-        L16(-2) = rd16(L16(-6), (uint16_t)(bx + 2));
-        si = ax;
-        if ((L16(-2) | ax) == 0) break;
-        if (rd16(L16(-2), (uint16_t)(si + 2)) != drd16(0x014c)) L16(-0xc) = (uint16_t)(L16(-0xc) + 1);
-        bx = (uint16_t)(bx + 4);
-        cx = (uint16_t)(cx + 1);
-      } while ((int16_t)cx < (int16_t)drd16(0x553a));
-    }
-  } else if (id == 0x0901) {
-    dwr16(0x1766, 0x16f0);
-    L16(-0xa) = 0x048b;
-    L16(-0xc) = CALL16(count_battles);
-  } else {
-    dwr16(0x1766, 0x164e);
-    L16(-0xa) = 0x0488;
-    bx = drd16(0x00b6);
-    L16(-6) = drd16(0x00b8);
-    cx = (uint16_t)(drd16(0x4d96) * 0x38);
-    ax = (uint16_t)(drd16(0x00b6) + cx);
-    L16(-2) = drd16(0x00b8);
-    if (ax > bx) {
-      L16(-4) = ax;
-      si = L16(-0xc);
-      cx = ax;
-      do {
-        if (rd16(L16(-6), (uint16_t)(bx + 2)) == drd16(0x014c)) si = (uint16_t)(si + 1);
-        bx = (uint16_t)(bx + 0x38);
-      } while (bx < cx);
-      L16(-0xc) = si;
-    }
-  }
-  {
-    const uint16_t ch = L16(-0xc) == 1 ? 0x20 : 0x73;
-    pushw(ch);
-    pushw(L16(-0xc));
-    ax = CALL16(string_by_number, L16(-0xa));
-    (void)_wsprintf(dsfp(0x5866), dsfp(ax), MK_FP(rt_ss, rt_sp));
-    popw(2);
-  }
-  ax = CreateWindow(dsfp(0x01f6), dsfp(0x5866), 0x80cf0000u, 0, 0, 0x64, 0x64, drd16(0x2806), 0, drd16(0x54f4), 0);
-  dwr16(0x177e, ax);
-  (void)SetWindowPos(ax, 0, 0, 0, 0, 0, 0x47);
-  (void)CheckMenuItem(L16(-0xe), id, 8);
-  goto L3796;
-L2ec2:
-  {
-    const uint16_t a[2] = {hwnd, 1};
-    ax = (uint16_t)call4(0x3b30, a, 2);
-  }
-  dwr8(0x055f, (uint8_t)(drd8(0x055f) ^ 0x20));
-  (void)CheckMenuItem(ax, 0x098d, (drd8(0x055f) & 0x20) != 0 ? 8 : 0);
-  dwr8(0x0794, (uint8_t)(drd8(0x0794) | 0x40));
-  if ((drd8(0x055f) & 0x14) != 0) InvalidateRect(drd16(0x0150), 0, 0);
-  goto L3796;
-L2f0c:
-  (void)WinHelp(hwnd, dsfp(drd16(0x010a)), 1, si == 0x09c2 ? 0x1195u : 0x32cau);
-  goto L3796;
-L2f2c:
-  if ((drd8(0x0791) & 8) == 0) goto L227b;
-  CALL(show_tutorial_window, 1);
-  goto L3796;
-L2f40:
-  (void)SendMessage(hwnd, 0x0010, 0, 0);
-  goto L3796;
-L2f54:
-  if (drd16(0x0150) == 0) {
-    CALL(show_message, 0x000f, 0x0010);
-    goto L3796;
-  }
-  {
-    const uint16_t a[2] = {hwnd, 1};
-    ax = (uint16_t)call4(0x3b30, a, 2);
-  }
-  di = GetSubMenu(ax, 3);
-  (void)CheckMenuItem(di, (uint16_t)(drd16(0x0576) + 4), 0x0400);
-  GetClientRect(drd16(0x0150), bpfp(-0x50));
-  L16(-0x4c) = (uint16_t)((int16_t)CALL16(pixels_to_map, L16(-0x4c)) >> 1);
-  L16(-0x4a) = (uint16_t)((int16_t)CALL16(pixels_to_map, L16(-0x4a)) >> 1);
-  L16(-4) = drd16(0x27ec);
-  L16(-2) = (uint16_t)(drd16(0x00b2) - drd16(0x27ea));
-  dwr16(0x0576, (uint16_t)(si - 0x0f41));
-  (void)CheckMenuItem(di, (uint16_t)(drd16(0x0576) + 4), 0x0408);
-  DrawMenuBar(hwnd);
-  CALL(set_map_scroll_range, drd16(0x0150));
-  InvalidateRect(drd16(0x0150), 0, 1);
-  if (drd16(0x4b80) != 0) {
-    L32(-0x34) = drd32(0x4b7c);
-  } else {
-    L16(-0x34) = (uint16_t)(L16(-4) + L16(-0x4c));
-    L16(-0x32) = (uint16_t)(L16(-2) - L16(-0x4a));
-  }
-  CALL(scroll_map_to, L16(-0x34), L16(-0x32), 0);
-  goto L3796;
-L3030:
-  if (drd16(0x0150) == 0) goto L3796;
-  dwr8(0x0794, (uint8_t)(drd8(0x0794) | 1));
-  (void)call4(0x197a, NULL, 0);
-  (void)call4(0x5d98, NULL, 0);
-  dwr8(0x0794, (uint8_t)(drd8(0x0794) & 0xfe));
-  InvalidateRect(drd16(0x0150), 0, 1);
-  UpdateWindow(drd16(0x0150));
-  goto L3796;
-L3066:
-  if (drd16(0x014c) == 0xffff) goto L3796;
-  cmd_dialog(11, 0x66d6, 0x0000106au, hwnd);
-  goto L3796;
-L3090:
-  if (drd32(0x05f6) == 0) goto L3796;
-  {
-    uint16_t bxx = (uint16_t)((idarg & 0xffu) << 8);
-    bxx = (uint16_t)(bxx + drd16(0x05f6));
-    bxx = (uint16_t)((bxx & 0x00ffu) | (uint16_t)(((bxx >> 8) + 0x34) & 0xffu) << 8);
-    const uint16_t seg = drd16(0x05f8);
-    L16(-0x17e) = bxx;
-    L16(-0x17c) = seg;
-    if (rd8(seg, bxx) == 0) goto L3796;
-    for (uint16_t k = 0;; k++) {
-      uint8_t c = rd8(seg, (uint16_t)(bxx + k));
-      wr8(rt_ss, bpoff((int16_t)(-0x150 + k)), c);
-      if (c == 0) break;
-    }
-  }
-  L16(-2) = CALL16(crt_strrchr, bpoff(-0x150), 0x2e);
-  if (L16(-2) == 0) goto L3796;
-  dwr8(L16(-2), 0);
-  CALL(close_game);
-  if (CALL16(load_game, bpoff(-0x150), (uint16_t)(L16(-2) + 1)) == 0) {
-    CALL(show_message, 0x0004, 0x0010);
-    goto L3123;
-  }
-  if (drd16(0x014c) != 0xffff) {
-    (void)call4(0x02ca, NULL, 0);
-    (void)SendMessage(drd16(0x2806), 0x0111, 0x0fa1, 0);
-    goto L3796;
-  }
-  (void)call4(0x4090, NULL, 0);
-  goto L3796;
-L356c:
-  CALL(write_history_file, drd16(0x014c));
-  if (drd16(0x007e) != 0) {
-    if (CALL16(show_message, 0x02b7, 0x0031) == 2) goto L3796;
-  } else {
-    CALL(show_message, 0x02b6, 0x0040);
-  }
-  {
-    pushw((uint16_t)(drd16(0x014c) + 1));
-    (void)_wsprintf(bpfp(-0x38), dsfp(drd16(0x0190)), MK_FP(rt_ss, rt_sp));
-    popw(1);
-  }
-  dwr16(0x007e, 0);
-  CALL(close_game);
-  if (CALL16(load_game, 0x5764, bpoff(-0x38)) != 0) {
-    (void)call4(0x02ca, NULL, 0);
-    (void)SendMessage(drd16(0x2806), 0x0111, 0x0fa1, 0);
-    goto L3796;
-  }
-  CALL(show_message, 0x001b, 0x0010);
-  goto L3796;
-
-L2524: /* the print dialog and the map printing loop */
-  if (drd16(0x014c) == 0xffff) goto L3796;
-  {
-    uint32_t pi = MakeProcInstance(MK_FP(SEG_SEL(32), 0x7382), drd16(0x54f4));
-    L16(-0x158) = (uint16_t)pi;
-    L16(-0x156) = (uint16_t)(pi >> 16);
-    di = (uint16_t)DialogBox(drd16(0x54f4), 0x000000d6u, drd16(0x2806), pi);
-    FreeProcInstance(pi);
-  }
-  if (di == 0) goto L3796;
-  si = drd16(0x188a);
-  L16(-0x3c) = drd16(0x188c);
-  for (uint16_t k = 0; k < 0x34; k++) wr8(rt_ss, bpoff((int16_t)(-0x88 + k)), 0);
-  L16(-0x88) = 0x34;
-  L16(-0x86) = 0;
-  L16(-0x7c) = 0x500;
-  L16(-0x7a) = 0;
-  if (PrintDlg(bpfp(-0x88)) == 0) {
-    CALL(show_message, 0x0519, 0x0010);
-    goto L3796;
-  }
-  {
-    const uint16_t hdc = L16(-0x7e);
-    L16(-0x40) = (uint16_t)GetDeviceCaps(hdc, 8);
-    L16(-0x3a) = (uint16_t)GetDeviceCaps(hdc, 0x0a);
-    L16(-0x0a) = (uint16_t)GetDeviceCaps(hdc, 0x58);
-    di = (uint16_t)GetDeviceCaps(hdc, 0x5a);
-    L16(-2) = 0x20;
-    L16(-0x16) = CALL16(make_font, hdc, 8, bpoff(-0x18));
-    L16(-0x24) = CALL16(make_font, hdc, 5, bpoff(-0x1a));
-    (void)SetBkMode(hdc, 1);
-    L32(-0x48) = 0;
-    L16(-0x15a) = (int16_t)L16(-0x3a) < (int16_t)L16(-0x40) ? 1 : 0;
-    ax = (int16_t)L16(-0x3c) < (int16_t)si ? 1 : 0;
-    if (L16(-0x15a) == ax) {
-      const uint16_t t = si;
-      si = L16(-0x3c);
-      L16(-0x3c) = t;
-    }
-    L32(-4) = (uint32_t)((int32_t)(int16_t)L16(-0x40) * (int32_t)(int16_t)si);
-    {
-      const int32_t p2 = (int32_t)(int16_t)L16(-0x3a) * (int32_t)(int16_t)L16(-0x3c);
-      L32(-8) = (uint32_t)p2;
-      if ((int32_t)L32(-4) > 0x7d00) L32(-4) = 0x7d00;
-      if (p2 > 0x7d00) L32(-8) = 0x7d00;
-    }
-    if ((int32_t)L32(-8) > (int32_t)L32(-4)) {
-      const int32_t diff = (int32_t)L32(-8) - (int32_t)(int16_t)di;
-      L32(-0x15e) = (uint32_t)diff;
-      if (diff < (int32_t)L32(-4)) L32(-4) = (uint32_t)diff;
-      bx = L16(-4);
-      L16(-0x30) = 0x20;
-      L16(-0x2e) = (uint16_t)(bx + 0x20);
-      L16(-0x2c) = (uint16_t)(((int16_t)bx - (int16_t)((int16_t)bx >> 15)) >> 1);
-      L16(-0x2a) = L16(-0x2e);
-    } else {
-      bx = L16(-0x0a);
-      const int16_t a3 = (int16_t)(uint16_t)(bx + bx + bx);
-      const int16_t half = (int16_t)(((int16_t)a3 - (int16_t)(a3 >> 15)) >> 1);
-      const int32_t diff = (int32_t)L32(-4) - (int32_t)half;
-      L32(-0x162) = (uint32_t)diff;
-      if (diff < (int32_t)L32(-8)) L32(-8) = (uint32_t)diff;
-      bx = L16(-8);
-      L16(-0x30) = (uint16_t)(bx + 0x20);
-      L16(-0x2e) = 0x20;
-      L16(-0x2c) = (uint16_t)(bx + 0x20);
-      L16(-0x2a) = (uint16_t)(((int16_t)bx - (int16_t)((int16_t)bx >> 15)) >> 1);
-    }
-    L16(-0x42) = bx;
-    L16(-0x44) = bx;
-    L16(-0x22) = (uint16_t)(bx - 0x40);
-    L16(-0x54) = 0;
-    cx = 0;
-    if ((int16_t)si > 0) {
-      L16(-0x3e) = si;
-      L16(-0x52) = si;
-      do {
-        L16(-0x28) = 0;
-        if ((int16_t)L16(-0x3c) > 0) {
-          L16(-0x20) = 0;
-          L16(-0x14) = (uint16_t)(0 - cx);
-          L16(-0x26) = L16(-0x3c);
-          L16(-0x1c) = cx;
-          do {
-            L16(-0x12) = (uint16_t)(0 - L16(-0x20));
-            ax = CALL16(load_string_near, 0x0511, 0x5866);
-            (void)Escape(hdc, 0x0a, (int16_t)ax, dsfp(0x5866), 0);
-            ax = (uint16_t)(0 - L16(-0x1c));
-            (void)Rectangle(hdc, (int16_t)ax, (int16_t)L16(-0x12), (int16_t)(uint16_t)(ax + L16(-0x44)),
-                            (int16_t)(uint16_t)(L16(-0x12) + L16(-0x42)));
-            if (L16(-0x16) != 0)
-              L16(-0x1e) = SelectObject(hdc, L16(-0x16));
-            else
-              L16(-0x1e) = 0;
-            L16(-2) = CALL16(load_string_near, 0x0511, 0x5866);
-            {
-              const uint16_t x0 = (uint16_t)(L16(-0x14) + L16(-0x30));
-              const uint16_t y0 = (uint16_t)(L16(-0x12) + L16(-0x2e));
-              (void)TextOut(hdc, (int16_t)x0, (int16_t)y0, dsfp(0x5866), (int16_t)L16(-2));
-              si = (uint16_t)(y0 + L16(-0x18));
-              di = x0;
-              (void)TextOut(hdc, (int16_t)di, (int16_t)si, dsfp(0x0090), (int16_t)strlen_at(MEM_SEL_DGROUP, 0x0090));
-              si = (uint16_t)(si + L16(-0x18));
-            }
-            {
-              const uint16_t args[6] = {drd16(0x014c), 1, 1, 1, 0, 0};
-              ax = CALL16(format_player_name, args[0], args[1], args[2], args[3], args[4], args[5]);
-            }
-            L16(-4) = ax;
-            (void)TextOut(hdc, (int16_t)di, (int16_t)si, dsfp(ax), (int16_t)strlen_at(MEM_SEL_DGROUP, ax));
-            si = (uint16_t)(si + L16(-0x18));
-            {
-              pushw((uint16_t)(drd16(0x0082) + 0x0960));
-              ax = CALL16(string_by_number, 0x0512);
-              L16(-2) = (uint16_t)_wsprintf(dsfp(0x5866), dsfp(ax), MK_FP(rt_ss, rt_sp));
-              popw(1);
-            }
-            (void)TextOut(hdc, (int16_t)di, (int16_t)si, dsfp(0x5866), (int16_t)L16(-2));
-            if ((drd8(0x055e) & 0x0f) != 5) {
-              si = (uint16_t)(L16(-0x12) + L16(-0x2a));
-              di = 0;
-              do {
-                L16(-2) = CALL16(load_string_near, (uint16_t)(di + 0x0513), 0x5866);
-                (void)TextOut(hdc, (int16_t)(uint16_t)(L16(-0x14) + L16(-0x2c)), (int16_t)si, dsfp(0x5866), (int16_t)L16(-2));
-                si = (uint16_t)(si + L16(-0x18));
-                di = (uint16_t)(di + 1);
-              } while ((int16_t)di < 5);
-              si = (uint16_t)(L16(-0x12) + L16(-0x2a));
-              if (L16(-0x24) != 0) (void)SelectObject(hdc, L16(-0x24));
-              di = L16(-0x14);
-              {
-                const int16_t h1a = (int16_t)(((int16_t)L16(-0x1a) - (int16_t)((int16_t)L16(-0x1a) >> 15)) >> 1);
-                int16_t t;
-                uint16_t y;
-                t = (int16_t)(uint16_t)(L16(-0x18) + L16(-0x18) + L16(-0x18));
-                y = (uint16_t)((int16_t)((t - (t >> 15)) >> 1) - h1a + (int16_t)si);
-                L16(-0x164) = (uint16_t)(L16(-0x2c) + di);
-                CALL(draw_text_centred, hdc, L16(-0x164), y, 0x037a, 1);
-                t = (int16_t)(uint16_t)(L16(-0x18) * 5);
-                y = (uint16_t)((int16_t)((t - (t >> 15)) >> 1) - h1a + (int16_t)si);
-                CALL(draw_text_centred, hdc, L16(-0x164), y, 0x037c, 1);
-                t = (int16_t)(uint16_t)(L16(-0x18) * 9);
-                y = (uint16_t)((int16_t)((t - (t >> 15)) >> 1) - L16(-0x1a) + si + 8);
-                CALL(draw_text_centred, hdc, L16(-0x164), y, 0x037e, 1);
-              }
-              if (L16(-0x16) != 0) (void)SelectObject(hdc, L16(-0x16));
-              {
-                int16_t t = (int16_t)L16(-0x18);
-                L16(-0x166) = (uint16_t)(L16(-0x2c) + di);
-                (void)CALL(draw_position_marker, hdc, L16(-0x166), (uint16_t)(((t - (t >> 15)) >> 1) + (int16_t)si - 4), 1);
-                t = (int16_t)(uint16_t)(L16(-0x18) * 7);
-                (void)CALL(draw_position_marker, hdc, L16(-0x166), (uint16_t)(((t - (t >> 15)) >> 1) + (int16_t)si - 4), 0);
-                t = (int16_t)(uint16_t)(L16(-0x18) * 9);
-                (void)CALL(draw_position_marker, hdc, L16(-0x166), (uint16_t)(((t - (t >> 15)) >> 1) + (int16_t)si + 8), 0);
-              }
-            }
-            if ((drd8(0x055e) & 0x0f) != 5) {
-              if (L16(-0x24) != 0) (void)SelectObject(hdc, L16(-0x24));
-              si = drd16(0x00b6);
-              L16(-0xe) = drd16(0x00b8);
-              L16(-0xc) = (uint16_t)(drd16(0x00b6) + drd16(0x4d96) * 0x38);
-              L16(-0xa) = drd16(0x00b8);
-              if (L16(-0xc) > si) {
-                do {
-                  const uint16_t es = L16(-0xe);
-                  di = (uint16_t)(rd16(es, si) << 2);
-                  {
-                    const int32_t q = map_scale((int16_t)(uint16_t)(drd16((uint16_t)(di + 0x31ba)) - 0x3e8), (int16_t)L16(-0x22),
-                                                (int16_t)drd16(0x00b0));
-                    const uint32_t x32 = (uint32_t)q + (uint32_t)(int32_t)(int16_t)L16(-0x14) + 0x20u;
-                    L32(-4) = x32;
-                    cx = (uint16_t)x32;
-                  }
-                  {
-                    const int32_t q = map_scale((int16_t)(uint16_t)(drd16(0x00b2) - drd16((uint16_t)(di + 0x31bc)) - 0x3e8),
-                                                (int16_t)L16(-0x22), (int16_t)drd16(0x00b0));
-                    const uint32_t y32 = (uint32_t)q + (uint32_t)(int32_t)(int16_t)L16(-0x12) + 0x20u;
-                    L32(-8) = y32;
-                    cx = (uint16_t)y32;
-                  }
-                  if (rd16(es, (uint16_t)(si + 2)) == drd16(0x014c)) {
-                    if ((rd8(es, (uint16_t)(si + 5)) & 2) != 0) {
-                      uint16_t a0 = (uint16_t)(rd8(es, (uint16_t)(si + 0x2c)) & 0x0f);
-                      /* LES BX,[owner * 4 + 0x10c]: the owner's ship design array */
-                      const uint32_t dsg = drd32((uint16_t)(rd16(es, (uint16_t)(si + 2)) * 4 + 0x010c));
-                      const uint16_t dseg = (uint16_t)(dsg >> 16), doff = (uint16_t)dsg;
-                      const uint16_t icon = rd16(dseg, (uint16_t)(doff + (uint16_t)(a0 * 0x8d))) == 0x20 ? 0x0380 : 0x0382;
-                      CALL(draw_text_centred, hdc, L16(-4), (uint16_t)(cx - L16(-0x1a) + 4), icon, 1);
-                    }
-                    (void)CALL(draw_position_marker, hdc, L16(-4), L16(-8), 1);
-                  } else if (rd16(es, (uint16_t)(si + 2)) != 0xffff) {
-                    pushw((uint16_t)(rd16(es, (uint16_t)(si + 2)) + 1));
-                    ax = (uint16_t)_wsprintf(dsfp(0x5866), dsfp(drd16(0x016a)), MK_FP(rt_ss, rt_sp));
-                    popw(1);
-                    CALL(draw_text_centred, hdc, L16(-4), (uint16_t)(L16(-8) - L16(-0x1a)), 0x5866, ax);
-                  }
-                  si = (uint16_t)(si + 0x38);
-                } while (si < L16(-0xc));
-              }
-            }
-            if (L16(-0x16) != 0) (void)SelectObject(hdc, L16(-0x16));
-            di = 0;
-            if ((int16_t)drd16(0x007a) > (int16_t)di) {
-              L16(-2) = 0x31ba;
-              si = 0x31ba;
-              do {
-                {
-                  const int32_t q = map_scale((int16_t)(uint16_t)(drd16(si) - 0x3e8), (int16_t)L16(-0x22), (int16_t)drd16(0x00b0));
-                  L32(-6) = (uint32_t)q + (uint32_t)(int32_t)(int16_t)L16(-0x14) + 0x20u;
-                }
-                {
-                  const int32_t q = map_scale((int16_t)(uint16_t)(drd16(0x00b2) - drd16((uint16_t)(si + 2)) - 0x3e8),
-                                              (int16_t)L16(-0x22), (int16_t)drd16(0x00b0));
-                  L32(-0xa) = (uint32_t)q + (uint32_t)(int32_t)(int16_t)L16(-0x12) + 0x20u;
-                }
-                (void)CALL(draw_position_marker, hdc, L16(-6), L16(-0xa), 0);
-                if ((drd8(0x055f) & 4) != 0) {
-                  pushw(0); /* PUSH 0 stays on the stack while 7:0x1cce runs; it is the last argument of 8:0x9072 */
-                  ax = CALL16(table_string_text, di);
-                  popw(1);
-                  CALL(draw_text_centred, hdc, L16(-6), (uint16_t)(L16(-0xa) + 0xe), ax, 0);
-                }
-                si = (uint16_t)(si + 4);
-                di = (uint16_t)(di + 1);
-              } while ((int16_t)di < (int16_t)drd16(0x007a));
-            }
-            if (L16(-0x1e) != 0) (void)SelectObject(hdc, L16(-0x1e));
-            (void)Escape(hdc, 1, 0, 0, 0);
-            L16(-0x20) = (uint16_t)(L16(-0x20) + L16(-0x3a));
-            L16(-0x26) = (uint16_t)(L16(-0x26) - 1);
-          } while (L16(-0x26) != 0);
-          cx = L16(-0x1c);
-        }
-        cx = (uint16_t)(cx + L16(-0x40));
-        L16(-0x3e) = (uint16_t)(L16(-0x3e) - 1);
-      } while (L16(-0x3e) != 0);
-    }
-    (void)Escape(hdc, 0x0b, 0, 0, 0);
-    if (L16(-0x16) != 0) (void)DeleteObject(L16(-0x16));
-    if (L16(-0x24) != 0) (void)DeleteObject(L16(-0x24));
-    (void)DeleteDC(hdc);
-    if (L16(-0x82) != 0) (void)GlobalFree(L16(-0x82));
-    if (L16(-0x80) != 0) (void)GlobalFree(L16(-0x80));
-  }
-  goto L3796;
+  BP_LOCAL(struct TimerInfo, TIMER_INFO_AT).size = sizeof(struct TimerInfo);
+  uint32_t start = milliseconds(), now;
+  do {
+    CALL(set_progress, (uint16_t)(2 * (BP_LOCAL(uint16_ua, NOW_AT) - (uint16_t)start)));
+    now = milliseconds();
+    BP_LOCAL(uint32_ua, NOW_AT) = now;
+  } while (now >= start && start + SHOWN_FOR > now);
+  *cursor = (uint16_t)(start >> 16); /* the original takes the cursor from a word that holds something else here */
+  return true;
 }
 
-/* update_main_menu: 4:0x379a (Ghidra FUN_1018_379a, alias fn_04_379a).
- * 605 bytes. ENTER 0xa,0; PUSH DI; PUSH SI. FAR CDECL (menu [BP+6], 0 = the menu
- * bar of the main window DS:0x2806). Returns nothing (AX is left over; no caller uses it). Rebuilds the "recent games"
- * part of the first pop-up menu (4:0x3b30(main window, 0)): deletes the items 0x10cc to 0x10d4 and inserts one item
- * "&n name" per non-empty string of the table DS:0x5f6 (strings 0x100 bytes apart, at most 9, at positions 9 + n,
- * ids 0x10cc + n), then enables or greys the items 0x6a, 0x69, 0x10e, 0x7de, 0xedb and 0x992 from the state
- * (DS:0x5764 = the current game file name, DS:0x80 bit 2, DS:0x31c, DS:0x793), checks the items 0xb3, 0x98d and the layout
- * item 0x408 / DS:0x255e, greys or enables the pop-up items of the report menu when the map window DS:0x150 exists, and
- * redraws the menu bar. */
+/* Generate turns on this computer, one or as many as the command says. Holding Shift and Control ends it. */
+static uint16_t generate_turns_here(uint16_t player, bool several) {
+  uint16_t cursor = SetCursor(LoadCursor(0, IDC_WAIT_ID));
+  save_turn(player);
+  for (;;) {
+    CALL(open_progress_window);
+    make_turn();
+    if (!several) break;
+    g_turns_to_generate--;
+    if ((int16_t)g_turns_to_generate <= 0) break;
+    CALL(close_progress_window);
+    if (is_down(VK_SHIFT) && is_down(VK_CONTROL)) break;
+  }
+  g_turns_to_generate = 0;
+  return cursor;
+}
+
+/* Generate the next turn, or, in a game with more people, wait for it. */
+static void generate_command(uint16_t id) {
+  enum { TASKS_LEFT = 486, YEAR_DONE = 8, GAME_PLAYS = 2, LAST_TUTORIAL_TURN = 35 };
+  uint16_t player = g_current_player, cursor;
+  g_turns_to_generate = id == IDM_TURNS_100 ? 100 : id == IDM_TURNS_1000 ? 1000 : id == IDM_TURNS_10 ? 10 : 0;
+  bool several = g_turns_to_generate != 0;
+  if (is_for_one_person() && several && !may_force_turns(DS_FORCE_CAPTION)) return;
+  if (!has_player()) return;
+  if (is_tutorial()) {
+    CALL(next_tutorial_step);
+    if ((g_tutorial_flags & YEAR_DONE) == 0) {
+      CALL(show_message, TASKS_LEFT, MB_ICONHAND);
+      return;
+    }
+    CALL(show_tutorial_window, 0);
+  }
+  if (is_tutorial() && g_current_turn <= LAST_TUTORIAL_TURN) {
+    if (!make_tutorial_turn(player, &cursor)) return;
+  } else {
+    if (!is_for_one_person()) {
+      wait_for_turn();
+      return;
+    }
+    g_file_error_code_maybe = NO_FILE_ERROR;
+    if (CALL16(file_has_mark, HOST_FILE, PLAYER_INDEX_HOST, MARK_IN_USE) != 0) {
+      if (CALL16(is_bad_file_error, g_file_error_code_maybe) != 0) CALL(show_message, g_file_error_code_maybe, MB_ICONHAND);
+      else if (CALL16(show_message, ALREADY_HOSTED, YES_OR_NO) == IDYES) wait_for_turn();
+      return;
+    }
+    cursor = generate_turns_here(player, several);
+  }
+  CALL(close_game);
+  print_int(bp_far(EXTENSION_AT), g_fmt_player_number, (uint16_t)(player + 1));
+  if (CALL16(load_game, DS_GAME_FILE_NAME, bp_near(EXTENSION_AT)) == 0) {
+    SetCursor(cursor);
+    CALL(close_progress_window);
+    say_turn_cannot_be_opened();
+    return;
+  }
+  CALL(close_progress_window);
+  g_current_player = player;
+  show_loaded_turn();
+  SetCursor(cursor);
+  if (is_tutorial()) {
+    g_tutorial_flags &= (uint8_t)~YEAR_DONE;
+    g_tutorial_flags_high &= (uint8_t)~GAME_PLAYS;
+    CALL(next_tutorial_step);
+  }
+}
+
+static bool may_leave_tutorial(void) { return !is_tutorial() || CALL16(confirm_end_of_tutorial) != 0; }
+
+static void open_command(uint16_t hwnd) {
+  if (!may_leave_tutorial() || CALLS(open_game_file, hwnd, 0) <= 0) return;
+  CALL(update_main_menu, 0);
+  if (g_timer_id == 0) PostMessage(hwnd, WM_COMMAND, CMD_GAME_LOADED, 0);
+  if ((g_game_flags & GAME_TUTORIAL) != 0 && g_current_player == 0) CALL(start_tutorial, 0);
+}
+static void show_only_title(void) {
+  open_title_window(DS_CLOSED_TITLE);
+  ShowWindow(g_main_window, SW_HIDE);
+}
+static void close_command(void) {
+  if (!may_leave_tutorial()) return;
+  CALL(save_settings);
+  CALL(close_game);
+  copy_text(DS_GAME_FILE_NAME, DS_TEXT_BUFFER); /* a file name that is no name of a game */
+  set_selection_to_restore(0);
+  g_ini_selection_id = 0;
+  g_ini_player = NO_PLAYER;
+  CALL(update_main_menu, 0);
+  show_only_title();
+}
+static void save_command(bool turn_in) {
+  enum { NO_GAME = 14 };
+  if (g_hwnd_map == 0) {
+    CALL(show_message, NO_GAME, MB_ICONHAND);
+  } else if (!has_player()) {
+    CALL(write_game_file, DS_GAME_FILE_NAME, g_current_player, 0);
+  } else if (CALL16(has_newer_turn, g_current_player) != 0) {
+    take_generated_turn();
+  } else {
+    g_ui_flags_a_maybe = with_bits(g_ui_flags_a_maybe, UIA_TURN_IN, turn_in);
+    save_turn(g_current_player);
+  }
+}
+/* Open one of the games that were played last. */
+static void open_recent_game(uint16_t id) {
+  enum { CANNOT_OPEN = 4 };
+  if (g_recent_file_names == 0) return;
+  uint32_t name = MK_FP(FP_SEG(g_recent_file_names), (uint16_t)(FP_OFF(g_recent_file_names) + (id - IDM_RECENT_GAME) * RECENT_NAME_SIZE));
+  if (*FAR_AT(uint8_t, name) == 0) return;
+  strcpy(LIN(bp_far(RECENT_PATH_AT)), LIN(name));
+  uint16_t dot = CALL16(crt_strrchr, bp_near(RECENT_PATH_AT), '.');
+  if (dot == 0) return;
+  NEAR_AT(uint8_t, dot) = 0;
+  CALL(close_game);
+  if (CALL16(load_game, bp_near(RECENT_PATH_AT), (uint16_t)(dot + 1)) == 0) {
+    CALL(show_message, CANNOT_OPEN, MB_ICONHAND);
+    show_only_title();
+  } else if (has_player()) {
+    show_loaded_turn();
+  } else {
+    CALL(run_host_mode);
+  }
+}
+
+static void design_command(void) {
+  enum { WIDTH = 610, HEIGHT = 450 };
+  if (g_hwnd_popup_capture_maybe != 0) SendMessage(g_hwnd_popup_capture_maybe, WM_RBUTTONUP, 0, 0);
+  CALL(open_ship_designer, WIDTH, HEIGHT);
+}
+static void research_command(void) {
+  if (run_dialog((uint32_t)FN_RESEARCHDLG, IDD_RESEARCH, g_main_window) == 0 || g_selection_kind_maybe != KIND_PLANET) return;
+  if (g_list_data_ptr_maybe != 0) CALL(fill_production_list, g_production_list_box, ARG32(g_list_data_ptr_maybe), 0, 0);
+  CALL(draw_pane, 0, PART_PRODUCTION | PART_STATUS);
+}
+static void password_command(void) {
+  if (is_for_one_person() && (int32_t)g_player_password <= 0) return;
+  if (CALL16(ask_password) != 0) run_dialog((uint32_t)FN_NEWPASSWORDDLG, IDD_CHANGE_PASSWORD, g_main_window);
+}
+static void layout_command(uint16_t layout) {
+  g_panel_layout_mode = layout;
+  repaint(g_main_window);
+  CALL(set_compact_pane, layout == LAYOUT_SMALL);
+  CALL(layout_panels);
+}
+static void browser_command(uint16_t hwnd) {
+  bool opens = g_hwnd_modeless_dialog == 0;
+  if (opens) CreateDialog(g_app_instance, IDD_TECH_BROWSER, g_main_window, g_browser_dlg_proc_instance);
+  else DestroyWindow(g_hwnd_modeless_dialog);
+  check_item(CALL16(get_main_submenu, hwnd, MENU_HELP), IDM_HELP_TECH_BROWSER, opens);
+}
+static void toolbar_command(uint16_t hwnd) {
+  uint16_t menu = CALL16(get_main_submenu, hwnd, MENU_VIEW);
+  g_ui_flags_d_maybe ^= UID_TOOLBAR;
+  check_item(menu, IDM_VIEW_TOOLBAR, (g_ui_flags_d_maybe & UID_TOOLBAR) != 0);
+  CALL(layout_panels);
+}
+static void owner_colors_command(uint16_t hwnd) {
+  uint16_t menu = CALL16(get_main_submenu, hwnd, MENU_VIEW);
+  g_view_flags ^= VIEW_OWNER_COLORS;
+  check_item(menu, IDM_VIEW_PLAYER_COLORS, (g_view_flags & VIEW_OWNER_COLORS) != 0);
+  g_ui_flags_e_maybe |= UIE_VIEW_CHANGED;
+  if ((g_view_flags & (VIEW_PLANET_NAMES | VIEW_SHIP_COUNTS)) != 0) InvalidateRect(g_hwnd_map, 0, false);
+}
+
+enum { FULL_SIZE_ITEM = 4 /* of the zoom menu; g_zoom_preset is 0 for it */ };
+/* Another zoom: the selected place, or the middle of the map, stays in the middle. */
+static void zoom_command(uint16_t hwnd, uint16_t id) {
+  enum { NO_GAME = 15 };
+  if (g_hwnd_map == 0) {
+    CALL(show_message, NO_GAME, MB_ICONHAND);
+    return;
+  }
+  uint16_t menu = GetSubMenu(CALL16(get_main_submenu, hwnd, MENU_VIEW), VIEW_ZOOM);
+  CheckMenuItem(menu, (uint16_t)(g_zoom_preset + FULL_SIZE_ITEM), MF_BYPOSITION);
+  GetClientRect(g_hwnd_map, bp_far(MAP_RECT_AT));
+  RectUA map = BP_LOCAL(RectUA, MAP_RECT_AT);
+  uint16_t half_width = (uint16_t)(CALLS(pixels_to_map, (uint16_t)map.right) >> 1);
+  uint16_t half_height = (uint16_t)(CALLS(pixels_to_map, (uint16_t)map.bottom) >> 1);
+  uint16_t x = (uint16_t)(g_map_scroll_x + half_width), y = (uint16_t)(g_universe_max_coord_maybe - g_map_scroll_y - half_height);
+  g_zoom_preset = (uint16_t)(id - IDM_VIEW_ZOOM_100);
+  CheckMenuItem(menu, (uint16_t)(g_zoom_preset + FULL_SIZE_ITEM), MF_BYPOSITION | MF_CHECKED);
+  DrawMenuBar(hwnd);
+  CALL(set_map_scroll_range, g_hwnd_map);
+  repaint(g_hwnd_map);
+  if (g_selection_mode != 0) {
+    x = (uint16_t)g_selected_place_xy;
+    y = (uint16_t)(g_selected_place_xy >> 16);
+  }
+  CALL(scroll_map_to, x, y, 0);
+}
+
+static uint16_t count_planets(void) {
+  uint16_t count = 0;
+  for (uint16_t n = 0; n < g_planet_count; n++) {
+    count += FAR_REC(struct Planet, g_planet_table_segment_maybe, g_planet_table + n * sizeof(struct Planet))->owner == g_current_player;
+  }
+  return count;
+}
+static uint16_t count_fleets(bool own) {
+  uint16_t count = 0;
+  for (uint16_t n = 0; (int16_t)n < (int16_t)g_fleet_count && fleet_table_entry(n) != 0; n++) {
+    count += (FAR_AT(struct Fleet, fleet_table_entry(n))->owner == g_current_player) == own;
+  }
+  return count;
+}
+/* The report after the one that is open. */
+static uint16_t next_report(void) {
+  if (g_report_window == 0) return IDM_REPORT_PLANETS;
+  if (g_report == DS_PLANET_REPORT) return IDM_REPORT_FLEETS;
+  return g_report == DS_FLEET_REPORT ? IDM_REPORT_ENEMY_FLEETS : IDM_REPORT_BATTLES;
+}
+/* Open a report in place of the one that is open; the battles, when they are open, are closed instead. */
+static void report_command(uint16_t hwnd, uint16_t id) {
+  enum { PLANETS_TITLE = 1160, FLEETS_TITLE = 1161, OTHER_FLEETS_TITLE = 1162, BATTLES_TITLE = 1163, START_SIZE = 100 };
+  uint16_t menu = CALL16(get_main_submenu, hwnd, MENU_REPORT);
+  while (g_report_window != 0) {
+    bool only_closes = id == IDM_REPORT_BATTLES && g_report == DS_BATTLE_REPORT;
+    DestroyWindow(g_report_window);
+    check_item(menu, id == IDM_REPORT_FLEETS ? IDM_REPORT_FLEETS : IDM_REPORT_PLANETS, false);
+    if (only_closes) return;
+  }
+  uint16_t title, count;
+  if (id == IDM_REPORT_FLEETS) {
+    g_report = DS_FLEET_REPORT;
+    title = FLEETS_TITLE;
+    count = count_fleets(true);
+  } else if (id == IDM_REPORT_ENEMY_FLEETS) {
+    g_report = DS_OTHER_FLEET_REPORT;
+    title = OTHER_FLEETS_TITLE;
+    count = count_fleets(false);
+  } else if (id == IDM_REPORT_BATTLES) {
+    g_report = DS_BATTLE_REPORT;
+    title = BATTLES_TITLE;
+    count = CALL16(count_battles);
+  } else {
+    g_report = DS_PLANET_REPORT;
+    title = PLANETS_TITLE;
+    count = count_planets();
+  }
+  PRINT_TEXT(title, count, count == 1 ? ' ' : 's');
+  g_report_window = CreateWindow(ds_far(DS_CLASS_REPORT), ds_far(DS_TEXT_BUFFER), WS_POPUP | WS_OVERLAPPEDWINDOW, 0, 0, START_SIZE, START_SIZE, g_main_window, 0,
+                                 g_app_instance, 0);
+  SetWindowPos(g_report_window, 0, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_SHOWWINDOW);
+  check_item(menu, id, true);
+}
+
+/* A game was loaded: show it. */
+static void show_loaded_game(void) {
+  if (g_hwnd_map == 0) return;
+  g_ui_flags_e_maybe |= UIE_LOADING;
+  CALL(sync_selected_object);
+  CALL(layout_panels);
+  g_ui_flags_e_maybe &= (uint8_t)~UIE_LOADING;
+  repaint(g_hwnd_map);
+  UpdateWindow(g_hwnd_map);
+}
+
+/* ---- printing the map ---- */
+
+/* The printed map: a square with the title and the legend below it or to its right. It can be spread over several pages; each page prints all of it,
+ * shifted. Lengths are in dots of the printer. */
+struct MapPrint {
+  uint16_t dc;
+  uint16_t font, small_font;               /* 0 = none */
+  uint16_t line_height, small_line_height;
+  uint16_t size, inner_size;               /* of the square, and without its margins */
+  uint16_t title_x, title_y, legend_x, legend_y;
+  uint16_t x, y;                           /* the corner of the square on the page */
+};
+enum { MAP_MARGIN = 32, MAP_START = 1000 /* where the coordinates start */ };
+enum { LINE_HEIGHT_AT = -24, SMALL_LINE_HEIGHT_AT = -26, PRINT_DIALOG_AT = -136 };
+#pragma pack(push, 1)
+struct PrintDialog {
+  uint32_t size;
+  uint16_t owner, mode, names, dc; /* handles */
+  uint32_t flags;
+  uint8_t unused[36];
+};
+#pragma pack(pop)
+STATIC_SIZE(struct PrintDialog, PRINTDLG16_SIZE);
+
+static void use_font(const struct MapPrint *map, uint16_t font) {
+  if (font != 0) SelectObject(map->dc, font);
+}
+/* So many half lines, in dots. */
+static int16_t half_lines(const struct MapPrint *map, uint16_t count) { return (int16_t)((int16_t)(map->line_height * count) / 2); }
+static void print_near(const struct MapPrint *map, uint16_t x, uint16_t y, uint16_t text, uint16_t length) {
+  TextOut(map->dc, (int16_t)x, (int16_t)y, ds_far(text), (int16_t)length);
+}
+static uint16_t text_length(uint16_t text) { return (uint16_t)strlen(LINN(text)); }
+
+/* The name of the game, the player and the year. */
+static void print_map_title(const struct MapPrint *map) {
+  enum { MAP_TITLE = 1297, YEAR = 1298, FIRST_YEAR = 2400 };
+  uint16_t length = load_value(MAP_TITLE);
+  uint16_t x = (uint16_t)(map->x + map->title_x), y = (uint16_t)(map->y + map->title_y);
+  print_near(map, x, y, DS_TEXT_BUFFER, length);
+  y = (uint16_t)(y + map->line_height);
+  print_near(map, x, y, DS_GAME_NAME, text_length(DS_GAME_NAME));
+  y = (uint16_t)(y + map->line_height);
+  uint16_t name = CALL16(format_player_name, g_current_player, 1, 1, 1, 0, 0);
+  print_near(map, x, y, name, text_length(name));
+  y = (uint16_t)(y + map->line_height);
+  length = PRINT_TEXT(YEAR, (uint16_t)(g_current_turn + FIRST_YEAR));
+  print_near(map, x, y, DS_TEXT_BUFFER, length);
+}
+/* What the marks of the planets mean: the texts, then a mark in front of each. */
+static void print_map_legend(const struct MapPrint *map) {
+  enum { LEGEND = 1299, LEGEND_LINES = 5 };
+  uint16_t x = (uint16_t)(map->x + map->legend_x), top = (uint16_t)(map->y + map->legend_y);
+  for (uint16_t i = 0; i < LEGEND_LINES; i++) {
+    uint16_t length = load_value((uint16_t)(LEGEND + i));
+    print_near(map, x, (uint16_t)(top + i * map->line_height), DS_TEXT_BUFFER, length);
+  }
+  use_font(map, map->small_font);
+  int16_t half_small = (int16_t)((int16_t)map->small_line_height / 2);
+  CALL(draw_text_centred, map->dc, x, (uint16_t)(half_lines(map, 3) - half_small + top), DS_LEGEND_FORT, 1);
+  CALL(draw_text_centred, map->dc, x, (uint16_t)(half_lines(map, 5) - half_small + top), DS_LEGEND_STARBASE, 1);
+  CALL(draw_text_centred, map->dc, x, (uint16_t)(half_lines(map, 9) - map->small_line_height + top + 8), DS_LEGEND_PLAYER, 1);
+  use_font(map, map->font);
+  CALL(draw_position_marker, map->dc, x, (uint16_t)(half_lines(map, 1) + top - 4), 1);
+  CALL(draw_position_marker, map->dc, x, (uint16_t)(half_lines(map, 7) + top - 4), 0);
+  CALL(draw_position_marker, map->dc, x, (uint16_t)(half_lines(map, 9) + top + 8), 0);
+}
+/* The dot of the page for a distance from the edge of the map. */
+static uint16_t map_dot(const struct MapPrint *map, uint16_t distance, uint16_t corner) {
+  int32_t product = (int32_t)((uint32_t)(int32_t)(int16_t)distance * (uint32_t)(int32_t)(int16_t)map->inner_size);
+  return (uint16_t)((uint32_t)idiv32(product, (int16_t)g_universe_size) + corner + MAP_MARGIN);
+}
+static void planet_dots(const struct MapPrint *map, uint16_t planet_id, uint16_t *x, uint16_t *y) {
+  uint32_t place = planet_position(planet_id);
+  *x = map_dot(map, (uint16_t)((uint16_t)place - MAP_START), map->x);
+  *y = map_dot(map, (uint16_t)(g_universe_max_coord_maybe - (uint16_t)(place >> 16) - MAP_START), map->y);
+}
+/* The marks of the planets that the player knows an owner of: the own ones, with their starbases, and the numbers of the other players. */
+static void print_owners(const struct MapPrint *map) {
+  enum { ORBITAL_FORT = 32 };
+  use_font(map, map->small_font);
+  for (uint16_t n = 0; n < g_planet_count; n++) {
+    const struct Planet *planet = FAR_REC(struct Planet, g_planet_table_segment_maybe, g_planet_table + n * sizeof(struct Planet));
+    uint16_t x, y;
+    planet_dots(map, planet->id, &x, &y);
+    if (planet->owner == g_current_player) {
+      if ((planet->flags & PLANET_FLAG_HAS_STARBASE) != 0) {
+        bool is_fort = own_starbase_design(planet->starbase & PLANET_STARBASE_DESIGN_MASK)->hull == ORBITAL_FORT;
+        CALL(draw_text_centred, map->dc, x, (uint16_t)(y - map->small_line_height + 4), is_fort ? DS_FORT : DS_STARBASE, 1);
+      }
+      CALL(draw_position_marker, map->dc, x, y, 1);
+    } else if (planet->owner != OWNER_NONE) {
+      uint16_t length = PRINT(ds_far(DS_TEXT_BUFFER), ds_far(g_fmt_int), (uint16_t)(planet->owner + 1));
+      CALL(draw_text_centred, map->dc, x, (uint16_t)(y - map->small_line_height), DS_TEXT_BUFFER, length);
+    }
+  }
+}
+static void print_planets(const struct MapPrint *map) {
+  enum { BELOW = 14 };
+  for (uint16_t id = 0; (int16_t)id < (int16_t)g_planet_count_in_game; id++) {
+    uint16_t x, y;
+    planet_dots(map, id, &x, &y);
+    CALL(draw_position_marker, map->dc, x, y, 0);
+    if ((g_view_flags & VIEW_PLANET_NAMES) != 0) {
+      push16(0); /* the last argument of draw_text_centred is on the stack already */
+      uint16_t name = CALL16(table_string_text, id);
+      drop_words(1);
+      CALL(draw_text_centred, map->dc, x, (uint16_t)(y + BELOW), name, 0);
+    }
+  }
+}
+/* One page. The original starts a new document for each page. */
+static void print_map_page(const struct MapPrint *map) {
+  enum { STARTDOC = 10, NEWFRAME = 1, DOCUMENT_NAME = 1297 };
+  bool shows_owners = (g_view_flags & VIEW_MODE_MASK) != VIEW_NO_INFORMATION;
+  uint16_t length = load_value(DOCUMENT_NAME);
+  Escape(map->dc, STARTDOC, (int16_t)length, ds_far(DS_TEXT_BUFFER), 0);
+  Rectangle(map->dc, (int16_t)map->x, (int16_t)map->y, (int16_t)(map->x + map->size), (int16_t)(map->y + map->size));
+  uint16_t old_font = map->font != 0 ? SelectObject(map->dc, map->font) : 0;
+  print_map_title(map);
+  if (shows_owners) {
+    print_map_legend(map);
+    print_owners(map);
+  }
+  use_font(map, map->font);
+  print_planets(map);
+  use_font(map, old_font);
+  Escape(map->dc, NEWFRAME, 0, 0, 0);
+}
+/* Make the square as large as the pages allow, with room for the title and the legend at the longer side. */
+static void place_printed_map(struct MapPrint *map, int32_t width, int32_t height, int16_t dots_per_inch_x, int16_t dots_per_inch_y) {
+  enum { MOST_DOTS = 32000 };
+  if (width > MOST_DOTS) width = MOST_DOTS;
+  if (height > MOST_DOTS) height = MOST_DOTS;
+  if (height > width) {
+    if (height - dots_per_inch_y < width) width = height - dots_per_inch_y;
+    map->size = (uint16_t)width;
+    map->title_x = MAP_MARGIN;
+    map->title_y = (uint16_t)(map->size + MAP_MARGIN);
+    map->legend_x = (uint16_t)((int16_t)map->size / 2);
+    map->legend_y = map->title_y;
+  } else {
+    int32_t beside = width - (int16_t)(3 * dots_per_inch_x) / 2;
+    if (beside < height) height = beside;
+    map->size = (uint16_t)height;
+    map->title_x = (uint16_t)(map->size + MAP_MARGIN);
+    map->title_y = MAP_MARGIN;
+    map->legend_x = map->title_x;
+    map->legend_y = (uint16_t)((int16_t)map->size / 2);
+  }
+  map->inner_size = (uint16_t)(map->size - 2 * MAP_MARGIN);
+}
+static void print_map_command(void) {
+  enum { CANNOT_PRINT = 1305, POINTS = 8, SMALL_POINTS = 5, ENDDOC = 11 };
+  if (run_dialog((uint32_t)FN_PRINTMAPDLG, IDD_PRINT_MAP, g_main_window) == 0) return;
+  uint16_t columns = g_map_pages[0], rows = g_map_pages[1];
+  struct PrintDialog *dialog = LIN(bp_far(PRINT_DIALOG_AT));
+  memset(dialog, 0, sizeof *dialog);
+  dialog->size = sizeof *dialog;
+  dialog->flags = PD_RETURNDC | PD_RETURNDEFAULT;
+  if (PrintDlg(bp_far(PRINT_DIALOG_AT)) == 0) {
+    CALL(show_message, CANNOT_PRINT, MB_ICONHAND);
+    return;
+  }
+  struct MapPrint map = {.dc = dialog->dc};
+  int16_t page_width = GetDeviceCaps(map.dc, HORZRES), page_height = GetDeviceCaps(map.dc, VERTRES);
+  int16_t dots_per_inch_x = GetDeviceCaps(map.dc, LOGPIXELSX), dots_per_inch_y = GetDeviceCaps(map.dc, LOGPIXELSY);
+  map.font = CALL16(make_font, map.dc, POINTS, bp_near(LINE_HEIGHT_AT));
+  map.small_font = CALL16(make_font, map.dc, SMALL_POINTS, bp_near(SMALL_LINE_HEIGHT_AT));
+  map.line_height = BP_LOCAL(uint16_ua, LINE_HEIGHT_AT);
+  map.small_line_height = BP_LOCAL(uint16_ua, SMALL_LINE_HEIGHT_AT);
+  SetBkMode(map.dc, TRANSPARENT);
+  /* The longer row of pages goes along the shorter side of a page. */
+  if ((page_height < page_width) == ((int16_t)rows < (int16_t)columns)) {
+    uint16_t swapped = columns;
+    columns = rows;
+    rows = swapped;
+  }
+  place_printed_map(&map, (int32_t)page_width * (int16_t)columns, (int32_t)page_height * (int16_t)rows, dots_per_inch_x, dots_per_inch_y);
+  for (int16_t column = 0; column < (int16_t)columns; column++) {
+    for (int16_t row = 0; row < (int16_t)rows; row++) {
+      map.x = (uint16_t)-(column * page_width);
+      map.y = (uint16_t)-(row * page_height);
+      print_map_page(&map);
+    }
+  }
+  Escape(map.dc, ENDDOC, 0, 0, 0);
+  if (map.font != 0) DeleteObject(map.font);
+  if (map.small_font != 0) DeleteObject(map.small_font);
+  DeleteDC(map.dc);
+  if (dialog->mode != 0) GlobalFree(dialog->mode);
+  if (dialog->names != 0) GlobalFree(dialog->names);
+}
+
+/* The commands that need an open game with a player. True when the command is one of them. */
+static bool do_player_command(uint16_t hwnd, uint16_t id) {
+  switch (id) {
+    case IDM_CMD_SHIP_DESIGN:
+    case CMD_SHIP_DESIGN:
+      if (is_playing()) design_command();
+      return true;
+    case IDM_CMD_RESEARCH:
+    case CMD_RESEARCH:
+      if (is_playing()) research_command();
+      return true;
+    case CMD_TECH_BROWSER:
+    case IDM_HELP_TECH_BROWSER:
+      if (is_playing()) browser_command(hwnd);
+      return true;
+    case IDM_VIEW_RACE:
+    case CMD_RACE:
+      if (is_playing()) {
+        NEAR_AT(struct Player, DS_CHOSEN_RACE) = *player_row(g_current_player);
+        CALL(run_race_wizard, hwnd, 1, 0);
+      }
+      return true;
+    case IDM_VIEW_GAME_PARAMS:
+    case CMD_GAME_PARAMS:
+      if (is_playing()) CALL(new_game_wizard, hwnd, 1);
+      return true;
+    case IDM_CMD_CHANGE_PASSWORD:
+      if (is_playing()) password_command();
+      return true;
+    case CMD_RELATIONS:
+    case IDM_CMD_RELATIONS:
+      if (is_playing() && !is_for_one_person()) run_dialog((uint32_t)FN_RELATIONSDLG, IDD_RELATIONS, g_main_window);
+      return true;
+    case CMD_BATTLE_PLANS:
+    case IDM_CMD_BATTLE_PLANS:
+      if (is_playing()) run_dialog((uint32_t)FN_BATTLEPLANSDLG, IDD_BATTLE_PLANS, g_main_window);
+      return true;
+    case CMD_NEXT_REPORT:
+      id = next_report();
+      /* fall through */
+    case IDM_REPORT_PLANETS:
+    case IDM_REPORT_FLEETS:
+    case IDM_REPORT_ENEMY_FLEETS:
+    case IDM_REPORT_BATTLES:
+      if (is_playing()) report_command(hwnd, id);
+      return true;
+    default:
+      return false;
+  }
+}
+
+/* Every other command. False when Windows is to have it too. */
+static bool do_command(uint16_t hwnd, uint16_t id) {
+  enum { INTRODUCTION = 4501, SECOND_TOPIC = 13002 };
+  switch (id) {
+    case IDM_DUMP_FLEET: CALL(write_fleet_file); break;
+    case IDM_DUMP_PLANET: CALL(write_planet_file); break;
+    case IDM_DUMP_UNIVERSE: CALL(write_map_file); break;
+    case IDM_REPORT_SCORE:
+    case CMD_SCORE:
+      if (has_player()) run_dialog((uint32_t)FN_SCOREXDLG, IDD_SCORE, hwnd);
+      break;
+    case IDM_HELP_ABOUT: run_dialog((uint32_t)FN_ABOUT, IDD_ABOUT, hwnd); break;
+    case CMD_DELETE_WAYPOINT_BACK:
+    case CMD_DELETE_WAYPOINT:
+      if (g_selection_kind_maybe == KIND_FLEET && GetFocus() != g_hwnd_text_control_a_maybe) CALL(delete_selected_waypoint, id == CMD_DELETE_WAYPOINT_BACK);
+      return false;
+    case IDM_TURN_GENERATE:
+      if (!is_for_one_person() && CALL16(show_message, ALREADY_HOSTED, YES_OR_NO) != IDYES) break;
+      generate_command(id);
+      break;
+    case CMD_GENERATE:
+    case IDM_TURNS_10:
+    case IDM_TURNS_100:
+    case IDM_TURNS_1000: generate_command(id); break;
+    case IDM_TURN_WAIT:
+    case CMD_WAIT: wait_for_turn(); break;
+    case CMD_OPEN:
+    case IDM_FILE_OPEN: open_command(hwnd); break;
+    case CMD_NEW:
+    case IDM_FILE_NEW:
+      if (may_leave_tutorial()) CALL(new_game_wizard, hwnd, 0);
+      break;
+    case CMD_SAVE:
+    case IDM_FILE_SAVE: save_command(false); break;
+    case CMD_SAVE_SUBMIT:
+    case IDM_FILE_SAVE_SUBMIT: save_command(true); break;
+    case IDM_FILE_CLOSE: close_command(); break;
+    case IDM_FILE_RACE_WIZARD:
+      NEAR_AT(struct Player, DS_CHOSEN_RACE) = NEAR_AT(struct Player, DS_STANDARD_RACE);
+      CALL(run_race_wizard, hwnd, 0, 0);
+      break;
+    case IDM_FILE_PRINT_MAP:
+      if (has_player()) print_map_command();
+      break;
+    case IDM_FILE_EXIT: SendMessage(hwnd, WM_CLOSE, 0, 0); break;
+    case IDM_VIEW_LAYOUT_LARGE:
+    case IDM_VIEW_LAYOUT_MEDIUM:
+    case IDM_VIEW_LAYOUT_SMALL:
+      if (has_player()) layout_command((uint16_t)(id - IDM_VIEW_LAYOUT_LARGE));
+      break;
+    case IDM_VIEW_TOOLBAR: toolbar_command(hwnd); break;
+    case IDM_VIEW_PLAYER_COLORS: owner_colors_command(hwnd); break;
+    case IDM_VIEW_FIND:
+    case CMD_FIND:
+      if (has_player()) run_dialog((uint32_t)FN_FINDDLG, IDD_FIND, hwnd);
+      break;
+    case CMD_HELP:
+    case IDM_HELP_PLAYERS_GUIDE: WinHelp(hwnd, ds_far(g_help_file_name), HELP_CONTENTS, 0); break;
+    case CMD_HELP_SECOND_TOPIC:
+    case IDM_HELP_INTRO: WinHelp(hwnd, ds_far(g_help_file_name), HELP_CONTEXT, id == IDM_HELP_INTRO ? INTRODUCTION : SECOND_TOPIC); break;
+    case CMD_TUTORIAL:
+    case IDM_HELP_TUTORIAL:
+      if (is_tutorial()) CALL(show_tutorial_window, 1);
+      else CALL(start_tutorial, 0);
+      break;
+    case CMD_GAME_LOADED: show_loaded_game(); break;
+    default:
+      if (id >= CMD_TITLE_BUTTON_FIRST && id <= CMD_TITLE_BUTTON_LAST) {
+        if (g_start_window != 0) PostMessage(g_start_window, WM_COMMAND, (uint16_t)(id - CMD_TITLE_BUTTON_FIRST), 0);
+      } else if (id >= IDM_VIEW_ZOOM_25 && id <= IDM_VIEW_ZOOM_400) {
+        zoom_command(hwnd, id);
+      } else if (id >= IDM_RECENT_GAME && id < IDM_RECENT_GAME + RECENT_GAMES) {
+        open_recent_game(id);
+      } else {
+        return false;
+      }
+  }
+  return true;
+}
+
+/* frame_on_command: carry out a command of the menu, the toolbar or a key.
+ * Tag: 4:0x1f40 FUN_1018_1f40, FAR CDECL (window, IDM_* or CMD_*); no result. The items of a pop-up menu only leave their number. */
+DECOMP(4, 0x1f40, frame_on_command, FAR_CDECL)
+void frame_on_command(uint16_t hwnd, uint16_t id)
+{
+  enum { FRAME = 382 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  if (id >= IDM_RECENT_FILE_FIRST && id <= IDM_RECENT_FILE_LAST) g_recent_file_slot = (uint16_t)(id - IDM_RECENT_FILE_FIRST);
+  else if (!do_player_command(hwnd, id) && !do_command(hwnd, id)) DefWindowProc(hwnd, WM_COMMAND, id, 0);
+  FRAME_LEAVE();
+}
+
+/* One item of the file menu for each game that was played last: "&1 name". */
+static void list_recent_games(uint16_t file_menu) {
+  enum { ITEMS_BEFORE = 9 };
+  for (uint16_t n = 0; n < RECENT_GAMES; n++) DeleteMenu(file_menu, (uint16_t)(IDM_RECENT_GAME + n), 0);
+  for (uint16_t n = 0; n < RECENT_GAMES; n++) {
+    const uint8_t *name = FAR_REC(uint8_t, FP_SEG(g_recent_file_names), FP_OFF(g_recent_file_names) + n * RECENT_NAME_SIZE);
+    if (*name == 0) break;
+    const uint8_t number[] = {'&', (uint8_t)('1' + n), ' ', 0};
+    strcpy(LINN(DS_TEXT_BUFFER), (const void *)number);
+    strcat(LINN(DS_TEXT_BUFFER), (const void *)name);
+    InsertMenu(file_menu, (uint16_t)(n + ITEMS_BEFORE), MF_BYPOSITION, (uint16_t)(IDM_RECENT_GAME + n), ds_far(DS_TEXT_BUFFER));
+  }
+}
+static void enable_item(uint16_t menu, uint16_t id, bool on) { EnableMenuItem(menu, id, on ? MF_ENABLED : MF_GRAYED | MF_DISABLED); }
+
+/* update_main_menu: bring the menu up to date before it is shown.
+ * Tag: 4:0x379a FUN_1018_379a, FAR CDECL (menu bar, 0 = that of the main window); no result.
+ * The layout item is checked by its position, for which the original takes the number of the layout. */
 DECOMP(4, 0x379a, update_main_menu, FAR_CDECL)
 void update_main_menu(uint16_t menu)
 {
-  FRAME_ENTER_REGS(0xa, 2);
-  uint16_t si = menu, di, cx;
-  if (si == 0) si = GetMenu(drd16(0x2806));
-  {
-    const uint16_t a[2] = {drd16(0x2806), 0};
-    di = (uint16_t)call4(0x3b30, a, 2);
+  enum { FRAME = 10, ITEM_NOT_IN_THIS_VERSION = 2450, ITEM_IS_OFF = 16 /* g_ui_flags_d_maybe */, VIEW_ITEM = 1 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  if (menu == 0) menu = GetMenu(g_main_window);
+  list_recent_games(CALL16(get_main_submenu, g_main_window, MENU_FILE));
+  bool with_others = has_game_file() && !is_for_one_person();
+  enable_item(menu, IDM_TURN_WAIT, with_others);
+  enable_item(menu, IDM_TURN_GENERATE, has_game_file());
+  enable_item(menu, IDM_CMD_CHANGE_PASSWORD, with_others || (has_game_file() && (int32_t)g_player_password > 0));
+  enable_item(menu, IDM_CMD_RELATIONS, with_others);
+  enable_item(menu, IDM_FILE_SAVE_SUBMIT, with_others);
+  enable_item(menu, ITEM_NOT_IN_THIS_VERSION, (g_ui_flags_d_maybe & ITEM_IS_OFF) == 0);
+  uint16_t view = view_menu();
+  check_item(view, IDM_VIEW_TOOLBAR, (g_ui_flags_d_maybe & UID_TOOLBAR) != 0);
+  check_item(view, IDM_VIEW_PLAYER_COLORS, (g_view_flags & VIEW_OWNER_COLORS) != 0);
+  bool has_map = g_hwnd_map != 0;
+  EnableMenuItem(GetMenu(g_main_window), VIEW_ITEM, has_map ? MF_BYPOSITION : MF_BYPOSITION | MF_GRAYED | MF_DISABLED);
+  if (has_map) {
+    uint16_t zoom = GetSubMenu(view_menu(), VIEW_ZOOM);
+    CheckMenuItem(zoom, (uint16_t)(g_zoom_preset + FULL_SIZE_ITEM), MF_BYPOSITION | MF_CHECKED);
+    int16_t items = (int16_t)GetMenuItemCount(zoom);
+    for (int16_t i = 0; i < items; i++) EnableMenuItem(zoom, (uint16_t)i, MF_BYPOSITION);
+    CheckMenuItem(GetSubMenu(view_menu(), VIEW_LAYOUT), g_panel_layout_mode, MF_BYPOSITION | MF_CHECKED);
   }
-  L16(-2) = 0x10cc;
-  L16(6) = si; /* [BP+6] = si (the argument slot is reused later) */
-  si = L16(-2);
-  L16(-6) = di;
-  do {
-    (void)DeleteMenu(di, si, 0);
-    si = (uint16_t)(si + 1);
-  } while ((int16_t)si <= 0x10d4);
-  L32(-4) = 0;
-  do {
-    const uint16_t off = (uint16_t)(drd16(0x05f6) + L16(-4));
-    const uint16_t seg = drd16(0x05f8);
-    if (rd8(seg, off) == 0) break;
-    dwr8(0x5866, 0x26);
-    dwr8(0x5867, (uint8_t)(L8(-2) + 0x31));
-    dwr8(0x5868, 0x20);
-    for (uint16_t k = 0;; k++) {
-      uint8_t c = rd8(seg, (uint16_t)(off + k));
-      dwr8((uint16_t)(0x5869 + k), c);
-      if (c == 0) break;
-    }
-    (void)InsertMenu(L16(-6), (uint16_t)(L16(-2) + 9), 0x0400, (uint16_t)(L16(-2) + 0x10cc), dsfp(0x5866));
-    L16(-2) = (uint16_t)(L16(-2) + 1);
-    L8(-3) = (uint8_t)(L8(-3) + 1);
-  } while ((int16_t)L16(-4) < 0x900);
-  cx = (drd8(0x5764) != 0 && (drd8(0x0080) & 4) == 0) ? 0 : 3;
-  si = L16(6);
-  (void)EnableMenuItem(si, 0x006a, cx);
-  (void)EnableMenuItem(si, 0x0069, drd8(0x5764) == 0 ? 3 : 0);
-  if (drd8(0x5764) == 0)
-    cx = 3;
-  else if ((drd8(0x0080) & 4) == 0)
-    cx = 0;
-  else
-    cx = (int32_t)drd32(0x031c) <= 0 ? 3 : 0;
-  (void)EnableMenuItem(si, 0x010e, cx);
-  cx = (drd8(0x5764) != 0 && (drd8(0x0080) & 4) == 0) ? 0 : 3;
-  (void)EnableMenuItem(si, 0x07de, cx);
-  cx = (drd8(0x5764) != 0 && (drd8(0x0080) & 4) == 0) ? 0 : 3;
-  (void)EnableMenuItem(si, 0x0edb, cx);
-  (void)EnableMenuItem(si, 0x0992, (drd8(0x0793) & 0x10) != 0 ? 3 : 0);
-  {
-    const uint16_t a[2] = {drd16(0x2806), 1};
-    si = (uint16_t)call4(0x3b30, a, 2);
-  }
-  (void)CheckMenuItem(si, 0x00b3, (drd8(0x0793) & 0x80) != 0 ? 8 : 0);
-  (void)CheckMenuItem(si, 0x098d, (drd8(0x055f) & 0x20) != 0 ? 8 : 0);
-  if (drd16(0x0150) == 0) {
-    (void)EnableMenuItem(GetMenu(drd16(0x2806)), 0x0001, 0x0403);
-  } else {
-    (void)EnableMenuItem(GetMenu(drd16(0x2806)), 0x0001, 0x0400);
-    {
-      const uint16_t a[2] = {drd16(0x2806), 1};
-      di = GetSubMenu((uint16_t)call4(0x3b30, a, 2), 3);
-    }
-    (void)CheckMenuItem(di, (uint16_t)(drd16(0x0576) + 4), 0x0408);
-    si = 0;
-    L16(-4) = (uint16_t)GetMenuItemCount(di);
-    if ((int16_t)L16(-4) > 0) {
-      L16(6) = di;
-      do {
-        (void)EnableMenuItem(di, si, 0x0400);
-        si = (uint16_t)(si + 1);
-      } while ((int16_t)si < (int16_t)L16(-4));
-    }
-    {
-      const uint16_t a[2] = {drd16(0x2806), 1};
-      (void)CheckMenuItem(GetSubMenu((uint16_t)call4(0x3b30, a, 2), 4), drd16(0x255e), 0x0408);
-    }
-  }
-  DrawMenuBar(drd16(0x2806));
+  DrawMenuBar(g_main_window);
   FRAME_LEAVE();
 }
 
-/* 4:0x4cec HOSTOPTIONSDIALOG (Ghidra HOSTOPTIONSDIALOG), 203 bytes. ENTER 0x28,0; PUSH SI. FAR PASCAL (hwnd [BP+0xE], msg
- * [BP+0xC], wParam [BP+0xA], lParam [BP+6]), returns AX only (DX is left over). The dialog procedure of the host options
- * dialog (template 0x402): WM_PAINT (0xf) BeginPaint / 4:0x4db8 / EndPaint, answers 1; WM_ERASEBKGND (0x14) and WM_INITDIALOG
- * (0x110) fill the client rectangle with the brush DS:0x10, answer 1; WM_CTLCOLOR (0x19) sets the background colour DS:0x253a
- * of the DC wParam and answers the brush DS:0x10; WM_COMMAND (0x111) with 1 or 2 ends the dialog (EndDialog(hwnd, id == 1)),
- * 0x76 starts the help (WinHelp(hwnd, DS:[0x10a], HELP_CONTEXT, 0x440)); each answers 1; everything else 0. */
+/* ---- the dialogs of the host ---- */
+
+/* Dialogs of the game paint themselves in the colour of the buttons; this answers WM_CTLCOLOR. */
+static uint16_t color_control(uint16_t dc) {
+  SetBkColor(dc, g_color_btnface);
+  return g_brush_btnface;
+}
+static void show_host_help(uint16_t hwnd) { WinHelp(hwnd, ds_far(g_help_file_name), HELP_CONTEXT, HELP_HOST_MODE); }
+
+/* HOSTOPTIONSDIALOG: the options for generating turns automatically.
+ * Tag: 4:0x4cec HOSTOPTIONSDIALOG, FAR PASCAL (window, message, wParam, lParam); AX = 1 when the message was used, or the brush of the controls. */
 DECOMP(4, 0x4cec, HOSTOPTIONSDIALOG, FAR_PASCAL)
 uint16_t HOSTOPTIONSDIALOG(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lParam)
 {
-  FRAME_ENTER_REGS(0x28, 1);
-  uint16_t si, ax, cx;
+  enum { FRAME = 40, PAINT_AT = -40, CLIENT_AT = -8 };
+  FRAME_ENTER_REGS(FRAME, 1);
   (void)lParam;
-  if (msg == 0x000f) {
-    si = hwnd;
-    pushw(0xffff); /* PUSH -1 stays on the stack through BeginPaint and is the last argument of 4:0x4db8 */
-    ax = BeginPaint(si, bpfp(-0x28));
-    {
-      const uint16_t a[2] = {si, ax};
-      (void)call4(0x4db8, a, 2);
-    }
-    popw(1);
-    EndPaint(si, bpfp(-0x28));
-    goto ret1;
-  }
-  if (msg == 0x0014 || msg == 0x0110) {
-    GetClientRect(hwnd, bpfp(-8));
-    (void)FillRect(wParam, bpfp(-8), drd16(0x0010));
-    goto ret1;
-  }
-  if (msg == 0x0019) {
-    (void)SetBkColor(wParam, drd32(0x253a));
-    ax = drd16(0x0010);
-    FRAME_LEAVE();
-    return ax;
-  }
-  if (msg == 0x0111) {
-    cx = wParam;
-    if (cx == 2 || cx == 1) {
-      (void)EndDialog(hwnd, cx == 1 ? 1 : 0);
-      goto ret1;
-    }
-    if (cx == 0x76) {
-      (void)WinHelp(hwnd, dsfp(drd16(0x010a)), 1, 0x440);
-      goto ret1;
-    }
+  uint16_t answer = 1;
+  if (msg == WM_PAINT) {
+    push16(0xffff); /* the last argument of host_options_paint_nop is on the stack already */
+    uint16_t dc = BeginPaint(hwnd, bp_far(PAINT_AT));
+    drop_words(1);
+    CALL(host_options_paint_nop, hwnd, dc, 0xffff);
+    EndPaint(hwnd, bp_far(PAINT_AT));
+  } else if (msg == WM_ERASEBKGND || msg == WM_INITDIALOG) {
+    paint_background(hwnd, wParam, CLIENT_AT);
+  } else if (msg == WM_CTLCOLOR) {
+    answer = color_control(wParam);
+  } else if (msg == WM_COMMAND && (wParam == IDOK || wParam == IDCANCEL)) {
+    EndDialog(hwnd, wParam == IDOK);
+  } else if (msg == WM_COMMAND && wParam == ID_HELP) {
+    show_host_help(hwnd);
+  } else {
+    answer = 0;
   }
   FRAME_LEAVE();
-  return 0;
-ret1:
-  FRAME_LEAVE();
-  return 1;
+  return answer;
 }
 
-/* paint_host_player_list: 4:0x41f8 (Ghidra FUN_1018_41f8, alias fn_04_41f8).
- * 803 bytes. ENTER 0x38,0; PUSH DI; PUSH SI. FAR CDECL (hwnd [BP+6], hdc [BP+8], 0 = get one
- * with GetDC(hwnd) and release it at the end). Returns nothing (AX is left over; no caller uses it). Paints the list of the
- * DS:0x78 players of the host-mode dialog: for each the rectangle (6, 0x30 + n * (h + 4), h + 7, h + 0x31) with 5:0x34fc, the
- * text "n" of string 0x2e0 (8:0x9398), the status word DS:0x6666 + 2 * n in green (> 0) or red, the player's status text
- * 8:0x8dc0(0x2bc + status) or, with bit 6 of DS:0x796, the name; then the elapsed time since the stamp DS:0x192 (seconds,
- * minutes, hours, days: strings 0x2e4 to 0x2e7) in the controls 0x7e0 and 0x7e1 and the turn number DS:0x82 + 0x961. */
+/* The list of the players: a button with a diamond for each, then "#1:" and the state. */
+enum { LIST_LEFT = 6, LIST_TOP = 48, LIST_GAP = 4 };
+static uint16_t list_row_height(void) { return (uint16_t)(g_text_line_height + LIST_GAP); }
+
+static void print_time_since_last_turn(void) {
+  enum { SECONDS_AGO = 740, MINUTES_AGO, HOURS_AGO, DAYS_AGO };
+  enum { TICKS_IN_SECOND = 1000, SECONDS_IN_MINUTE = 60, MINUTES_IN_HOUR = 60, HOURS_IN_DAY = 24 };
+  uint32_t elapsed = (GetTickCount() - g_tick_stamp) / TICKS_IN_SECOND;
+  uint32_t all_minutes = elapsed / SECONDS_IN_MINUTE;
+  uint16_t seconds = (uint16_t)(elapsed % SECONDS_IN_MINUTE), minutes = (uint16_t)(all_minutes % MINUTES_IN_HOUR);
+  uint16_t hours = (uint16_t)(all_minutes / MINUTES_IN_HOUR);
+  if (all_minutes == 0) PRINT_TEXT(SECONDS_AGO, seconds);
+  else if (hours == 0) PRINT_TEXT(MINUTES_AGO, minutes, seconds);
+  else if (hours < HOURS_IN_DAY) PRINT_TEXT(HOURS_AGO, hours, minutes, seconds);
+  else PRINT_TEXT(DAYS_AGO, (uint16_t)(hours / HOURS_IN_DAY), (uint16_t)(hours % HOURS_IN_DAY), minutes, seconds);
+}
+/* "The Humans are turned in.", or only the state when the names are hidden. The state is in the frame at BP + state_at. */
+static uint16_t print_player_state(uint16_t player, int16_t state_at) {
+  enum { PLAYER_IS = 748 };
+  if ((g_report_flags_maybe & REPORT_HIDE_NAMES) != 0) return PRINT(ds_far(DS_TEXT_BUFFER), ds_far(DS_ONLY_STATE), ARG32(bp_far(state_at)));
+  push32(bp_far(state_at));
+  uint16_t name = CALL16(format_player_name, player, 1, 1, 1, 0, 0);
+  push32(ds_far(name));
+  uint16_t format = game_text(PLAYER_IS);
+  uint16_t length = (uint16_t)_wsprintf(ds_far(DS_TEXT_BUFFER), ds_far(format), MK_FP(rt_ss, rt_sp));
+  drop_words(4);
+  return length;
+}
+
+/* paint_host_player_list: write the players with the states of their turns, the year, and how long ago something changed.
+ * Tag: 4:0x41f8 FUN_1018_41f8, FAR CDECL (dialog, dc or 0 = get one); no result. */
 DECOMP(4, 0x41f8, paint_host_player_list, FAR_CDECL)
 void paint_host_player_list(uint16_t hwnd, uint16_t hdc)
 {
-  FRAME_ENTER_REGS(0x38, 2);
-  uint16_t si, di, ax;
-  if (hdc != 0)
-    si = hdc;
-  else
-    si = GetDC(hwnd);
-  L16(-0x12) = (uint16_t)SetBkMode(si, 2);
-  {
-    uint32_t oldc = SetBkColor(si, drd32(0x253a));
-    L16(-0xe) = (uint16_t)oldc;
-    L16(-0xc) = (uint16_t)(oldc >> 16);
+  enum { FRAME = 56, STATE_AT = -56, BUTTON_AT = -26 };
+  enum { NUMBER = 736, WIDEST_NUMBER = 737, WIDEST_LENGTH = 4, NEXT_YEAR = 2401, ID_YEAR = 2016, ID_TIME = 2017 };
+  enum { DARK_RED = 127, DARK_GREEN = 32512, SPACE = 10 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  uint16_t dc = hdc != 0 ? hdc : GetDC(hwnd);
+  int16_t old_mode = (int16_t)SetBkMode(dc, OPAQUE);
+  uint32_t old_color = SetBkColor(dc, g_color_btnface);
+  SelectObject(dc, g_font_arial_bold_8pt);
+  push16(dc); /* the first argument of GetTextExtent is on the stack already */
+  uint16_t widest = game_text(WIDEST_NUMBER);
+  drop_words(1);
+  uint16_t number_right = (uint16_t)((uint16_t)GetTextExtent(dc, ds_far(widest), WIDEST_LENGTH) + g_text_line_height + SPACE);
+  uint16_t y = LIST_TOP;
+  SetRect(bp_far(BUTTON_AT), LIST_LEFT, LIST_TOP, (int16_t)(g_text_line_height + LIST_LEFT + 1), (int16_t)(g_text_line_height + LIST_TOP + 1));
+  for (uint16_t player = 0; (int16_t)player < (int16_t)g_player_count; player++) {
+    CALL(draw_diamond_marker, dc, bp_near(BUTTON_AT), g_brush_blue);
+    uint16_t length = PRINT_TEXT(NUMBER, (uint16_t)(player + 1), 0);
+    CALL(draw_text_right, dc, number_right, y, DS_TEXT_BUFFER, length, 0);
+    SetTextColor(dc, g_turn_states[player] > 0 ? DARK_RED : DARK_GREEN);
+    CALL(load_string_near, (uint16_t)(g_turn_states[player] + TURN_STATE_TEXTS), bp_near(STATE_AT));
+    length = print_player_state(player, STATE_AT);
+    TextOut(dc, (int16_t)(number_right + LIST_GAP), (int16_t)y, ds_far(DS_TEXT_BUFFER), (int16_t)length);
+    SetTextColor(dc, g_color_windowtext);
+    OffsetRect(bp_far(BUTTON_AT), 0, (int16_t)list_row_height());
+    y = (uint16_t)(y + list_row_height());
   }
-  (void)SelectObject(si, drd16(0x2930));
-  pushw(si);
-  ax = CALL16(string_by_number, 0x02e1);
-  di = (uint16_t)GetTextExtent(si, dsfp(ax), 4);
-  popw(1);
-  di = (uint16_t)(di + drd16(0x267a) + 0x0a);
-  L16(-6) = 0x30;
-  SetRect(bpfp(-0x1a), 6, 0x30, (int16_t)(drd16(0x267a) + 7), (int16_t)(drd16(0x267a) + 0x31));
-  L16(-2) = 0;
-  L16(-0x10) = si;
-  if ((int16_t)drd16(0x0078) > 0) {
-    L16(-4) = 0x6666;
-    si = L16(-2);
-    L16(-0xa) = di;
-    di = L16(-6);
-    do {
-      {
-        const uint16_t a[3] = {L16(-0x10), bpoff(-0x1a), drd16(0x5a5c)};
-        (void)rt_call_far((uint32_t)FN_draw_diamond_marker, FAR_CDECL, a, 3);   /* draw_diamond_marker */
-      }
-      pushw(0);
-      pushw((uint16_t)(si + 1));
-      ax = CALL16(string_by_number, 0x02e0);
-      ax = (uint16_t)_wsprintf(dsfp(0x5866), dsfp(ax), MK_FP(rt_ss, rt_sp));
-      popw(2);
-      CALL(draw_text_right, L16(-0x10), L16(-0xa), di, 0x5866, ax, 0);
-      (void)SetTextColor(L16(-0x10), (int16_t)drd16(L16(-4)) > 0 ? 0x7fu : 0x7f00u);
-      (void)CALL(load_string_near, (uint16_t)(drd16(L16(-4)) + 0x02bc), bpoff(-0x38));
-      if ((drd8(0x0796) & 0x40) != 0) {
-        pushw(rt_ss);
-        pushw(bpoff(-0x38));
-        ax = (uint16_t)_wsprintf(dsfp(0x5866), dsfp(0x03bc), MK_FP(rt_ss, rt_sp));
-        popw(2);
-      } else {
-        pushw(rt_ss);
-        pushw(bpoff(-0x38));
-        ax = CALL16(format_player_name, si, 1, 1, 1, 0, 0);
-        pushw(MEM_SEL_DGROUP);
-        pushw(ax);
-        ax = CALL16(string_by_number, 0x02ec);
-        ax = (uint16_t)_wsprintf(dsfp(0x5866), dsfp(ax), MK_FP(rt_ss, rt_sp));
-        popw(4);
-      }
-      L16(-8) = ax;
-      (void)TextOut(L16(-0x10), (int16_t)(uint16_t)(L16(-0xa) + 4), (int16_t)di, dsfp(0x5866), (int16_t)L16(-8));
-      (void)SetTextColor(L16(-0x10), drd32(0x4ac0));
-      OffsetRect(bpfp(-0x1a), 0, (int16_t)(drd16(0x267a) + 4));
-      di = (uint16_t)(di + drd16(0x267a) + 4);
-      L16(-4) = (uint16_t)(L16(-4) + 2);
-      si = (uint16_t)(si + 1);
-    } while ((int16_t)si < (int16_t)drd16(0x0078));
-  }
-  {
-    pushw((uint16_t)(drd16(0x0082) + 0x0961));
-    ax = (uint16_t)_wsprintf(dsfp(0x5866), dsfp(drd16(0x016a)), MK_FP(rt_ss, rt_sp));
-    popw(1);
-    (void)ax;
-  }
-  SetWindowText(GetDlgItem(hwnd, 0x07e0), dsfp(0x5866));
-  {
-    const uint32_t elapsed = GetTickCount() - drd32(0x0192);
-    L32(-4) = elapsed / 1000u;
-  }
-  if (L32(-4) < 0x3c) {
-    pushw((uint16_t)L32(-4));
-    ax = CALL16(string_by_number, 0x02e4);
-    (void)_wsprintf(dsfp(0x5866), dsfp(ax), MK_FP(rt_ss, rt_sp));
-    popw(1);
-  } else {
-    const uint32_t mins = L32(-4) / 0x3cu;
-    si = (uint16_t)mins;
-    {
-      const uint16_t prod = (uint16_t)(si * 0x3c);
-      const uint32_t t = L32(-4) - prod;
-      L32(-4) = t;
-    }
-    if (si < 0x3c) {
-      pushw(L16(-4));
-      pushw(si);
-      ax = CALL16(string_by_number, 0x02e5);
-      (void)_wsprintf(dsfp(0x5866), dsfp(ax), MK_FP(rt_ss, rt_sp));
-      popw(2);
-    } else {
-      di = (uint16_t)(si / 0x3c);
-      si = (uint16_t)(si + (uint16_t)(di * (uint16_t)-0x3c));
-      if (di < 0x18) {
-        pushw(L16(-4));
-        pushw(si);
-        pushw(di);
-        ax = CALL16(string_by_number, 0x02e6);
-        (void)_wsprintf(dsfp(0x5866), dsfp(ax), MK_FP(rt_ss, rt_sp));
-        popw(3);
-      } else {
-        L16(-6) = (uint16_t)(di / 0x18);
-        di = (uint16_t)(di + (uint16_t)(L16(-6) * (uint16_t)-0x18));
-        pushw(L16(-4));
-        pushw(si);
-        pushw(di);
-        pushw(L16(-6));
-        ax = CALL16(string_by_number, 0x02e7);
-        (void)_wsprintf(dsfp(0x5866), dsfp(ax), MK_FP(rt_ss, rt_sp));
-        popw(4);
-      }
-    }
-  }
-  SetWindowText(GetDlgItem(hwnd, 0x07e1), dsfp(0x5866));
-  (void)SetBkMode(L16(-0x10), (int16_t)L16(-0x12));
-  (void)SetBkColor(L16(-0x10), L32(-0xe));
-  if (hdc == 0) (void)ReleaseDC(hwnd, L16(-0x10));
+  print_int(ds_far(DS_TEXT_BUFFER), g_fmt_int, (uint16_t)(g_current_turn + NEXT_YEAR));
+  SetWindowText(GetDlgItem(hwnd, ID_YEAR), ds_far(DS_TEXT_BUFFER));
+  print_time_since_last_turn();
+  SetWindowText(GetDlgItem(hwnd, ID_TIME), ds_far(DS_TEXT_BUFFER));
+  SetBkMode(dc, old_mode);
+  SetBkColor(dc, old_color);
+  if (hdc == 0) ReleaseDC(hwnd, dc);
   FRAME_LEAVE();
 }
 
-/* 4:0x467c HOSTMODEDIALOG (Ghidra HOSTMODEDIALOG), 1648 bytes. ENTER 0x42,0; PUSH DI; PUSH SI. FAR PASCAL (hwnd [BP+0xE], msg
- * [BP+0xC], wParam [BP+0xA], lParam [BP+6]), returns AX only (DX is left over). The dialog procedure of the host-mode dialog
- * (template 0x73) of 4:0x4090: the list of the DS:0x78 players with their turn-file state (4:0x4580, 4:0x41f8):
- *   WM_DESTROY (2) kills the timer DS:0x162; WM_PAINT (0xf) paints the list; WM_ERASEBKGND (0x14) the background; WM_CTLCOLOR
- *   (0x19) DS:0x253a / brush DS:0x10; WM_SETCURSOR (0x20), WM_LBUTTONDOWN (0x201) and WM_RBUTTONDOWN (0x204) hit-test the list
- *   row under the cursor (rows 0x30 + n * (h + 4)) and a pop-up of three items (ids 0x3a98 + n: computer/human, "off") sets the
- *   player's state bits in the row (+6 / +7) and asks 14:0x54ea; WM_INITDIALOG (0x110) fills the texts and starts the 10 s timer
- *   (id 0xd) then runs the WM_TIMER (0x113) code: 4:0x4580 and 4:0x41f8; WM_COMMAND (0x111): 0x407 (Go: the
- *   countdown question when Shift / Control is held), 2 (cancel), 0x408 (-1: ends with the players still to play), 0x7df (8:0xb49e
- *   dialog 0x8d), 0x405 (the options dialog 4:0x4cec, template 0x402), 0x76 (help). */
+/* The controls of the host mode dialog, and what it answers. */
+enum { ID_AUTO_OPTIONS = 1029, ID_GENERATE_NOW = 1031, ID_AUTO_GENERATE = 1032, ID_HOST_GAME_NAME, ID_HOST_FILE_NAME, ID_HOST_PASSWORD = 2015 };
+enum { HOST_POINT_AT = -12, HOST_CLIENT_AT = -20, HOST_MESSAGE_AT = -38, HOST_PAINT_AT = -52 };
+
+/* Turns can be generated automatically unless one of the flags forbids it. The two words are set when the program starts. */
+static void enable_auto_generate(uint16_t hwnd, uint8_t forbidden_by) {
+  enable_control(hwnd, ID_AUTO_GENERATE, (g_ui_flags_c_maybe & forbidden_by) == 0 && (g_host_pending_a_maybe != 0 || g_host_pending_b_maybe != 0));
+}
+static void refresh_list(uint16_t hwnd) {
+  CALL(refresh_turn_states);
+  CALL(paint_host_player_list, hwnd, 0);
+}
+
+/* The player whose button is under the mouse, or NO_PLAYER. The point is left in the frame. */
+static uint16_t player_under_mouse(uint16_t hwnd) {
+  GetCursorPos(bp_far(HOST_POINT_AT));
+  ScreenToClient(hwnd, bp_far(HOST_POINT_AT));
+  int16_t x = BP_LOCAL(int16_ua, HOST_POINT_AT), y = BP_LOCAL(int16_ua, HOST_POINT_AT + 2);
+  if (x < LIST_LEFT || x >= (int16_t)(g_text_line_height + LIST_LEFT + 1) || y < LIST_TOP) return NO_PLAYER;
+  int16_t row_height = (int16_t)list_row_height(), below_top = (int16_t)(y - LIST_TOP);
+  int16_t player = idiv16(below_top, row_height);
+  if (player >= (int16_t)g_player_count || imod16(below_top, row_height) >= (int16_t)(g_text_line_height + 1)) return NO_PLAYER;
+  return (uint16_t)player;
+}
+
+/* Who plays for a player: the texts are PLAYED_BY_TEXTS + n. */
+enum { PLAYED_BY_HUMAN, PLAYED_BY_COMPUTER, PLAYED_BY_NOBODY, PLAYED_BY_TEXTS = 521, KIND_NOBODY = 224 /* the kind of computer player */ };
+static uint16_t played_by(uint16_t player) {
+  if (!is_computer(player)) return PLAYED_BY_HUMAN;
+  return (player_row(player)->status_flags & KIND_NOBODY) == KIND_NOBODY ? PLAYED_BY_NOBODY : PLAYED_BY_COMPUTER;
+}
+/* The choice of a pop-up menu, whose command is still in the queue; 0xffff = nothing. */
+static uint16_t chosen_item(uint16_t hwnd) {
+  if (PeekMessage(bp_far(HOST_MESSAGE_AT), hwnd, WM_COMMAND, WM_COMMAND, PM_NOYIELD) == 0) return 0xffff;
+  uint16_t id = BP_LOCAL(MSG16, HOST_MESSAGE_AT).wParam;
+  return id >= IDM_RECENT_FILE_FIRST && id <= IDM_RECENT_FILE_LAST ? (uint16_t)(id - IDM_RECENT_FILE_FIRST) : 0xffff;
+}
+/* Let the host say who plays for a player: a person can go on holiday and come back. A player who was made for the computer stays with it. */
+static void change_player(uint16_t hwnd, uint16_t player, bool left_button) {
+  uint16_t old = played_by(player), menu = CreatePopupMenu();
+  g_recent_file_slot = 0xffff;
+  for (uint16_t n = PLAYED_BY_HUMAN; n <= PLAYED_BY_NOBODY; n++) {
+    load_value((uint16_t)(PLAYED_BY_TEXTS + n));
+    bool is_possible = (n == PLAYED_BY_COMPUTER) == (old == PLAYED_BY_COMPUTER);
+    AppendMenu(menu, (uint16_t)((n == old ? MF_CHECKED : 0) | (is_possible ? 0 : MF_GRAYED | MF_DISABLED)), (uint16_t)(IDM_RECENT_FILE_FIRST + n),
+               ds_far(DS_TEXT_BUFFER));
+  }
+  ClientToScreen(hwnd, bp_far(HOST_POINT_AT));
+  TrackPopupMenu(menu, (left_button ? 0 : TPM_RIGHTBUTTON) | TPM_CENTERALIGN, BP_LOCAL(int16_ua, HOST_POINT_AT), BP_LOCAL(int16_ua, HOST_POINT_AT + 2), 0, hwnd, 0);
+  DestroyMenu(menu);
+  uint16_t chosen = chosen_item(hwnd);
+  if (chosen == 0xffff || chosen == old) return;
+  struct Player *row = player_row(player);
+  row->status_flags = with_bits(row->status_flags, PLAYER_STATUS_COMPUTER, (int16_t)chosen > 0);
+  if (chosen == PLAYED_BY_NOBODY) row->status_flags |= KIND_NOBODY;
+  row->password = ~row->password; /* nobody can open the turn */
+  CALL(change_file_mark, TURN_FILE, player, MARK_COMPUTER, chosen != PLAYED_BY_HUMAN);
+  CALL(change_file_mark, HOST_FILE, player, MARK_COMPUTER, chosen != PLAYED_BY_HUMAN);
+  g_ui_flags_b_maybe &= (uint8_t)~UIB_COMPUTERS_DONE;
+  g_host_timer_busy = 1;
+  CALL(refresh_turn_states);
+  enable_auto_generate(hwnd, UIC_NO_PEOPLE);
+  CALL(paint_host_player_list, hwnd, 0);
+  g_host_timer_busy = 0;
+}
+
+static void start_host_dialog(uint16_t hwnd) {
+  enum { TEN_SECONDS = 10000 };
+  bool may_write = (g_ui_flags_c_maybe & UIC_WRITE_PROTECTED) == 0;
+  CALL(window_place, hwnd, DS_HOST_PLACE, 1);
+  SetWindowText(GetDlgItem(hwnd, ID_HOST_GAME_NAME), ds_far(DS_GAME_NAME));
+  SetWindowText(GetDlgItem(hwnd, ID_HOST_FILE_NAME), ds_far(DS_GAME_FILE_NAME));
+  enable_auto_generate(hwnd, UIC_WRITE_PROTECTED);
+  enable_control(hwnd, ID_GENERATE_NOW, may_write);
+  enable_control(hwnd, ID_HOST_PASSWORD, may_write);
+  g_timer_id = SetTimer(hwnd, TIMER_HOST, TEN_SECONDS, 0);
+}
+static void look_at_turns(uint16_t hwnd) {
+  if (g_host_timer_busy != 0) return;
+  g_host_timer_busy = 1;
+  refresh_list(hwnd);
+  g_host_timer_busy = 0;
+}
+/* Shift and Control ask for more turns than one. False when the host thinks better of it. */
+static bool may_generate(void) {
+  enum { NOT_ALL_TURNED_IN = 612, FEW = 10, MANY = 100, MOST = 1000 };
+  if (is_down(VK_SHIFT)) g_turns_to_generate = is_down(VK_CONTROL) ? MOST : FEW;
+  else g_turns_to_generate = is_down(VK_CONTROL) ? MANY : 0;
+  if (g_turns_to_generate == 0) {
+    return CALL16(refresh_turn_states) == 0 || CALL16(show_message, NOT_ALL_TURNED_IN, MB_SYSTEMMODAL | MB_ICONQUESTION | MB_YESNO) == IDYES;
+  }
+  if (may_force_turns(DS_HOST_FORCE_CAPTION)) return true;
+  g_turns_to_generate = 0;
+  return false;
+}
+/* End the dialog; its answer is 1 = generate, 0 = cancel, -1 = generate automatically. */
+static void end_host_dialog(uint16_t hwnd, uint16_t id) {
+  CALL(window_place, hwnd, DS_HOST_PLACE, 0);
+  EndDialog(hwnd, id == IDCANCEL ? 0 : id == ID_AUTO_GENERATE ? -1 : 1);
+  if (id == ID_AUTO_GENERATE) CALL(run_computer_player_turns);
+  else if (id == IDCANCEL && (g_ui_flags_e_maybe & UIE_FOR_HOST) != 0) PostQuitMessage((int16_t)g_quit_exit_code);
+}
+static uint16_t host_command(uint16_t hwnd, uint16_t id) {
+  uint16_t answer;
+  switch (id) {
+    case ID_GENERATE_NOW:
+      if (!may_generate()) return 1;
+      /* fall through */
+    case IDCANCEL:
+    case ID_AUTO_GENERATE: end_host_dialog(hwnd, id); return 1;
+    case ID_HOST_PASSWORD:
+      if (CALL16(ask_password) == 0) return 0;
+      answer = run_dialog((uint32_t)FN_NEWPASSWORDDLG, IDD_CHANGE_PASSWORD, hwnd);
+      SetFocus(hwnd);
+      return answer;
+    case ID_AUTO_OPTIONS:
+      answer = run_dialog((uint32_t)FN_HOSTOPTIONSDIALOG, IDD_AUTO_GENERATE, hwnd);
+      SetFocus(hwnd);
+      if (answer != 0 && (g_ui_flags_c_maybe & UIC_WRITE_PROTECTED) == 0) enable_auto_generate(hwnd, UIC_NO_PEOPLE);
+      return answer;
+    case ID_HELP: show_host_help(hwnd); return 1;
+    default: return 0;
+  }
+}
+
+/* HOSTMODEDIALOG: the dialog in which the host sees who has turned in, says who plays for a player, and has the next turn generated.
+ * Tag: 4:0x467c HOSTMODEDIALOG, FAR PASCAL (window, message, wParam, lParam); AX = 1 when the message was used, the brush of the controls, or the answer of
+ * a dialog that was opened. */
 DECOMP(4, 0x467c, HOSTMODEDIALOG, FAR_PASCAL)
 uint16_t HOSTMODEDIALOG(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lParam)
 {
-  FRAME_ENTER_REGS(0x42, 2);
-  uint16_t si, di, ax, cx;
+  enum { FRAME = 66 };
+  FRAME_ENTER_REGS(FRAME, 2);
   (void)lParam;
-  si = msg;
-  if (si == 0x20) goto L4788;
-  if (si > 0x20) {
-    if (si == 0x110) goto L49f0;
-    if (si == 0x111) goto L4ad6;
-    if (si == 0x113) goto L4aa0;
-    if (si == 0x201) goto L4788;
-    if (si == 0x204) goto L4788;
-    goto L4ce4;
-  }
-  if (si == 0x19) goto L4772;
-  if (si > 0x19) goto L4ce4;
-  if ((uint8_t)si == 2) goto L46d0;
-  if ((uint8_t)si == 0x0f) goto L46e6;
-  if ((uint8_t)si == 0x14) goto L4750;
-  goto L4ce4;
-
-L46d0:
-  (void)KillTimer(hwnd, drd16(0x0162));
-  dwr16(0x0162, 0);
-  goto L4ce4;
-L46e6:
-  si = hwnd;
-  L16(-2) = BeginPaint(si, bpfp(-0x34));
-  if (drd32(0x0192) == 0) (void)call4(0x4580, NULL, 0);
-  if ((drd8(0x0792) & 0x20) == 0) {
-    if ((drd8(0x0792) & 0x10) == 0 && (drd16(0x416c) != 0 || drd16(0x416a) != 0))
-      di = 1;
-    else
-      di = 0;
-    (void)EnableWindow(GetDlgItem(si, 0x0408), di);
-  }
-  {
-    const uint16_t a[2] = {si, L16(-2)};
-    (void)call4(0x41f8, a, 2);
-  }
-  EndPaint(si, bpfp(-0x34));
-  goto L4acc;
-L4750:
-  GetClientRect(hwnd, bpfp(-0x14));
-  (void)FillRect(wParam, bpfp(-0x14), drd16(0x0010));
-  goto L4acc;
-L4772:
-  (void)SetBkColor(wParam, drd32(0x253a));
-  ax = drd16(0x0010);
-  FRAME_LEAVE();
-  return ax;
-L4788:
-  GetCursorPos(bpfp(-0xc));
-  ScreenToClient(hwnd, bpfp(-0xc));
-  if ((int16_t)L16(-0xc) < 6) goto L4ce4;
-  if ((int16_t)(uint16_t)(drd16(0x267a) + 7) <= (int16_t)L16(-0xc)) goto L4ce4;
-  if ((int16_t)L16(-0xa) < 0x30) goto L4ce4;
-  {
-    uint16_t q, r;
-    idiv16_cwd((uint16_t)(L16(-0xa) - 0x30), (uint16_t)(drd16(0x267a) + 4), &q, &r);
-    di = q;
-    if ((int16_t)di >= (int16_t)drd16(0x0078)) goto L4ce4;
-    idiv16_cwd((uint16_t)(L16(-0xa) - 0x30), (uint16_t)(drd16(0x267a) + 4), &q, &r);
-    if ((int16_t)r >= (int16_t)(uint16_t)(drd16(0x267a) + 1)) goto L4ce4;
-  }
-  if (si == 0x20) {
-    (void)SetCursor(drd16(0x5442));
-    goto L4acc;
-  }
-  {
-    const uint16_t row = (uint16_t)(di * 0xc0);
-    L16(-0x36) = row;
-    if ((drd8((uint16_t)(row + 0x5a6b)) & 2) != 0)
-      ax = (uint8_t)(drd8((uint16_t)(row + 0x5a6b)) & 0xe0) == 0xe0 ? 2 : 1;
-    else
-      ax = 0;
-    L16(-6) = ax;
-    L16(-8) = CreatePopupMenu();
-    dwr16(0x4c84, 0xffff);
-    si = 0;
-    L16(-4) = di;
-    do {
-      (void)CALL(load_string_near, (uint16_t)(si + 0x0209), 0x5866);
-      {
-        const uint16_t b = drd8((uint16_t)(L16(-0x36) + 0x5a6b));
-        if (si == 1)
-          L16(-2) = ((b & 2) == 0 || (uint8_t)(b & 0xe0) == 0xe0) ? 3 : 0;
-        else
-          L16(-2) = ((b & 2) != 0 && (uint8_t)(b & 0xe0) != 0xe0) ? 3 : 0;
+  uint16_t answer = 0, dc, player;
+  switch (msg) {
+    case WM_DESTROY:
+      KillTimer(hwnd, g_timer_id);
+      g_timer_id = 0;
+      break;
+    case WM_PAINT:
+      dc = BeginPaint(hwnd, bp_far(HOST_PAINT_AT));
+      if (g_tick_stamp == 0) CALL(refresh_turn_states);
+      if ((g_ui_flags_c_maybe & UIC_WRITE_PROTECTED) == 0) enable_auto_generate(hwnd, UIC_NO_PEOPLE);
+      CALL(paint_host_player_list, hwnd, dc);
+      EndPaint(hwnd, bp_far(HOST_PAINT_AT));
+      answer = 1;
+      break;
+    case WM_ERASEBKGND:
+      paint_background(hwnd, wParam, HOST_CLIENT_AT);
+      answer = 1;
+      break;
+    case WM_CTLCOLOR: answer = color_control(wParam); break;
+    case WM_SETCURSOR:
+    case WM_LBUTTONDOWN:
+    case WM_RBUTTONDOWN:
+      player = player_under_mouse(hwnd);
+      if (player == NO_PLAYER) break;
+      if (msg == WM_SETCURSOR) {
+        SetCursor(g_cursor_hot_spot);
+        answer = 1;
+      } else {
+        change_player(hwnd, player, msg == WM_LBUTTONDOWN);
       }
-      (void)AppendMenu(L16(-8), (uint16_t)((L16(-6) == si ? 8 : 0) | L16(-2)), (uint16_t)(si + 0x3a98), dsfp(0x5866));
-      si = (uint16_t)(si + 1);
-    } while ((int16_t)si < 3);
+      break;
+    case WM_INITDIALOG:
+      start_host_dialog(hwnd);
+      look_at_turns(hwnd);
+      answer = 1;
+      break;
+    case WM_TIMER: look_at_turns(hwnd); break;
+    case WM_COMMAND: answer = host_command(hwnd, wParam); break;
+    default: break;
   }
-  si = L16(-8);
-  ClientToScreen(hwnd, bpfp(-0xc));
-  L16(-0x38) = si;
-  ax = msg == 0x201 ? 0 : 2;
-  (void)TrackPopupMenu(si, (uint16_t)(ax | 4), (int16_t)L16(-0xc), (int16_t)L16(-0xa), 0, hwnd, 0);
-  (void)DestroyMenu(L16(-0x38));
-  L16(-2) = 0xffff;
-  if (PeekMessage(bpfp(-0x26), hwnd, 0x0111, 0x0111, 2) != 0 && L16(-0x22) >= 0x3a98) {
-    si = L16(-2);
-    if (L16(-0x22) < 0x3afc) si = (uint16_t)(L16(-0x22) - 0x3a98);
-  } else {
-    si = L16(-2);
-  }
-  if (si == 0xffff) goto L4ce4;
-  if (L16(-6) == si) goto L4ce4;
-  {
-    const uint16_t row = L16(-0x36);
-    ax = (int16_t)si > 0 ? 1 : 0;
-    ax = (uint16_t)(ax << 9);
-    {
-      uint8_t ah = (uint8_t)((ax >> 8) ^ drd8((uint16_t)(row + 0x5a6b)));
-      ax = (uint16_t)(((uint16_t)ah << 8 | (ax & 0xff)) & 0x0200);
-    }
-    dwr16((uint16_t)(row + 0x5a6a), (uint16_t)(drd16((uint16_t)(row + 0x5a6a)) ^ ax));
-    if (si == 2) dwr8((uint16_t)(row + 0x5a6b), (uint8_t)(drd8((uint16_t)(row + 0x5a6b)) | 0xe0));
-    dwr16((uint16_t)(row + 0x5a70), (uint16_t)~drd16((uint16_t)(row + 0x5a70)));
-    dwr16((uint16_t)(row + 0x5a72), (uint16_t)~drd16((uint16_t)(row + 0x5a72)));
-  }
-  ax = si != 0 ? 1 : 0;
-  L16(-0x3a) = ax;
-  CALL(change_file_mark, 3, di, 8, ax);
-  CALL(change_file_mark, 2, di, 8, L16(-0x3a));
-  dwr8(0x0791, (uint8_t)(drd8(0x0791) & 0xfb));
-  dwr16(0x03c0, 1);
-  (void)call4(0x4580, NULL, 0);
-  if ((drd8(0x0792) & 0x10) == 0 && (drd16(0x416c) != 0 || drd16(0x416a) != 0))
-    si = 1;
-  else
-    si = 0;
-  (void)EnableWindow(GetDlgItem(hwnd, 0x0408), si);
-  {
-    const uint16_t a[2] = {hwnd, 0};
-    (void)call4(0x41f8, a, 2);
-  }
-  dwr16(0x03c0, 0);
-  goto L4ce4;
-L49f0:
-  si = hwnd;
-  CALL(window_place, si, 0x03c2, 1);
-  SetWindowText(GetDlgItem(si, 0x0409), dsfp(0x0090));
-  SetWindowText(GetDlgItem(si, 0x040a), dsfp(0x5764));
-  if ((drd8(0x0792) & 0x20) == 0 && (drd16(0x416c) != 0 || drd16(0x416a) != 0))
-    di = 1;
-  else
-    di = 0;
-  (void)EnableWindow(GetDlgItem(si, 0x0408), di);
-  (void)EnableWindow(GetDlgItem(si, 0x0407), (drd8(0x0792) & 0x20) == 0 ? 1 : 0);
-  (void)EnableWindow(GetDlgItem(si, 0x07df), (drd8(0x0792) & 0x20) == 0 ? 1 : 0);
-  ax = SetTimer(si, 0x000d, 0x2710, 0);
-  dwr16(0x0162, ax);
-L4aa0:
-  if (drd16(0x03c0) == 0) {
-    dwr16(0x03c0, 1);
-    (void)call4(0x4580, NULL, 0);
-    {
-      const uint16_t a[2] = {hwnd, 0};
-      (void)call4(0x41f8, a, 2);
-    }
-    dwr16(0x03c0, 0);
-  }
-  if (msg == 0x113) goto L4ce4;
-L4acc:
   FRAME_LEAVE();
-  return 1;
-L4ad6:
-  si = wParam;
-  if (si == 0x407 || si == 2 || si == 0x408) goto L4bea;
-  if (si == 0x07df) {
-    if (CALL16(ask_password) == 0) goto L4ce4;
-    {
-      uint32_t pi = MakeProcInstance(MK_FP(SEG_SEL(8), 0xb49e), drd16(0x54f4));
-      L16(-0x3e) = (uint16_t)pi;
-      L16(-0x3c) = (uint16_t)(pi >> 16);
-      di = (uint16_t)DialogBox(drd16(0x54f4), 0x0000008du, hwnd, pi);
-      FreeProcInstance(pi);
-    }
-    (void)SetFocus(hwnd);
-    goto L4b40;
+  return answer;
+}
+
+/* ---- the ini file ---- */
+
+/* The sections and keys of the ini file, by the numbers of their texts. */
+enum {
+  INI_WINDOWS = 144, INI_FILE_NAME, INI_MISC, INI_ZIP_ORDERS, INI_MAIN, INI_SHIP_TILES, INI_PLANET_TILES, INI_SCAN_ZOOM, INI_SELECTION, INI_FILES, INI_WAIT,
+  INI_FILE_1, INI_TURN, INI_SCAN_MODE, INI_SCAN_FILTER, INI_SCAN_ENEMY_FILTER, INI_SCAN_MINES, INI_SCAN_RADAR, INI_MINERAL_SCALE, INI_LAYOUT, INI_SERIAL,
+  INI_STYLE_1_WIDTH, INI_STYLE_1_HEIGHT, INI_STYLE_1_HEIGHT_2, INI_STYLE_2_WIDTH, INI_STYLE_2_HEIGHT, INI_STYLE_2_HEIGHT_2, INI_TOOLBAR, INI_GAME_ID,
+  INI_RESOLUTION, INI_PLANET_REPORT_PLACE = 177, INI_FLEET_REPORT_PLACE, INI_OTHER_FLEET_REPORT_PLACE, INI_BATTLE_REPORT_PLACE, INI_REPORT_COLUMNS,
+  INI_REPORT_CHART = 189, INI_HISTORY_DAY = 191, INI_BATTLE_SPEED, INI_MESSAGE = 200
+};
+/* The places in the frame of save_settings, and the string "%d" there. */
+enum { INI_FILE_AT = -64, INI_SECTION_AT = -48, INI_KEY_AT = -32, INI_FORMAT_AT = -16 };
+
+static void open_section(uint16_t section) { CALL(load_string_near, section, bp_near(INI_SECTION_AT)); }
+static void take_key(uint16_t key) { CALL(load_string_near, key, bp_near(INI_KEY_AT)); }
+/* Write what is in the text buffer. */
+static void put_text(void) { WritePrivateProfileString(bp_far(INI_SECTION_AT), bp_far(INI_KEY_AT), ds_far(DS_TEXT_BUFFER), bp_far(INI_FILE_AT)); }
+static void put_formatted(uint16_t key, uint32_t format, uint16_t value) {
+  take_key(key);
+  PRINT(ds_far(DS_TEXT_BUFFER), format, value);
+  put_text();
+}
+static void put_number(uint16_t key, uint16_t value) { put_formatted(key, bp_far(INI_FORMAT_AT), value); }
+static void put_int(uint16_t key, uint16_t value) { put_formatted(key, ds_far(g_fmt_int), value); }
+static void put_view_number(uint16_t key, uint16_t value) {
+  enum { DECIMAL = 10 };
+  CALL(crt_itoa, value, DS_TEXT_BUFFER, DECIMAL);
+  take_key(key);
+  put_text();
+}
+/* The place of the window of a report. */
+static void put_report_place(uint16_t key, uint16_t report_at) {
+  const struct Report *report = &NEAR_AT(struct Report, report_at);
+  take_key(key);
+  PRINT_TEXT(WINDOW_STATE_FORMAT, MAXIMIZED, (uint16_t)report->x, (uint16_t)report->y, (uint16_t)(report->x + report->width),
+             (uint16_t)(report->y + report->height));
+  put_text();
+}
+
+/* The tiles of a pane: a letter for each, large when it is open, and a star where the next column starts.
+ * The result is the address of the flags of the last tile that started a column, which is left in the frame. */
+static uint16_t put_tiles(uint16_t key, uint16_t tiles, uint16_t count) {
+  enum { FLAGS = 10, PICTURE_SHIFT = 3, PICTURE = 15 };
+  take_key(key);
+  uint16_t out = DS_TEXT_BUFFER, column = 0, last_start = (uint16_t)(tiles + FLAGS);
+  for (uint16_t i = 0; i < count; i++) {
+    uint16_t at = (uint16_t)(tiles + i * sizeof(struct PaneTile)), flags = NEAR_AT(struct PaneTile, at).flags;
+    if ((flags & TILE_COLUMN) > column) last_start = (uint16_t)(at + FLAGS);
+    for (; column < (flags & TILE_COLUMN); column++) NEAR_AT(uint8_t, out++) = '*';
+    NEAR_AT(uint8_t, out++) = (uint8_t)(((flags & TILE_OPEN) != 0 ? 'A' : 'a') + ((flags >> PICTURE_SHIFT) & PICTURE));
   }
-  if (si == 0x405) {
-    {
-      uint32_t pi = MakeProcInstance((uint32_t)FN_HOSTOPTIONSDIALOG, drd16(0x54f4));
-      L16(-0x42) = (uint16_t)pi;
-      L16(-0x40) = (uint16_t)(pi >> 16);
-      di = (uint16_t)DialogBox(drd16(0x54f4), 0x00000402u, hwnd, pi);
-      FreeProcInstance(pi);
-    }
-    (void)SetFocus(hwnd);
-    if (di == 0) goto L4b40;
-    if ((drd8(0x0792) & 0x20) != 0) goto L4b40;
-    if ((drd8(0x0792) & 0x10) == 0 && (drd16(0x416c) != 0 || drd16(0x416a) != 0))
-      si = 1;
-    else
-      si = 0;
-    (void)EnableWindow(GetDlgItem(hwnd, 0x0408), si);
-    goto L4b40;
+  NEAR_AT(uint8_t, out) = 0;
+  put_text();
+  return last_start;
+}
+
+/* What is selected: a letter for its kind, one for the player, and its number. For a kind without a letter the original writes a byte of the frame. */
+static void put_selection(uint8_t never_set) {
+  enum { SELECTION_FORMAT = 781 /* "%c%c%d" */, KIND_NOTHING = 0, KIND_EMPTY_SPACE = 4 };
+  uint8_t kind = never_set;
+  if (g_selection_kind_maybe == KIND_NOTHING) kind = 'N';
+  else if (g_selection_kind_maybe == KIND_PLANET) kind = 'P';
+  else if (g_selection_kind_maybe == KIND_FLEET) kind = 'S';
+  else if (g_selection_kind_maybe == KIND_EMPTY_SPACE) kind = 'E';
+  take_key(INI_SELECTION);
+  PRINT_TEXT(SELECTION_FORMAT, (uint16_t)(int8_t)kind, (uint16_t)(int8_t)(g_current_player + 'B'), g_selected_object_id_maybe);
+  put_text();
+}
+
+/* The columns that each report shows and how it is sorted. */
+static void put_reports(void) {
+  enum { ASCENDING = 256 };
+  for (uint16_t n = REPORT_PLANETS; n <= REPORT_BATTLES; n++) {
+    const struct Report *report = &NEAR_AT(struct Report, DS_PLANET_REPORT + n * sizeof(struct Report));
+    put_int((uint16_t)(INI_REPORT_COLUMNS + 2 * n), (uint16_t)report->shown_columns);
+    put_int((uint16_t)(INI_REPORT_COLUMNS + 2 * n + 1), (uint16_t)(report->sort_column | (report->ascending != 0 ? ASCENDING : 0)));
   }
-  if (si != 0x76) goto L4ce4;
-  (void)WinHelp(hwnd, dsfp(drd16(0x010a)), 1, 0x440);
-  goto L4acc;
-L4b40:
-  FRAME_LEAVE();
-  return di;
-L4bea:
-  if (si == 0x407) {
-    if ((int16_t)GetAsyncKeyState(0x10) < 0) {
-      if ((int16_t)GetAsyncKeyState(0x11) < 0)
-        ax = 0x03e8;
-      else
-        ax = 0x000a;
-    } else if ((int16_t)GetAsyncKeyState(0x11) < 0) {
-      ax = 0x0064;
+  put_int(INI_REPORT_CHART, g_report_flags_maybe & REPORT_CHART_MASK);
+}
+
+/* The ready-made orders and production queues: each half byte is a letter from 'a'. */
+static uint8_t letter(uint16_t value) { return (uint8_t)(value + 'a'); }
+static void add_half_byte(uint16_t *out, uint16_t word, uint16_t shift) {
+  enum { HALF_BYTE = 15 };
+  NEAR_AT(uint8_t, (*out)++) = letter((word >> shift) & HALF_BYTE);
+}
+/* The key is the name of the section with, for a queue, a P, and the number of the entry. */
+static void make_zip_key(bool is_queue, uint16_t n) {
+  uint8_t *key = LIN(bp_far(INI_KEY_AT));
+  strcpy((void *)key, LIN(bp_far(INI_SECTION_AT)));
+  key += strlen((const void *)key);
+  if (is_queue) *key++ = 'P';
+  key[0] = (uint8_t)('1' + n);
+  key[1] = 0;
+}
+static void put_zip_orders(void) {
+  enum { ORDERS = 5 };
+  open_section(INI_ZIP_ORDERS);
+  for (uint16_t n = 0; n < ZIP_ORDER_SETS; n++) {
+    const struct ZipOrderSet *set = &NEAR_AT(struct ZipOrderSet, DS_ZIP_ORDER_SETS + n * sizeof(struct ZipOrderSet));
+    make_zip_key(false, n);
+    uint16_t out = DS_TEXT_BUFFER;
+    if (set->in_use != 0) {
+      for (uint16_t i = 0; i < ORDERS; i++) {
+        add_half_byte(&out, set->orders[i], 12);
+        add_half_byte(&out, set->orders[i], 0);
+        add_half_byte(&out, set->orders[i], 4);
+        add_half_byte(&out, set->orders[i], 8);
+      }
+      strcpy(LINN(out), (const void *)set->name);
     } else {
-      ax = 0;
+      NEAR_AT(uint8_t, out) = 0;
     }
-    dwr16(0x0378, ax);
-    if (ax != 0) {
-      pushw(ax);
-      ax = CALL16(string_by_number, 0x0520);
-      (void)_wsprintf(dsfp(0x5866), dsfp(ax), MK_FP(rt_ss, rt_sp));
-      popw(1);
-      if (MessageBox(GetFocus(), dsfp(0x5866), dsfp(0x03c6), 0x2034) != 6) {
-        dwr16(0x0378, 0);
-        goto L4acc;
+    put_text();
+  }
+}
+static void put_zip_queues(void) {
+  enum { QUEUES = 5 /* the last one is the default */ };
+  for (uint16_t n = 0; n < QUEUES; n++) {
+    const struct ZipPreset *queue = &NEAR_AT(struct ZipPreset, DS_ZIP_PRESETS + n * sizeof(struct ZipPreset));
+    open_section(INI_ZIP_ORDERS);
+    make_zip_key(true, n);
+    uint16_t out = DS_TEXT_BUFFER;
+    if (queue->in_use != 0) {
+      NEAR_AT(uint8_t, out++) = letter(queue->kind);
+      NEAR_AT(uint8_t, out++) = letter(queue->count);
+      for (uint16_t i = 0; i < queue->count; i++) {
+        for (uint16_t shift = 0; shift < 16; shift += 4) add_half_byte(&out, queue->items[i], shift);
       }
+      strcpy(LINN(out), (const void *)queue->name);
     } else {
-      if ((uint16_t)call4(0x4580, NULL, 0) != 0) {
-        if (CALL16(show_message, 0x0264, 0x1024) != 6) goto L4acc;
-      }
+      NEAR_AT(uint8_t, out) = 0;
     }
+    put_text();
   }
-  CALL(window_place, hwnd, 0x03c2, 0);
-  if (si == 2)
-    cx = 0;
-  else if (si == 0x408)
-    cx = 0xffff;
-  else
-    cx = 1;
-  (void)EndDialog(hwnd, (int16_t)cx);
-  if (si == 0x408) {
-    (void)call4(0x39f8, NULL, 0);
-    goto L4acc;
-  }
-  if (si == 2 && (drd8(0x0794) & 4) != 0) PostQuitMessage((int16_t)drd16(0x0366));
-  goto L4acc;
-L4ce4:
-  FRAME_LEAVE();
-  return 0;
 }
 
-/* Helpers of 4:0x506c (the settings writer). The frame is the caller's: app at BP-0x30, key at BP-0x20, file at
- * BP-0x40, the "%d" format at BP-0x10. */
-static inline void ini_load(uint16_t id, int16_t bufoff)
-{
-  (void)CALL(load_string_near, id, bpoff(bufoff));
-}
-/* WritePrivateProfileString(app, key, DS:0x5866, file) */
-static inline void ini_put(void)
-{
-  (void)WritePrivateProfileString(bpfp(-0x30), bpfp(-0x20), dsfp(0x5866), bpfp(-0x40));
-}
-/* _wsprintf(DS:0x5866, ss:BP-0x10 "%d", v) */
-static inline void ini_fmt_d(uint16_t v)
-{
-  pushw(v);
-  (void)_wsprintf(dsfp(0x5866), bpfp(-0x10), MK_FP(rt_ss, rt_sp));
-  popw(1);
-}
-/* _wsprintf(DS:0x5866, DS:[0x16a], v): the format is the string a variable points to. */
-static inline void ini_fmt_var(uint16_t v)
-{
-  pushw(v);
-  (void)_wsprintf(dsfp(0x5866), dsfp(drd16(0x016a)), MK_FP(rt_ss, rt_sp));
-  popw(1);
-}
-/* The window rectangle at DS:o as (x, y, x + w, y + h) with the 8:0x8df4 format 0x30c and the letter 0x4d. */
-static inline void ini_rect(uint16_t o)
-{
-  pushw((uint16_t)(drd16((uint16_t)(o + 2)) + drd16((uint16_t)(o + 6))));
-  pushw((uint16_t)(drd16(o) + drd16((uint16_t)(o + 4))));
-  pushd(drd32(o));
-  pushw(0x004d); /* the high word of PUSH DWORD 0x4d030c; the low word is the argument of 8:0x8df4 */
-  uint16_t fmt = CALL16(string_by_number, 0x030c);
-  (void)_wsprintf(dsfp(0x5866), dsfp(fmt), MK_FP(rt_ss, rt_sp));
-  popw(5);
-}
-static inline void ini_itoa(uint16_t v)
-{
-  CALL(crt_itoa, v, 0x5866, 10);
+/* What the ini file keeps about the game that is open. */
+static void put_game(void) {
+  open_section(INI_FILES);
+  take_key(INI_WAIT);
+  NEAR_AT(uint8_t, DS_TEXT_BUFFER) = g_timer_id == 0 ? '0' : '1'; /* a bug of the original: the rest of the last number stays behind it */
+  put_text();
+  if ((g_command_line_flags_maybe & CMDLINE_ORDERS_SAVED) != 0) {
+    put_view_number(INI_TURN, g_current_turn);
+    g_command_line_flags_maybe &= (uint8_t)~CMDLINE_ORDERS_SAVED;
+  }
+  take_key(INI_FILE_1);
+  PRINT(ds_far(DS_TEXT_BUFFER), ds_far(DS_FILE_AND_PLAYER), ARG32(ds_far(DS_GAME_FILE_NAME)), (uint16_t)(g_current_player + 1));
+  put_text();
 }
 
-/* save_settings: 4:0x506c (Ghidra FUN_1018_506c, alias fn_04_506c).
- * 3371 bytes. ENTER 0x40,0; PUSH DI; PUSH SI. FAR CDECL, no arguments.
- * Saves the settings into the INI file (WritePrivateProfileString, app name 8:0x8dc0(0x90) at BP-0x30,
- * file name 0x91 at BP-0x40, the key name loaded into BP-0x20 before every write, the value text in
- * DS:0x5866): the serial encoded by 4:0x1af2, the flags, the window states (4:0x500c) and rectangles, the
- * numbers DS:0x255e, 0x2654..0x265e, the two tables at DS:0x7c2 / 0x8d6 (stars and a letter per entry), the
- * mode letter of DS:0x4b74, and (flag bits of DS:0x794) the per-game and the two tables of per-slot settings
- * (DS:0x545f stride 0x18, DS:0x2585 stride 0x28). AX is left over (the last write result or an earlier
- * value), so the function is void. When DS:0x4b74 is 3 or above 4 the mode letter at BP-1 is never set (a stale
- * stack byte is formatted). */
+/* save_settings: write the settings to the ini file.
+ * Tag: 4:0x506c FUN_1018_506c, FAR CDECL (); no result. The view, the reports and the ready-made orders are written only when they were changed. */
 DECOMP(4, 0x506c, save_settings, FAR_CDECL)
 void save_settings(void)
 {
-  FRAME_ENTER_REGS(0x40, 2);
-  uint16_t di, si, ax, cx, dx;
-  L8(-0x10) = 0x25;
-  L8(-0x0f) = 0x64;
-  L8(-0x0e) = 0;
-  ini_load(0x90, -0x30);
-  ini_load(0x91, -0x40);
-  ini_load(0xa4, -0x20);
-  {
-    const uint16_t a[4] = {(uint16_t)drd32(0x0872), (uint16_t)(drd32(0x0872) >> 16), 0x5382, 0x5866};
-    (void)call4(0x1af2, a, 4);
+  enum { FRAME = 64, FEW_COLORS = 1, SMALL_DISPLAY = 2, SIXTEEN_COLORS = 4 /* bits per pixel */ };
+  static const uint8_t number_format[] = "%d";
+  FRAME_ENTER_REGS(FRAME, 2);
+  strcpy(LIN(bp_far(INI_FORMAT_AT)), (const void *)number_format);
+  open_section(INI_WINDOWS);
+  CALL(load_string_near, INI_FILE_NAME, bp_near(INI_FILE_AT));
+  take_key(INI_SERIAL);
+  CALL(encode_serial, ARG32(g_serial_number), DS_REGISTERED_COMPUTER_ID, DS_TEXT_BUFFER);
+  put_text();
+  bool few_colors = (int16_t)g_screen_bits_per_pixel <= SIXTEEN_COLORS, small_display = (g_ui_flags_b_maybe & UIB_DISPLAY_MASK) == 0;
+  put_number(INI_RESOLUTION, (uint16_t)((few_colors ? FEW_COLORS : 0) | (small_display ? SMALL_DISPLAY : 0)));
+  take_key(INI_MAIN);
+  CALL(format_window_state, DS_TEXT_BUFFER, g_main_window);
+  put_text();
+  put_report_place(INI_FLEET_REPORT_PLACE, DS_FLEET_REPORT);
+  put_report_place(INI_OTHER_FLEET_REPORT_PLACE, DS_OTHER_FLEET_REPORT);
+  put_report_place(INI_BATTLE_REPORT_PLACE, DS_BATTLE_REPORT);
+  put_report_place(INI_PLANET_REPORT_PLACE, DS_PLANET_REPORT);
+  put_number(INI_LAYOUT, g_panel_layout_mode);
+  put_number(INI_STYLE_1_WIDTH, g_style1_width);
+  put_number(INI_STYLE_1_HEIGHT, g_style1_height);
+  put_number(INI_STYLE_1_HEIGHT_2, g_style1_height2);
+  put_number(INI_STYLE_2_WIDTH, g_style2_width);
+  put_number(INI_STYLE_2_HEIGHT, g_style2_height);
+  put_number(INI_STYLE_2_HEIGHT_2, g_style2_height2);
+  put_number(INI_TOOLBAR, (g_ui_flags_d_maybe & UID_TOOLBAR) != 0);
+  put_tiles(INI_PLANET_TILES, DS_PLANET_TILES, PLANET_TILES);
+  uint16_t never_set = put_tiles(INI_SHIP_TILES, DS_FLEET_TILES, FLEET_TILES);
+  put_selection((uint8_t)(never_set >> 8));
+  put_int(INI_MESSAGE, g_message_current_index);
+  take_key(INI_GAME_ID);
+  PRINT(ds_far(DS_TEXT_BUFFER), ds_far(DS_LONG_HEX), ARG32(g_game_id));
+  put_text();
+  take_key(INI_SCAN_ZOOM);
+  NEAR_AT(uint8_t, DS_TEXT_BUFFER) = (uint8_t)(g_zoom_preset + '5');
+  NEAR_AT(uint8_t, DS_TEXT_BUFFER + 1) = 0;
+  put_text();
+  if ((g_ui_flags_e_maybe & UIE_VIEW_CHANGED) != 0) {
+    put_view_number(INI_SCAN_MODE, g_view_flags);
+    put_view_number(INI_SCAN_FILTER, g_filter_own_designs);
+    put_view_number(INI_SCAN_ENEMY_FILTER, g_filter_enemy_classes);
+    put_view_number(INI_SCAN_MINES, g_map_set_mask);
+    put_view_number(INI_SCAN_RADAR, g_zoom_percent);
   }
-  ini_put();
-  ini_load(0xad, -0x20);
-  L16(-6) = 0;
-  if ((int16_t)drd16(0x54f6) <= 4) L16(-6) = 1;
-  if ((drd8(0x0791) & 0xc0) == 0) L8(-6) = (uint8_t)(L8(-6) | 2);
-  ini_fmt_d(L16(-6));
-  ini_put();
-  ini_load(0x94, -0x20);
-  {
-    const uint16_t a[2] = {0x5866, drd16(0x2806)};
-    (void)call4(0x500c, a, 2);
-  }
-  ini_put();
-  ini_load(0xb2, -0x20);
-  ini_rect(0x1694);
-  ini_put();
-  ini_load(0xb3, -0x20);
-  ini_rect(0x16ca);
-  ini_put();
-  ini_load(0xb4, -0x20);
-  ini_rect(0x1700);
-  ini_put();
-  ini_load(0xb1, -0x20);
-  ini_rect(0x165e);
-  ini_put();
-  {
-    static const struct { uint16_t id, var; } nums[] = {
-      {0xa3, 0x255e}, {0xa5, 0x2654}, {0xa6, 0x2656}, {0xa7, 0x2658}, {0xa8, 0x265a}, {0xa9, 0x265c}, {0xaa, 0x265e},
-    };
-    for (uint16_t k = 0; k < sizeof nums / sizeof nums[0]; k++) {
-      ini_load(nums[k].id, -0x20);
-      ini_fmt_d(drd16(nums[k].var));
-      ini_put();
-    }
-  }
-  ini_load(0xab, -0x20);
-  ini_fmt_d((uint16_t)(drd16(0x0792) >> 15));
-  ini_put();
-  /* The two tables of 6 and 7 entries (stride 0x10, flags at +0xa): a run of '*' (the count in the low 3 bits,
-   * cumulative over the entries), then a letter 'a'/'A' plus the nibble in bits 3..6. */
-  L16(-0xa) = 2;
-  di = 0x07c2;
-  L16(-8) = 6;
-  ini_load(0x96, -0x20);
-  for (;;) {
-    ax = L16(-0xa);
-    L16(-0xa) = (uint16_t)(L16(-0xa) - 1);
-    if (ax == 0) break;
-    L16(-4) = 0x5866;
-    dx = 0;
-    cx = 0;
-    ax = (uint16_t)(di + 0xa);
-    L16(-2) = ax;
-    L16(-0xc) = di;
-    di = ax;
-    while ((int16_t)L16(-8) > (int16_t)cx) {
-      if ((uint16_t)(drd8(di) & 7) > dx) {
-        si = L16(-4);
-        L16(-6) = cx;
-        L16(-2) = di;
-        do {
-          dwr8(si, 0x2a);
-          si = (uint16_t)(si + 1);
-          dx = (uint16_t)(dx + 1);
-        } while ((uint16_t)(drd8(di) & 7) > dx);
-      } else {
-        si = L16(-4);
-      }
-      dwr8(si, (drd8(di) & 0x80) == 0 ? 0x61 : 0x41);
-      ax = drd16(di);
-      di = (uint16_t)(di + 0x10);
-      dwr8(si, (uint8_t)(drd8(si) + ((ax >> 3) & 0xf)));
-      cx = (uint16_t)(cx + 1);
-      si = (uint16_t)(si + 1);
-      L16(-4) = si;
-    }
-    dwr8(L16(-4), 0);
-    ini_put();
-    ini_load(0x95, -0x20);
-    di = 0x08d6;
-    L16(-8) = 7;
-  }
-  ini_load(0x98, -0x20);
-  ax = drd16(0x4b74);
-  if (ax == 0)
-    L8(-1) = 0x4e;
-  else if (ax == 1)
-    L8(-1) = 0x50;
-  else if (ax == 2)
-    L8(-1) = 0x53;
-  else if (ax == 4)
-    L8(-1) = 0x45;
-  pushw(drd16(0x4b78));
-  pushw((uint16_t)(int16_t)(int8_t)(uint8_t)(drd8(0x014c) + 0x42));
-  pushw((uint16_t)(int16_t)(int8_t)L8(-1));
-  {
-    uint16_t fmt = CALL16(string_by_number, 0x030d);
-    (void)_wsprintf(dsfp(0x5866), dsfp(fmt), MK_FP(rt_ss, rt_sp));
-  }
-  popw(3);
-  ini_put();
-  ini_load(0xc8, -0x20);
-  ini_fmt_var(drd16(0x0ab6));
-  ini_put();
-  ini_load(0xac, -0x20);
-  pushd(drd32(0x0070));
-  (void)_wsprintf(dsfp(0x5866), dsfp(0x03cf), MK_FP(rt_ss, rt_sp));
-  popw(2);
-  ini_put();
-  ini_load(0x97, -0x20);
-  dwr8(0x5866, (uint8_t)(drd8(0x0576) + 0x35));
-  dwr8(0x5867, 0);
-  ini_put();
-  if ((drd8(0x0794) & 0x40) != 0) {
-    ini_itoa(drd16(0x055e));
-    ini_load(0x9d, -0x20);
-    ini_put();
-    ini_itoa(drd16(0x54ec));
-    ini_load(0x9e, -0x20);
-    ini_put();
-    ini_itoa(drd16(0x538e));
-    ini_load(0x9f, -0x20);
-    ini_put();
-    ini_itoa(drd16(0x4c76));
-    ini_load(0xa0, -0x20);
-    ini_put();
-    ini_itoa(drd16(0x0560));
-    ini_load(0xa1, -0x20);
-    ini_put();
-  }
-  ini_itoa(drd16(0x04c8));
-  ini_load(0xa2, -0x20);
-  ini_put();
-  if (drd16(0x014c) != 0xffff) {
-    ini_load(0x99, -0x30);
-    ini_load(0x9a, -0x20);
-    dwr8(0x5866, (uint8_t)((drd16(0x0162) == 0 ? 0 : 1) + 0x30));
-    ini_put();
-    if ((drd8(0x0795) & 1) != 0) {
-      ini_itoa(drd16(0x0082));
-      ini_load(0x9c, -0x20);
-      ini_put();
-      dwr8(0x0795, (uint8_t)(drd8(0x0795) & 0xfe));
-    }
-    ini_load(0x9b, -0x20);
-    pushw((uint16_t)(drd16(0x014c) + 1));
-    pushd(dsfp(0x5764));
-    (void)_wsprintf(dsfp(0x5866), dsfp(0x03d3), MK_FP(rt_ss, rt_sp));
-    popw(3);
-    ini_put();
-  }
-  ini_load(0x92, -0x30);
-  if ((drd8(0x0794) & 0x80) != 0) {
-    static const struct { uint16_t id, var, hi; } w[] = {
-      {0xb5, 0x164e, 0},      {0xb6, 0x1658, 0x165a}, {0xb7, 0x1684, 0},      {0xb8, 0x168e, 0x1690},
-      {0xb9, 0x16ba, 0},      {0xba, 0x16c4, 0x16c6}, {0xbb, 0x16f0, 0},      {0xbc, 0x16fa, 0x16fc},
-    };
-    for (uint16_t k = 0; k < sizeof w / sizeof w[0]; k++) {
-      ini_load(w[k].id, -0x20);
-      si = drd16(w[k].var);
-      if (w[k].hi != 0 && drd16(w[k].hi) != 0) si = (uint16_t)(si | 0x100);
-      ini_fmt_var(si);
-      ini_put();
-    }
-    ini_load(0xbd, -0x20);
-    ini_fmt_var((uint16_t)(drd8(0x0796) & 0xf));
-    ini_put();
-  }
-  ini_load(0xbf, -0x20);
-  ini_fmt_var(drd16(0x27f4));
-  ini_put();
-  ini_load(0xc0, -0x20);
-  ini_fmt_var(drd16(0x15c2));
-  ini_put();
-  if ((drd8(0x0794) & 0x10) != 0) {
-    ini_load(0x93, -0x30);
-    L16(-6) = 0;
-    L16(-2) = 0x545f;
-    do {
-      strcpy_at(rt_ss, bpoff(-0x20), bpoff(-0x30));
-      {
-        const uint16_t n = strlen_at(rt_ss, bpoff(-0x20));
-        wr8(rt_ss, (uint16_t)(bpoff(-0x20) + n), (uint8_t)(L16(-6) + 0x31));
-        wr8(rt_ss, (uint16_t)(bpoff(-0x20) + n + 1), 0);
-      }
-      const uint16_t bx = L16(-2);
-      if (drd8(bx) != 0) {
-        si = 0x5866;
-        di = (uint16_t)(bx - 0x17);
-        for (dx = 5; dx != 0; dx--) {
-          dwr8(si++, (uint8_t)(((drd16(di) >> 12) & 0xf) + 0x61));
-          dwr8(si++, (uint8_t)((drd8(di) & 0xf) + 0x61));
-          dwr8(si++, (uint8_t)(((drd16(di) >> 4) & 0xf) + 0x61));
-          dwr8(si++, (uint8_t)((drd8((uint16_t)(di + 1)) & 0xf) + 0x61));
-          di = (uint16_t)(di + 2);
-        }
-        strcpy_at(MEM_SEL_DGROUP, si, (uint16_t)(L16(-2) - 0xd));
-      } else {
-        dwr8(0x5866, 0);
-      }
-      ini_put();
-      L16(-6) = (uint16_t)(L16(-6) + 1);
-      L16(-2) = (uint16_t)(L16(-2) + 0x18);
-    } while (L16(-2) < 0x54bf);
-  }
-  if ((drd8(0x0794) & 0x20) != 0) {
-    L16(-6) = 0;
-    L16(-2) = 0x2585;
-    do {
-      ini_load(0x93, -0x30);
-      strcpy_at(rt_ss, bpoff(-0x20), bpoff(-0x30));
-      {
-        const uint16_t n = strlen_at(rt_ss, bpoff(-0x20));
-        L16(-4) = (uint16_t)(bpoff(-0x20) + n);
-        wr8(rt_ss, L16(-4), 0x50);
-        L16(-4) = (uint16_t)(L16(-4) + 1);
-        wr8(rt_ss, L16(-4), (uint8_t)(L16(-6) + 0x31));
-        wr8(rt_ss, (uint16_t)(L16(-4) + 1), 0);
-      }
-      const uint16_t bx = L16(-2);
-      if (drd8((uint16_t)(bx - 2)) != 0) {
-        dwr8(0x5866, (uint8_t)(drd8((uint16_t)(bx - 1)) + 0x61));
-        dwr8(0x5867, (uint8_t)(drd8(bx) + 0x61));
-        si = 0x5868;
-        dx = 0;
-        if (drd8(bx) != 0) {
-          di = (uint16_t)(bx + 1);
-          do {
-            dwr8(si++, (uint8_t)((drd8(di) & 0xf) + 0x61));
-            dwr8(si++, (uint8_t)(((drd16(di) >> 4) & 0xf) + 0x61));
-            dwr8(si++, (uint8_t)((drd8((uint16_t)(di + 1)) & 0xf) + 0x61));
-            dwr8(si++, (uint8_t)(((drd16(di) >> 12) & 0xf) + 0x61));
-            di = (uint16_t)(di + 2);
-            dx = (uint16_t)(dx + 1);
-          } while ((int16_t)drd8(bx) > (int16_t)dx);
-        }
-        strcpy_at(MEM_SEL_DGROUP, si, (uint16_t)(L16(-2) - 0xf));
-      } else {
-        dwr8(0x5866, 0);
-      }
-      ini_put();
-      L16(-6) = (uint16_t)(L16(-6) + 1);
-      L16(-2) = (uint16_t)(L16(-2) + 0x28);
-    } while (L16(-2) < 0x264d);
-  }
+  put_view_number(INI_MINERAL_SCALE, g_info_zoom_choice);
+  if (has_player()) put_game();
+  open_section(INI_MISC);
+  if ((g_ui_flags_e_maybe & UIE_REPORTS_CHANGED) != 0) put_reports();
+  put_int(INI_HISTORY_DAY, g_history_day);
+  put_int(INI_BATTLE_SPEED, (uint16_t)g_battle_playback_speed);
+  if ((g_ui_flags_e_maybe & UIE_ZIP_ORDERS_CHANGED) != 0) put_zip_orders();
+  if ((g_ui_flags_e_maybe & UIE_ZIP_QUEUES_CHANGED) != 0) put_zip_queues();
   FRAME_LEAVE();
 }
 
-/* (x * 3) / 2 style halving of a 16-bit product, rounded toward zero: CWD; SUB AX,DX; SAR AX,1. */
-static inline uint16_t sdiv2(uint16_t ax)
-{
-  const uint16_t dx = (int16_t)ax < 0 ? 0xffffu : 0;
-  return (uint16_t)((int16_t)(uint16_t)(ax - dx) >> 1);
+/* ---- the title window ---- */
+
+/* The buttons: their numbers are their ids and places in g_title_buttons, and TITLE_BUTTON_TEXTS + n is the text. */
+enum { TITLE_NEW, TITLE_OPEN, TITLE_CONTINUE, TITLE_EXIT, TITLE_BUTTONS, TITLE_BUTTON_TEXTS = 475 };
+enum { COLORS_256 = 8 /* bits per pixel */, SMALL_SCREEN_HEIGHT = 500 };
+/* So many half lines of text. */
+static int16_t half_text_lines(uint16_t count) { return (int16_t)((int16_t)(g_text_line_height * count) / 2); }
+
+static void create_title_buttons(uint16_t hwnd) {
+  enum { TITLE_PICTURE = 449, CLIENT_AT = -30, LEAST_WIDTH = 120, LOW_SCREEN_HEIGHT = 650 };
+  if ((int16_t)g_screen_bits_per_pixel >= COLORS_256 && (g_ui_flags_b_maybe & UIB_DISPLAY_MASK) != 0) {
+    g_title_picture = CALL16(load_bitmap, TITLE_PICTURE);
+    if (g_title_palette == 0 && g_title_picture != 0) g_title_palette = CALL16(bitmap_palette, g_title_picture);
+  }
+  GetClientRect(hwnd, bp_far(CLIENT_AT));
+  RectUA client = BP_LOCAL(RectUA, CLIENT_AT);
+  int16_t width = client.right >> 3;
+  if (width < LEAST_WIDTH) width = LEAST_WIDTH;
+  if (client.bottom < LOW_SCREEN_HEIGHT) width = (int16_t)(width + width / 6);
+  int16_t gap = (int16_t)(client.right - TITLE_BUTTONS * width) >> 2;
+  int16_t height = client.bottom > SMALL_SCREEN_HEIGHT ? half_text_lines(5) : (int16_t)(2 * g_text_line_height);
+  int16_t x = gap >> 1;
+  for (uint16_t n = 0; n < TITLE_BUTTONS; n++) {
+    uint16_t text = game_text((uint16_t)(TITLE_BUTTON_TEXTS + n));
+    int16_t y = (int16_t)(client.bottom - half_text_lines(5) - height);
+    g_title_buttons[n] = CreateWindow(ds_far(DS_BUTTON), ds_far(text), WS_CHILD | WS_VISIBLE, x, y, width, height, hwnd, n, g_app_instance, 0);
+    if (n == TITLE_CONTINUE && (!has_game_file() || CALL16(crt_access, DS_GAME_FILE_NAME, 0) == 0xffff)) EnableWindow(g_title_buttons[n], false);
+    if (client.bottom < SMALL_SCREEN_HEIGHT) SendMessage(g_title_buttons[n], WM_SETFONT, g_font_arial_bold_8pt, 0);
+    x = (int16_t)(x + gap + width);
+  }
 }
 
-/* 4:0x60f6 TITLEWNDPROC (Ghidra TITLEWNDPROC), 1486 bytes. ENTER 0x46,0; PUSH DI; PUSH SI. FAR PASCAL (hwnd [BP+0xE],
- * msg [BP+0xC], wParam [BP+0xA], lParam [BP+6]); returns DX:AX (DX is 0 except for DefWindowProc). The window
- * procedure of the title (start-up) window: four buttons whose captions are the strings 8:0x8df4(0x1db + k) (ids
- * 0..3, handles in DS:0x3de..0x3e4), a banner painted either as a bitmap (256 colours: DS:0x54f6 >= 8 and the
- * resource of 8:0xad28 in DS:0x3dc, palette DS:0x3da) or as text.
- *   0x01 WM_CREATE   (loads the bitmap and its palette when DS:0x791 has bits 6/7), creates the four BUTTONs, disables
- *                    the one at DS:0x3e2 when the game name DS:0x5764 is empty or 34:0x84e finds no such file
- *   0x02 WM_DESTROY  frees the bitmap resource, saves the settings (4:0x506c) and quits (or ExitWindows)
- *   0x0f WM_PAINT    the icon when iconic, else the banner and the version text
- *   0x111 WM_COMMAND the button ids 0..3
- *   0x30f / 0x311    realises the palette (0x311 from the window itself does nothing)
- * Everything else, and the cases that fall through, go to DefWindowProc. */
+/* The places in the frame of TITLEWNDPROC while it paints. */
+enum { TITLE_ICON_PAINT_AT = -62, TITLE_PAINT_AT = -70, TITLE_BUTTON_AT = -38, TITLE_NAME_AT = -22, TITLE_CLIENT_AT = -14 };
+
+/* Without the picture there are stars, and the name of the game in large letters. The font is described in the near heap at font_at. */
+static void paint_title_without_picture(uint16_t dc, uint16_t font_at) {
+  enum { NAME_LENGTH = 6, FACE_NAME = 18, DS_ARIAL_BLACK = 1834 };
+  CALL(paint_star_field, dc, bp_near(TITLE_CLIENT_AT));
+  RectUA name = BP_LOCAL(RectUA, TITLE_CLIENT_AT);
+  NEAR_AT(int16_ua, font_at) = (int16_t)(name.bottom / -3);
+  copy_text((uint16_t)(font_at + FACE_NAME), DS_ARIAL_BLACK);
+  uint16_t font = CreateFontIndirect(ds_far(font_at));
+  SetTextColor(dc, GDI_RGB(155, 0, 155));
+  if (font == 0) return;
+  uint16_t old_font = SelectObject(dc, font);
+  SetBkMode(dc, TRANSPARENT);
+  name.bottom = (int16_t)((int16_t)(3 * name.bottom) / 4);
+  BP_LOCAL(RectUA, TITLE_NAME_AT) = name;
+  CALL(draw_text_in_rect, dc, bp_near(TITLE_NAME_AT), DS_BIG_TITLE, NAME_LENGTH);
+  SelectObject(dc, old_font);
+  DeleteObject(font);
+}
+static void paint_title(uint16_t hwnd) {
+  enum { ICON_MARGIN = 2, FONT_SIZE = 50, PICTURE_WIDTH = 800, PICTURE_HEIGHT = 600, RIGHTS_LENGTH = 34, FONT_AT = -4, DC_AT = -2 };
+  if (IsIconic(hwnd) != 0) {
+    uint16_t dc = BeginPaint(hwnd, bp_far(TITLE_ICON_PAINT_AT));
+    DrawIcon(dc, ICON_MARGIN, ICON_MARGIN, g_icon_idle);
+    EndPaint(hwnd, bp_far(TITLE_ICON_PAINT_AT));
+    return;
+  }
+  uint16_t font_at = LocalAlloc(LMEM_ZEROINIT, FONT_SIZE);
+  uint16_t dc = BeginPaint(hwnd, bp_far(TITLE_PAINT_AT));
+  BP_LOCAL(uint16_ua, FONT_AT) = font_at; /* both stay behind on the stack, where VCRDLG (29:0x084e) reads its result */
+  BP_LOCAL(uint16_ua, DC_AT) = dc;
+  SelectObject(dc, g_brush_btnface);
+  GetClientRect(hwnd, bp_far(TITLE_CLIENT_AT));
+  bool has_colors = (int16_t)g_screen_bits_per_pixel >= COLORS_256;
+  if (has_colors) SetTextColor(dc, GDI_PALETTERGB(255, 127, 255));
+  if (has_colors && g_title_picture != 0) {
+    SelectPalette(dc, g_title_palette, 0);
+    RealizePalette(dc);
+    uint16_t height = (uint16_t)GetSystemMetrics(SM_CYSCREEN);
+    uint16_t width = (uint16_t)GetSystemMetrics(SM_CXSCREEN);
+    CALL(draw_bitmap, dc, 0, 0, width, height, g_title_picture, 0, 0, PICTURE_WIDTH, PICTURE_HEIGHT, ARG32(SRCCOPY));
+  } else {
+    paint_title_without_picture(dc, font_at);
+  }
+  /* The version and the rights, above the buttons. */
+  SelectObject(dc, g_font_arial_bold_10pt);
+  SetBkMode(dc, TRANSPARENT);
+  CALL(format_version_string);
+  GetWindowRect(g_title_buttons[TITLE_NEW], bp_far(TITLE_BUTTON_AT));
+  int16_t top = (int16_t)(BP_LOCAL(RectUA, TITLE_BUTTON_AT).top - half_text_lines(9));
+  BP_LOCAL(RectUA, TITLE_CLIENT_AT).top = top;
+  BP_LOCAL(RectUA, TITLE_CLIENT_AT).bottom = (int16_t)(top + half_text_lines(3));
+  CALL(draw_text_in_rect, dc, bp_near(TITLE_CLIENT_AT), DS_TEXT_BUFFER, text_length(DS_TEXT_BUFFER));
+  OffsetRect(bp_far(TITLE_CLIENT_AT), 0, half_text_lines(3));
+  CALL(draw_text_in_rect, dc, bp_near(TITLE_CLIENT_AT), DS_RIGHTS, RIGHTS_LENGTH);
+  EndPaint(hwnd, bp_far(TITLE_PAINT_AT));
+  LocalFree(font_at);
+}
+
+static void leave_program(void) {
+  if ((g_ui_flags_c_maybe & UIC_EXIT_WINDOWS) == 0) CALL(save_settings);
+  quit();
+}
+static void title_new_game(uint16_t hwnd) {
+  CALL(new_game_wizard, hwnd, 0);
+  if (!has_planet_table() && g_game_id == 0) {
+    SetFocus(hwnd);
+    return;
+  }
+  close_title_window();
+  ShowWindow(g_main_window, SW_SHOW);
+}
+static void title_open_game(uint16_t hwnd, bool last_one) {
+  if (last_one) STARTUP_OPTIONS |= STARTUP_OPEN_FILE;
+  if (CALLS(open_game_file, hwnd, 0) <= 0) {
+    SetFocus(hwnd);
+  } else {
+    close_title_window();
+    if (has_player()) ShowWindow(g_main_window, SW_SHOW);
+    CALL(update_main_menu, 0);
+    PostMessage(g_main_window, WM_COMMAND, CMD_GAME_LOADED, 0);
+    if ((g_game_flags & GAME_TUTORIAL) != 0 && g_current_player == 0) CALL(start_tutorial, 0);
+  }
+  STARTUP_OPTIONS &= (uint16_t)~STARTUP_OPEN_FILE;
+}
+
+/* TITLEWNDPROC: the title window, which covers the screen until a game is open: a picture and four buttons.
+ * Tag: 4:0x60f6 TITLEWNDPROC, FAR PASCAL (window, message, wParam, lParam); DX:AX = the answer to the message. */
 DECOMP(4, 0x60f6, TITLEWNDPROC, FAR_PASCAL)
 uint32_t TITLEWNDPROC(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lParam)
 {
-  FRAME_ENTER_REGS(0x46, 2);
-  uint16_t di, si, ax, cx;
-  uint16_t q, r;
-  if (msg == 0x0f) goto m0f;
-  if (msg > 0x0f) {
-    if (msg == 0x111) goto m111;
-    if (msg == 0x30f) goto m30f;
-    if (msg == 0x311) goto m311;
-    goto deflt;
-  }
-  if (msg == 1) goto m01;
-  if (msg == 2) goto m02;
-
-deflt: {
-    uint32_t rv = DefWindowProc(hwnd, msg, wParam, lParam);
-    FRAME_LEAVE();
-    return rv;
-  }
-ret0:
-  FRAME_LEAVE();
-  return 0;
-
-m01: /* WM_CREATE */
-  if ((int16_t)drd16(0x54f6) >= 8 && (drd8(0x0791) & 0xc0) != 0) {
-    ax = CALL16(load_bitmap, 0x01c1);
-    dwr16(0x03dc, ax);
-    if (drd16(0x03da) == 0 && ax != 0) {
-      ax = CALL16(bitmap_palette, ax);
-      dwr16(0x03da, ax);
-    }
-  }
-  GetClientRect(hwnd, bpfp(-0x1e));
-  si = (uint16_t)((int16_t)L16(-0x1a) >> 3);
-  if ((int16_t)si < 0x78) si = 0x78;
-  if ((int16_t)L16(-0x18) < 0x28a) {
-    idiv16_cwd(si, 6, &q, &r);
-    si = (uint16_t)(si + q);
-  }
-  ax = (uint16_t)((uint16_t)(si << 2) - L16(-0x1a));
-  ax = (uint16_t)-(int16_t)ax;
-  ax = (uint16_t)((int16_t)ax >> 2);
-  L16(-0xc) = ax;
-  L16(-8) = (uint16_t)((int16_t)ax >> 1);
-  if ((int16_t)L16(-0x18) > 0x1f4)
-    ax = sdiv2((uint16_t)(drd16(0x267a) * 5));
-  else
-    ax = (uint16_t)(drd16(0x267a) + drd16(0x267a));
-  L16(-0xa) = ax;
-  di = 0;
-  L16(-2) = 0x03de;
-  L16(-0xe) = si;
-  si = L16(-2);
-  do {
-    ax = CALL16(string_by_number, (uint16_t)(di + 0x01db));
-    L16(-4) = ax;
-    ax = (uint16_t)(-(int16_t)(uint16_t)(sdiv2((uint16_t)(drd16(0x267a) * 5)) - L16(-0x18)) - L16(-0xa));
-    ax = CreateWindow(dsfp(0x03e6), dsfp(L16(-4)), 0x50000000u, (int16_t)L16(-8), (int16_t)ax, (int16_t)L16(-0xe),
-                      (int16_t)L16(-0xa), hwnd, di, drd16(0x54f4), 0);
-    dwr16(si, ax);
-    if (si == 0x03e2) {
-      uint16_t skip = 0;
-      if (drd8(0x5764) != 0) {
-        ax = CALL16(crt_access, 0x5764, 0);
-        skip = (uint16_t)(ax + 1) != 0;
+  enum { FRAME = 70 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  uint32_t answer = 0;
+  switch (msg) {
+    case WM_CREATE: create_title_buttons(hwnd); break;
+    case WM_PAINT: paint_title(hwnd); break;
+    case WM_COMMAND:
+      if (wParam == TITLE_NEW) title_new_game(hwnd);
+      else if (wParam == TITLE_OPEN || wParam == TITLE_CONTINUE) title_open_game(hwnd, wParam == TITLE_CONTINUE);
+      else if (wParam == TITLE_EXIT) leave_program();
+      break;
+    case WM_PALETTECHANGED:
+      if (wParam == hwnd) break;
+      /* fall through */
+    case WM_QUERYNEWPALETTE:
+      if ((int16_t)g_screen_bits_per_pixel >= COLORS_256) answer = realize_palette(hwnd, g_title_palette);
+      break;
+    case WM_DESTROY:
+      if (g_title_picture != 0) {
+        GlobalUnlock(g_title_picture);
+        FreeResource(g_title_picture);
+        g_title_picture = 0;
       }
-      if (!skip) (void)EnableWindow(drd16(0x03e2), 0);
-    }
-    if ((int16_t)L16(-0x18) < 0x1f4) (void)SendMessage(drd16(si), 0x30, drd16(0x2930), 0);
-    L16(-8) = (uint16_t)(L16(-8) + (uint16_t)(L16(-0xc) + L16(-0xe)));
-    di = (uint16_t)(di + 1);
-    si = (uint16_t)(si + 2);
-  } while (si < 0x03e6);
-  goto ret0;
-
-m02: /* WM_DESTROY */
-  if (drd16(0x03dc) != 0) {
-    (void)GlobalUnlock(drd16(0x03dc));
-    (void)FreeResource(drd16(0x03dc));
-    dwr16(0x03dc, 0);
+      if (g_title_window_done == 0) leave_program();
+      /* fall through */
+    default: answer = DefWindowProc(hwnd, msg, wParam, lParam);
   }
-  if (drd16(0x0314) == 0) {
-    if ((drd8(0x0792) & 0x40) != 0) {
-      (void)ExitWindows((uint32_t)(int32_t)(int16_t)drd16(0x0366), 0);
-    } else {
-      (void)call4(0x506c, NULL, 0);
-      PostQuitMessage((int16_t)drd16(0x0366));
-    }
-  }
-  goto deflt;
-
-m0f: /* WM_PAINT */
-  if (IsIconic(hwnd) != 0) {
-    ax = BeginPaint(hwnd, bpfp(-0x3e));
-    (void)DrawIcon(ax, 2, 2, drd16(0x0316));
-    EndPaint(hwnd, bpfp(-0x3e));
-    goto ret0;
-  }
-  L16(-4) = LocalAlloc(0x40, 0x32);
-  L16(-2) = BeginPaint(hwnd, bpfp(-0x46));
-  (void)SelectObject(L16(-2), drd16(0x0010));
-  GetClientRect(hwnd, bpfp(-0xe));
-  if ((int16_t)drd16(0x54f6) >= 8) {
-    (void)SetTextColor(L16(-2), 0x02ff7fffu);
-    if (drd16(0x03dc) != 0) {
-      (void)SelectPalette(L16(-2), drd16(0x03da), 0);
-      (void)RealizePalette(L16(-2));
-      {
-        const uint16_t cy = (uint16_t)GetSystemMetrics(1);
-        const uint16_t cxw = (uint16_t)GetSystemMetrics(0);
-        CALL(draw_bitmap, L16(-2), 0, 0, cxw, cy, drd16(0x03dc), 0, 0, 0x0320, 0x0258, 0x0020, 0x00cc);
-      }
-      goto t6469;
-    }
-  }
-  L16(-0x1a) = L16(-0xa);
-  L16(-0x1e) = 0;
-  L16(-0x18) = 0;
-  (void)CALL(paint_star_field, L16(-2), bpoff(-0xe));
-  idiv16_cwd(L16(-8), 0xfffd, &q, &r);
-  {
-    const uint16_t bx = L16(-4);
-    dwr16(bx, q);
-    strcpy_at(MEM_SEL_DGROUP, (uint16_t)(bx + 0x12), 0x072a);
-    L16(-6) = CreateFontIndirect(dsfp(bx));
-  }
-  (void)SetTextColor(L16(-2), 0x009b009bu);
-  if (L16(-6) != 0) {
-    si = SelectObject(L16(-2), L16(-6));
-    (void)SetBkMode(L16(-2), 1);
-    L32(-0x16) = L32(-0xe);
-    {
-      const uint32_t eax = L32(-0xa);
-      const uint16_t dx = L16(-8);
-      L32(-0x12) = eax;
-      ax = (uint16_t)(dx + dx + dx);
-      cx = (uint16_t)((int16_t)ax < 0 ? 0xffffu : 0);
-      ax = (uint16_t)(ax + (cx & 3));
-      L16(-0x10) = (uint16_t)((int16_t)ax >> 2);
-    }
-    CALL(draw_text_in_rect, L16(-2), bpoff(-0x16), 0x03ed, 6);
-    (void)SelectObject(L16(-2), si);
-    (void)DeleteObject(L16(-6));
-  }
-t6469:
-  (void)SelectObject(L16(-2), drd16(0x4a5c));
-  (void)SetBkMode(L16(-2), 1);
-  (void)far_call(3, 0x0c7a, NULL, 0, FAR_CDECL);
-  GetWindowRect(drd16(0x03de), bpfp(-0x26));
-  ax = (uint16_t)(sdiv2((uint16_t)(drd16(0x267a) * 9)) - L16(-0x24));
-  ax = (uint16_t)-(int16_t)ax;
-  L16(-0xc) = ax;
-  L16(-8) = (uint16_t)(ax + sdiv2((uint16_t)(drd16(0x267a) * 3)));
-  CALL(draw_text_in_rect, L16(-2), bpoff(-0xe), 0x5866, strlen_at(MEM_SEL_DGROUP, 0x5866));
-  OffsetRect(bpfp(-0xe), 0, (int16_t)sdiv2((uint16_t)(drd16(0x267a) * 3)));
-  CALL(draw_text_in_rect, L16(-2), bpoff(-0xe), 0x03f4, 0x22);
-  EndPaint(hwnd, bpfp(-0x46));
-  (void)LocalFree(L16(-4));
-  goto ret0;
-
-m111: /* WM_COMMAND */
-  if (wParam == 0) {
-    {
-      const uint16_t a[2] = {hwnd, 0};
-      (void)far_call(15, 0x6ab2, a, 2, FAR_CDECL);
-    }
-    if (drd32(0x00b6) == 0 && drd32(0x0070) == 0) {
-      (void)SetFocus(hwnd);
-      goto ret0;
-    }
-    if (drd16(0x0314) == 0) {
-      dwr16(0x0314, 1);
-      (void)DestroyWindow(drd16(0x0312));
-      dwr16(0x0312, 0);
-    }
-    (void)ShowWindow(drd16(0x2806), 5);
-    goto ret0;
-  }
-  if (wParam != 1 && wParam != 2) {
-    if (wParam != 3) goto ret0;
-    if ((drd8(0x0792) & 0x40) != 0) {
-      (void)ExitWindows((uint32_t)(int32_t)(int16_t)drd16(0x0366), 0);
-      goto ret0;
-    }
-    (void)call4(0x506c, NULL, 0);
-    PostQuitMessage((int16_t)drd16(0x0366));
-    goto ret0;
-  }
-  if (wParam == 2) dwr8(0x251a, (uint8_t)(drd8(0x251a) | 1));
-  {
-    const uint16_t a[2] = {hwnd, 0};
-    ax = (uint16_t)call4(0x3b66, a, 2);
-  }
-  if ((int16_t)ax <= 0) {
-    (void)SetFocus(hwnd);
-  } else {
-    if (drd16(0x0314) == 0) {
-      dwr16(0x0314, 1);
-      (void)DestroyWindow(drd16(0x0312));
-      dwr16(0x0312, 0);
-    }
-    if (drd16(0x014c) != 0xffff) (void)ShowWindow(drd16(0x2806), 5);
-    {
-      const uint16_t a[1] = {0};
-      (void)call4(0x379a, a, 1);
-    }
-    (void)PostMessage(drd16(0x2806), 0x0111, 0x0fa1, 0);
-    if ((drd8(0x0080) & 8) != 0 && drd16(0x014c) == 0) {
-      const uint16_t a[1] = {0};
-      (void)far_call(31, 0x5f14, a, 1, FAR_CDECL);
-    }
-  }
-  dwr8(0x251a, (uint8_t)(drd8(0x251a) & 0xfe));
-  goto ret0;
-
-m311: /* WM_PALETTECHANGED from another window */
-  if (wParam == hwnd) goto ret0;
-m30f: /* WM_QUERYNEWPALETTE */
-  if ((int16_t)drd16(0x54f6) < 8) goto ret0;
-  si = GetDC(hwnd);
-  di = SelectPalette(si, drd16(0x03da), 0);
-  L16(-6) = RealizePalette(si);
-  (void)SelectPalette(si, di, 0);
-  (void)ReleaseDC(hwnd, si);
-  if (L16(-6) == 0) goto ret0;
-  InvalidateRect(hwnd, 0, 1);
   FRAME_LEAVE();
-  return 1;
+  return answer;
 }

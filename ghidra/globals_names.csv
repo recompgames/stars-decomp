@@ -9,6 +9,7 @@ offset,name,type,evidence
 0x001a,brush_windowtext,,seg03.c 3:0x054c: colour 8 (COLOR_WINDOWTEXT) brush stored in DS:0x1a
 0x001c,brush_windowframe,,seg03.c 3:0x054c: colour 6 (COLOR_WINDOWFRAME) brush in DS:0x1c; seg13.c TOOLTIPWNDPROC FrameRect
 0x001e,brush_background,,seg03.c 3:0x054c: colour 1 (COLOR_BACKGROUND) brush in DS:0x1e; seg04.c FRAMEWNDPROC FillRect
+0x0020,brush_light_gray,,1:0x0000 the brush of colour C0C0C0
 0x0022,brush_gray,,1:0x1106 creates it with the colour 0x808080; 9:0x3fd8 marks the never finished production items with it
 0x0024,brush_red,,1:0x0000 makes this brush with the colour 0x0000ff
 0x0026,brush_dark_green,,1:0x0000 makes this brush with the colour 0x007f00
@@ -54,7 +55,7 @@ offset,name,type,evidence
 0x0192,tick_stamp,,seg04.c 4:0x4580: the stamp DS:0x192/0x194 becomes GetTickCount(). Also covers the used offsets DS:0x0194 (no label of their own; pass 2 reaches them through this macro)
 0x0212,initial_directory,,seg04.c GetOpenFileName initial dir DS:0x212
 0x0312,start_window,,seg04.c destroys the start window DS:0x312 once; FRAMEWNDPROC forwards messages to it
-0x0314,start_window_busy_maybe,,"seg04.c open_game_file: set to 1 around the start-window work when DS:0x312 is set, cleared by run_host_mode and FRAMEWNDPROC"
+0x0314,title_window_done,,1 while the game itself closes the title window: then its WM_DESTROY does not end the program (4:0x60f6)
 0x0316,icon_idle,,seg04.c FRAMEWNDPROC WM_PAINT/WM_QUERYDRAGICON (iconic): shown when a player is current and the host timer DS:0x162 is 0
 0x0318,icon_no_player,,seg04.c FRAMEWNDPROC WM_PAINT/WM_QUERYDRAGICON (iconic): shown when there is no current player (DS:0x14c == 0xffff)
 0x031a,icon_host_timer_running,,seg04.c FRAMEWNDPROC WM_PAINT/WM_QUERYDRAGICON (iconic): shown while the host timer DS:0x162 is set
@@ -63,14 +64,14 @@ offset,name,type,evidence
 0x0366,quit_exit_code,,seg04.c: PostQuitMessage(DS:0x366) and ExitWindows(DS:0x366) at the common exit
 0x0378,turns_to_generate,,seg04.c frame_on_command: 100 or 1000 turns (Shift/Control test); run_host_mode decrements it
 0x03c0,host_timer_busy,,"seg04.c host_timer_proc: not re-entrant, DS:0x3c0 set to 1 while it runs; HOSTMODEDIALOG clears it"
-0x03da,title_palette_maybe,,seg04.c TITLEWNDPROC: palette DS:0x3da
-0x03dc,title_banner_res_maybe,,seg04.c TITLEWNDPROC: banner resource of 8:0xad28 in DS:0x3dc
-0x03de,hwnd_title_child_a_maybe,,seg04.c TITLEWNDPROC: handles in DS:0x3de..0x3e4; GetWindowRect(DS:0x3de)
-0x03e2,hwnd_title_child_c_maybe,,"seg04.c TITLEWNDPROC: EnableWindow(DS:0x3e2, 0)"
+0x03da,title_palette,,4:0x60f6: the palette of the picture of the title window
+0x03dc,title_picture,,"4:0x60f6: the bitmap of the title window, from 8:0xad28"
+0x03de,title_buttons,,"4:0x60f6: the windows of the buttons new game, open, continue and exit"
 0x0418,cargo_colors,,"colours of the names of the minerals, colonists and fuel; 9:0x0b9e draws the names of the minerals in them"
 0x0464,cargo_names,,"near pointers to Ironium, Boranium, Germanium, Colonists, Fuel, Resources; 9:0x0b9e"
-0x048e,environment_name_first,,"28:0x11a8 writes three of them (near pointers: Gravity, Temperature, Radiation) before the bars of the race wizard"
-0x0490,info_label_text,,seg05.c invalidate_info_areas/info_on_click: the text DS:[0x490] measured with GetTextExtent
+0x048e,environment_names,,"28:0x11a8 writes the texts (near pointers: Gravity, Temperature, Radiation) before the bars of the race wizard, 5:0x04e8 before those of a planet"
+0x04a2,environment_short_names,,"5:0x04e8: near pointers to Grav, Temp and Rad, for a narrow panel"
+0x04c2,mine_type_names,,"5:0x04e8: near pointers to Standard, Heavy and Speed Bump, by MapObject.mine_type"
 0x04c8,info_zoom_choice,,seg05.c info_on_click: zoom value chosen with the pop-up stored in DS:0x04C8; seg01.c ini key 0xa2
 0x055c,selection_paths_drawn,,"11:0x3b0c keeps the show argument of its last XOR drawing, so it is not drawn twice"
 0x055e,view_flags,,seg13.c low nibble of the view flags DS:0x055e selects the view mode. Also covers the used offsets DS:0x055f (no label of their own; pass 2 reaches them through this macro)
@@ -104,7 +105,7 @@ offset,name,type,evidence
 0x0834,production_list_height,,the height of the production list; 9:0x1d64
 0x0836,amount_edit_width,,10:0x06bc: width last given to the edit box of a transport amount
 0x083a,hwnd_text_control_a_maybe,,seg03.c filter_key_message: window compared with the focus; seg04.c frame_on_command GetFocus()
-0x0872,global_settings_value_maybe,,"seg01.c ini GlobalSettings: a 28-character value goes into DS:0x0872, else 0; seg04.c tests it for zero"
+0x0872,serial_number,,"4:0x1c78 decodes it from the key GlobalSettings of the ini file, 0 = not registered"
 0x08a8,dialog_offset_x,,seg16.c RENAMEZIPDLG/RENAMEDLG: SetWindowPos x = DS:0x08a8 + 0x46
 0x08aa,dialog_offset_y,,seg16.c RENAMEZIPDLG/RENAMEDLG: SetWindowPos y = DS:0x08aa + 0x46
 0x0952,transfer_mode,,"10:0x319a: 0 = the transfer dialog moves cargo, 1 = ships, 0xffff = it is not open"
@@ -128,13 +129,13 @@ offset,name,type,evidence
 0x0ab4,message_count,,seg06.c returns 0 when idx >= DS:0xab4 (the messages in the buffer)
 0x0ab6,message_current_index,,seg06.c file header: the shown message index DS:0xab6 (0xffff none)
 0x0ab8,comment_current_index,,seg06.c 6:comment move: DS:0xab8 the current comment of the list DS:0xac0
-0x0aba,messages_starred_only,,seg06.c 6:0x6ef4: DS:0xaba set = only the starred messages
+0x0aba,show_filtered_messages,,6:0x0000: the magnifying glass in the title of the message window: the messages of filtered kinds are shown as well (string 0x22)
 0x0abc,comment_chain,,seg06.c file header: DS:0xabc far pointer chain of comments. Also covers the used offsets DS:0x0abe (no label of their own; pass 2 reaches them through this macro)
 0x0ac0,own_comment_list,,seg06.c file header: DS:0xac0 the list of the player's own comments. Also covers the used offsets DS:0x0ac2 (no label of their own; pass 2 reaches them through this macro)
 0x0ac4,comment_chain_count,,seg06.c file header: DS:0xac4 the number of comments in the list
 0x0ac6,own_comment_count,,seg06.c file header: DS:0xac6 the count of the player's own comments
-0x0ac8,message_subject,,seg06.c 6:comment mode: the selection DS:0xac8 (subject) when no comment is shown
-0x0ae2,comment_text_maybe,,seg06.c update_message_controls: comment mode text DS:0xae2
+0x0ac8,comment_recipient,,"6:0x0000, 6:0x6a68: the entry of the recipient box for a new comment: 0 = everybody, else the player + 1"
+0x0ae2,message_goto_text,,6:0x6a68: near pointer to the text Goto
 0x0b66,cargo_unit_names,,"10:0x06bc: the unit of each cargo, of fuel and of a percentage"
 0x0ba4,str_the_maybe,,"seg06.c format_message code S: the 5-byte text ""the"" at DS:0xba4"
 0x0ba8,str_the_end_maybe,,seg06.c format_message code S: byte after DS:0xba4 copied
@@ -156,7 +157,7 @@ offset,name,type,evidence
 0x0cd2,production_list,,seg19.c header comments: production entries are added to the list at DS:0xcd2 through 18:0x2732 and the list is committed or discarded with 26:0x0810. Also covers the used offsets DS:0x0cd4 (no label of their own; pass 2 reaches them through this macro)
 0x0cd6,production_dialog,,"26:0x0f3a stores the window of the production dialog while it is open, else 0"
 0x0cd8,production_dialog_running,,seg26.c: 1 while the production dialog runs; 11:0x4d26 then repaints instead of scrolling
-0x0d08,zip_production_name_x,,"seg26.c ZIPPRODDLG: x of the name in the dialog of the default production queues, 0xffff while the dialog is closed; 31:0x663a tests that"
+0x0d08,zip_production_text_y,,26:0x2d26 the y of the research line of the ZIP production dialog; 0xffff = the dialog is closed
 0x0d0a,research_percent_edited,,"the research percent in the open Research dialog (seg27.c), 0xffff while it is closed; 31:0x663a tests that"
 0x0d3e,tech_pending_flag_maybe,,seg06.c MESSAGEWNDPROC: set to 1 before posting command 0x100 to the main window
 0x0da0,battle_heap,,"first segment of heap 11 (DS_HEAP_HEADS[11]), which holds the recordings of the battles: 14:0x27d4 and 29:0x01c2 walk it"
@@ -205,13 +206,20 @@ offset,name,type,evidence
 0x16d2,other_fleet_report_sorted,,"the field +0x18 of the third report record DS:0x16ba (after those of the planets and the own fleets), 0 when it has to be sorted again: 14:0x2992"
 0x1708,battle_report_sorted,,"the field +0x18 of the fourth report record DS:0x16f0, 0 when it has to be sorted again: 14:0x2992"
 0x1726,score_history,,"9:0x80da writes these far tables of ScoreRecord as blocks 45, 32:0x1a0e draws them"
-0x1766,report_fields_ptr_maybe,,seg01.c load_fields tables 0x164e/0x1684/0x16ba/0x16f0; seg04.c compares DS:0x1766 with them
+0x1766,report,,"the struct Report that is open or worked on, a near pointer, 0 = none: 32:0x0000, 32:0x5308"
+0x1768,other_fleet_row,,the row of the report about the fleets of others that was shown last: 32:0x5418 steps from it to the next or the one before
+0x176a,report_order,,far pointer to the order of the rows of the report that is sorted now: 32:0x3bb2
+0x176e,other_report_order,,"far pointer to the order of the rows of the reports about the fleets of others and about the battles, which share it: 32:0x3bb2"
 0x1772,planet_report_order,,1:0x0b.. allocates 0x800 bytes; 9:0x2ed8 reads the numbers of the player's planets in the order of the planet report
 0x1776,fleet_report_order,,10:0x26b2: far pointer to the indexes of the player's fleets in the order of the fleet report
 0x177a,score_table,,"stars.h DS_SCORES: far pointer to ScoreRecord[player_count] (0x18 each); 14:0x0508 allocates it, 14:0x35b0 writes BLK_45 from it, 23:0x3b78 fills it, 32:0x158e reads it"
-0x177e,hwnd_dismissible_window_maybe,,seg03.c filter_key_message: ESC destroys the window DS:0x177E
-0x188a,dialog_result_a_maybe,,seg04.c frame_on_command: read after DialogBox(0xd6)
-0x188c,dialog_result_b_maybe,,seg04.c frame_on_command: read after DialogBox(0xd6)
+0x177e,report_window,,"the window of the open report, 0 = none: 32:0x0000"
+0x1784,none_text,,"near pointer to the text ""-- "" that stands for no value: 32:0x24e2"
+0x179e,score_window,,"the dialog with the scores, 0 = none: 32:0x0a66"
+0x17a0,score_window_open,,1 while the dialog with the scores is open: 32:0x0a66
+0x17e6,second_sort_column,,"the column a report was sorted by before, -1 = none; it decides between equal rows: 32:0x3dc6"
+0x17e8,second_sort_cargo,,the kind of cargo that belongs to it (struct Report.sort_cargo): 32:0x3dc6
+0x188a,map_pages,,"32:0x7382 PRINTMAPDLG: how many pages the printed map takes in the two directions, 1 to 9; 4:0x1f40 reads them after the dialog"
 0x188e,map_objects,,stars.h DS_MAP_OBJECTS: far pointer to MapObject[count]; offset word at DS:0x188E
 0x1890,map_objects_segment_maybe,,stars.h/seg33.c: far array base DS:0x188E/0x1890 (offset then segment)
 0x1892,map_object_count,,stars.h/seg33.c: count DS:0x1892 of the MapObject array
@@ -226,7 +234,6 @@ offset,name,type,evidence
 0x18d8,crt_previous_instance,,34:0x001a: SI of InitTask
 0x18da,crt_instance,,"34:0x001a: DI of InitTask, passed to InitApp"
 0x18dc,crt_command_line,,34:0x001a: BX of InitTask (offset of the command line in the PSP)
-0x18de,crt_command_line_segment,,34:0x001a: ES of InitTask
 0x18e0,crt_show_command,,34:0x001a: DX of InitTask
 0x18ea,crt_file_info_name,,34:0x00c4: the text _C_FILE_INFO= looked for in the environment
 0x18f8,crt_divide_vector,,"34:0x00c4 saves interrupt vector 0, 34:0x0241 puts it back"
@@ -245,26 +252,68 @@ offset,name,type,evidence
 0x194a,crt_environment,,34:0x001a passes it third to 34:0x0e38
 0x194c,crt_program_path,,34:0x0ee2: the buffer GetModuleFileName fills
 0x1953,crt_exit_returns,,"34:0x01e0: 1 for _cexit and _c_exit, which go back to the caller"
+0x1955,crt_letter_kinds,,"the ctype table: 1 = capital, 4 = digit, 8 = white space"
 0x1a56,crt_float_format_functions,,34:0x0e24 copies these five far pointers to 0x1a8c
 0x1a6e,crt_stack_overflow_handler,,34:0x0eae jumps to it unless its offset is 0xffff
 0x1a72,crt_argument_return,,34:0x0ee2 keeps its return address here
 0x1a76,crt_errno_of_dos_error,,34:0x1173: errno for the DOS errors 0 to 19
 0x1a8a,crt_check_seek,,34:0x027e: a seek before the start of a file is refused when it is not 0
 0x1a8c,crt_float_format_table,,34:0x0e24 fills it
+0x1ac6,crt_infinity,,34:0x13b4
+0x1ada,crt_power_limit,,"34:0x13d8: 2^14, the largest binary exponent of a power"
+0x1aee,crt_power_exponent,,34:0x12d6: the exponent of a power whose base is negative
+0x1c5a,crt_g_format_running,,set by 34:0x18d6 and 34:0x1a5a around the %e and %f conversion of a %g
+0x1c5c,crt_g_format_exponent,,34:0x1a8c: decimal exponent of the number that %g prints
+0x1c5e,crt_g_format_rounded_up,,34:0x1a8c: rounding gave the number one more digit
+0x1c5f,crt_exponent_text,,"the text e+000, 34:0x182d"
+0x1c66,crt_math_error_type,,"first word of the matherr record, 34:0x1cd8"
+0x1c68,crt_math_error_function,,"matherr record: near pointer to the function's name, 34:0x1cdf"
 0x1c6a,fp_operand_a,,docs/CONVENTIONS.md 34:0x0d68: sqrt operand (pow base) stored as a double at DS:0x1C6A; src/crt34.h
 0x1c72,fp_operand_b,,docs/CONVENTIONS.md 34:0x0d84: pow exponent stored as a double at DS:0x1C72; src/crt34.h
+0x1c7a,crt_math_error_result,,"matherr record: the double that the function returns, 34:0x1d57"
+0x1c88,crt_math_error_messages,,34:0x1d85: runtime message number for each error type (word 0 is the last word of the jump table before it)
+0x1c99,crt_math_error_is_log_of_zero,,34:0x1ce3
 0x1c9a,crt_result_on_fpu,,"34:0x1c93 leaves the result in ST(0) when it is not 0, else in 0x18fc with AX = its address"
-0x1c9c,crt_quickwin,,"34:0x027e, 34:0x03b6: the standard files are windows"
+0x1c9c,crt_has_error_output,,"34:0x1e28 and 34:0x1f93: 0 = no error output, nothing writes it"
+0x1c9e,crt_indefinite,,"34:0x2144: the x87 indefinite NaN, result of a domain error"
+0x1ca8,crt_half_pi,,34:0x1558: pi / 2
+0x1cb2,crt_zero_power_is_domain_error,,"34:0x1326 and 34:0x133a, always 1"
+0x1cc4,crt_two_over_pi,,"2/pi as an 80-bit number: angles to right angles, for the sine without a 387; 34:0x2355"
+0x1dbe,crt_long_product,,"128-bit product, lowest word first; its upper half and the word behind it are the 80-bit angle at 0x1dc6 (34:0x2471)"
+0x1dd0,crt_series_sum,,80-bit sum of the series for sine and cosine (34:0x225c)
+0x1dda,crt_angle_square,,80-bit square of the angle (34:0x225c)
+0x1de4,crt_quadrant,,"number of right angles nearest to the angle, only the low bits count (34:0x2355)"
+0x1de6,crt_quadrants_below,,whole right angles in the angle (34:0x2355); used by the tangent
+0x1de8,crt_first_quadrant,,"added to the quadrant: 1 for the cosine, 0 for the sine (34:0x2168)"
+0x1dea,crt_series_sign,,bit 15 is the sign of the sine or cosine (34:0x2168)
+0x1dee,crt_series_terms_left,,counter of the series (34:0x225c)
+0x1df0,crt_fpu_type,,"34:0x1416: 3 = a 387 or later (FSIN and FCOS exist), set at start-up 34:0x2676"
+0x1df2,crt_float_decimal,,the struct CrtDecimal that _fltout returns (34:0x26bc)
+0x1dfa,crt_float_number,,the double that _fltout works on (34:0x26bc)
+0x1e02,crt_float_digits,,"the digits of that number, with a zero (34:0x26bc)"
+0x1e16,crt_huge,,34:0x1d46: the largest double
 0x1e1e,fp_skip_operand_store_maybe,,docs/CONVENTIONS.md 34:0x0d68/34:0x0d84 and src/crt34.h: the operands are stored as doubles at DS:0x1C6A/0x1C72 only when DS:0x1E1E is 0
 0x1e20,crt_heap_step,,34:0x1e58 sets it to 4096 while it allocates
+0x1e22,crt_digits_number,,"work area of $I10_OUTPUT: the number as double, then with 80 bits (34:0x28b5)"
+0x1e2e,crt_digits_text,,"result of $I10_OUTPUT: number of digits, then the digits (34:0x28b5)"
+0x1e59,crt_digits_status,,x87 status after the compare with 1 (34:0x28b5)
+0x1e5b,crt_digits_old_control,,the caller's x87 control word (34:0x28b5)
+0x1e5d,crt_digits_control,,x87 control word of $I10_OUTPUT; the low byte is the caller's (34:0x28b5)
+0x1e6c,crt_near_heap_handler,,"far function that _nmalloc calls when there is no memory (_pnhNearHeap), 0 for none (34:0x2cea)"
 0x1e7e,crt_fp_math_segment,,segment of the far pointer to WIN87EM.__fpMath at 0x1e7c; 0 without floating point
 0x1e80,crt_fp_install_argument,,34:0x00c4: DX:AX of __fpMath operation 0
 0x1e84,crt_fp_error_handler,,34:0x00c4: DX:AX of __fpMath operation 3 (34:0x1db4)
 0x2040,tenth_degrees_per_radian,,8:0x9482 multiplies an angle by it for LOGFONT.lfEscapement
 0x2048,one_half,,8:0x9482 adds it before a conversion to an integer
 0x207c,double_just_below_one,,seg33.c 33:0x01a0: the double 0.99999... at DS:0x207C so the square root rounds up. Also covers the used offsets DS:0x2080 (no label of their own; pass 2 reaches them through this macro)
+0x20dc,crt_zero,,34:0x16e5
+0x20ec,crt_runtime_messages,,"34:0x1df5: first entry of the runtime messages (number, text)"
 0x24e8,cipher_seed_a,,first generator of the file cipher (8:0x8a1e)
 0x24ec,cipher_seed_b,,second generator of the file cipher (8:0x8a1e)
+0x24f0,crt_g_format_number,,"34:0x1a8c: near pointer to the converted number (sign, decimal point, digits)"
+0x24f2,crt_float_text_flags,,start of the record that _fltin returns: what was wrong with the text (34:0x2c8a)
+0x24f4,crt_float_text_used,,_fltin: letters of the text that belong to the number (34:0x2c8a)
+0x24fa,crt_float_text_number,,_fltin: the double (34:0x2c8a)
 0x2510,window_pos,,"seg01.c fn_01_0af8: x, y read from DS:0x2510/0x2512 for CreateWindow. Also covers the used offsets DS:0x2512 (no label of their own; pass 2 reaches them through this macro)"
 0x2514,window_size,,"seg01.c fn_01_0af8: cx, cy read from DS:0x2514/0x2516 for CreateWindow. Also covers the used offsets DS:0x2516 (no label of their own; pass 2 reaches them through this macro)"
 0x2518,window_placement_flags,,seg01.c fn_01_0af8: DS:0x2518 & 3 turns nCmdShow 1 into 3
@@ -272,8 +321,8 @@ offset,name,type,evidence
 0x251b,startup_options_high,uint8_t,seg03.c WinMain sets bit 2; seg04.c FRAMEWNDPROC tests bits 2 and 1 (high byte of the word at DS:0x251a)
 0x251c,ini_selection_turn,,"seg01.c ini key 0x9c, default the current turn DS:0x82; seg04.c sync_selected_object compares it with the turn"
 0x251e,ini_selection_id,,seg01.c ini Selection number via 34:0x037a(DS:0x5868); seg04.c sync_selected_object looks it up with 7:0x14a8 and 10:0x26b2
-0x2520,ini_player_letter_maybe,,seg01.c ini key Selection: a letter B..Q in DS:0x2520; seg04.c compared with DS:0x14c
-0x2522,ini_game_id,,seg01.c ini key GameID: up to 10 hex digits into the dword DS:0x2522
+0x2520,ini_player,,"1:0x0d90, the key Selection: the player who had something selected, compared with the current one in 4:0x197a"
+0x2522,ini_game_id,,"1:0x0d90 ""GameID"" of Stars.ini, 4:0x4090 compares it with g_game_id as a dword"
 0x2526,cmdline_turn_count,,seg03.c WinMain: DS:0x2526 = n - 1 (n capped at 1000); seg04.c FRAMEWNDPROC counts it down
 0x2528,ini_message_number,,seg01.c ini key 0xc8; seg04.c sync_selected_object: when above 0 it rebuilds the message index DS:0xab6
 0x252a,tech_arg_mask_maybe,,"seg06.c MESSAGEWNDPROC: DS:0x252a = 1 << (DS:0x4161 & 0xf), the argument of 2:0x50f8"
@@ -326,6 +375,7 @@ offset,name,type,evidence
 0x268c,battle_left_out_players,,"30:0x1ae2 clears it, 30:0x2cb4: bit (1 << player): fleets of the player had no room in the battle"
 0x268e,score_history_counts,,"9:0x80da, 32:0x1a0e: how many records each score history has"
 0x26ae,map_object_pictures,,seg01.c load_res(0x57); seg05.c paint_info_panel mode 8 (5:0x04e8) blits one 64 x 64 picture per map-object kind (index from the kind bits) with 8:0xaa4e
+0x26b0,brush_yellow_unused,,"1:0x0000 creates it (yellow), 3:0x0766 releases it; no other use"
 0x26b6,edited_design,,seg25.c SLOTDLG: the first bytes of the ShipDesign that is being edited or stands for a bare hull
 0x2744,waiting_cargo_change,,"9:0x59d2: the first half of a cargo transfer (24 bytes: id, kind, five changes)"
 0x275c,bitmap_res_77,,seg01.c LoadBitmap(0x77); checked non-zero and deleted (seg03.c). Game meaning unknown: no code in src/ selects it
@@ -352,6 +402,7 @@ offset,name,type,evidence
 0x2804,cursor_drop_part,,seg25.c drag_part: the cursor when a part from a slot is dropped outside the hull
 0x2806,main_window,,seg03.c PostMessage(DS:0x2806, 0x464) starts the game; seg04.c main window handle
 0x2808,part_bitmaps,,"seg25.c draw_part: the bitmaps with the pictures of the parts, 32 in each"
+0x2816,info_title,,5:0x329a makes the title of the information panel here
 0x2870,color_btntext,,the COLORREF of COLOR_BTNTEXT; 11:0x44bc pushes the dword for SetTextColor
 0x2874,listed_designs,,10:0x319a: near pointer to the slots of the listed designs
 0x2876,battle_step,,29:0x053e: far pointer to the BattleStep that the viewer shows
@@ -371,7 +422,8 @@ offset,name,type,evidence
 0x292c,dialog_changed,,"30:0x0000, 30:0x049a: something was changed in the open dialog that is not logged yet; the ship designer uses it as well"
 0x292e,font_arial_8pt,,seg01.c 1:0x08a4: DS:0x292e .. 0x2934 the four names at 8 pt; inventory.md face names Arial, Arial Bold
 0x2930,font_arial_bold_8pt,,seg01.c 1:0x08a4: second of the four 8 pt faces; face name 1 = Arial Bold
-0x2934,font_arial_italic_8pt,,seg01.c 1:0x08a4: the fourth of the 8 pt fonts DS:0x292e to 0x2934; 9:0x3fd8 writes automatic items with it
+0x2932,font_arial_italic_8pt,,"1:0x08a4 third of four 8 pt fonts (string 0x51d ""Arial Italic"")"
+0x2934,font_arial_bold_italic_8pt,,"1:0x08a4 fourth of four 8 pt fonts (string 0x51e ""Arial Bold Italic"")"
 0x2936,font_arial_bold_8pt_rotated,,"seg01.c fn_01_08a4: face name 1 (Arial Bold), 8 pt, lfEscapement 0xc4e"
 0x2938,font_arial_7pt,,"seg01.c fn_01_08a4: 7 pt font of name 0, cell height in DS:0x2676"
 0x293a,font_arial_6pt,,"seg01.c fn_01_08a4: 6 pt font of name 0, cell height in DS:0x2678"
@@ -389,8 +441,8 @@ offset,name,type,evidence
 0x29e8,planet_name_numbers,,"the number of the name of each planet (8:0x8b56); 9:0x15fe, 9:0x1d64, 7:0x1cce"
 0x31b6,edit_old_wndproc,,seg13.c 13:subclass: CallWindowProc with DS:0x31b6 for the edit control
 0x31ba,planet_xy_table,,seg21.c: DS:0x31ba is the planet coordinate table (4 bytes per planet); seg16.c/seg19.c index
-0x4156,message_goto_arg_a_maybe,,seg06.c update_message_controls: set for the goto kinds 6 and 10; DS:0x4156 is passed to 7:0x01a0
-0x4158,message_goto_arg_b_maybe,,seg06.c update_message_controls: set for goto kind 6 with DS:0x4156
+0x4156,message_goto_x,,"6:0x6a68: the first value of the message: where a battle was, or the id of a map object"
+0x4158,message_goto_y,,6:0x6a68: the second value of the message
 0x415a,design_details_top,,seg25.c SLOTDLG: y of the text below the part list and the hull
 0x415c,message_goto_kind,,seg06.c goto kind of the shown message into DS:0x415c (0 none, 1 planet, 2 fleet ...)
 0x415e,cursor_carry_part,,seg25.c drag_part: the cursor when a part can be put into the slot
@@ -401,6 +453,7 @@ offset,name,type,evidence
 0x416a,host_pending_a_maybe,,seg03.c WinMain clears 10 bytes at DS:0x416A; seg04.c HOSTMODEDIALOG tests DS:0x416c / 0x416a
 0x416c,host_pending_b_maybe,,seg03.c WinMain sets DS:0x416C = 1; seg04.c HOSTMODEDIALOG tests it with DS:0x416a
 0x4174,bitmap_info_panel_maybe,,seg01.c LoadBitmap(string 0x661); seg05.c paint_info_panel selects it into a memory DC
+0x4176,report_dlg_proc_instance,,1:0x0000 MakeProcInstance of the report dialog 32:0x0000
 0x417a,design_slots,,seg17.c design slot records of 0x8d bytes at DS:0x417a (slot k at 0x417a + 0x8d * k)
 0x41b6,design_slot0_field_3c_maybe,,"seg19.c: the byte at +0x3c of slot 0 compared with small numbers of the 0x8d-byte record of design slot 0 (array DS:0x417a). Game meaning unknown: pass 1 only compares it, no code names the field"
 0x41f6,design_slot0_flags,,"seg17.c, seg19.c, seg21.c: bit 1 of byte +0x7c (slot 0) tested in the computer-player turns of the 0x8d-byte record of design slot 0 (array DS:0x417a). Game meaning unknown: pass 1 only compares it, no code names the field"
@@ -438,6 +491,7 @@ offset,name,type,evidence
 0x4a62,ai_threshold2_2_maybe,,"seg21.c 21:0x0000: 6 + (turn - 0x64) / 0x16, at most 0xc"
 0x4a63,ai_threshold2_3_maybe,,"seg21.c 21:0x0000: min(DS:0x4a62 / 2 - 1, 3)"
 0x4a64,map_scroll_line,,11:0x0000 SB_LINEUP and SB_LINEDOWN move the scanner by this much
+0x4a66,message_title,,6:0x6a68 copies the title of the message window (Year: 2400 Messages: 1 of 9) here; 6:0x0000 draws it
 0x4ac0,color_windowtext,,seg03.c 3:0x054c: system colour 8 cached in DS:0x4AC0; seg13.c tooltip text colour. Also covers the used offsets DS:0x4ac2 (no label of their own; pass 2 reaches them through this macro)
 0x4ac4,race_wizard_parent,,28:0x0000: the parent window of the pages
 0x4ac6,race_wizard_layout,,28:0x0000: near pointer to the race wizard's layout in its stack frame
@@ -448,6 +502,7 @@ offset,name,type,evidence
 0x4b68,msg_title_rect_right,,seg06.c hit_test_message_window: rectangle DS:0x4b64.. right edge
 0x4b6a,msg_title_rect_bottom,,seg06.c hit_test_message_window: rectangle DS:0x4b64.. bottom edge
 0x4b6c,res_handle_70,,seg01.c load_res(0x70); only checked non-zero (seg01.c) and freed (seg03.c). Game meaning unknown: no code in src/ reads it
+0x4b6e,dialog_list_y,,26:0x08e2 the y below the lists of the production dialog; 27 the y of the first listed tech item
 0x4b70,goto_place_xy_maybe,,"seg04.c FRAMEWNDPROC: x, y at DS:0x4b70/0x4b72 above 0x3e8 go to 11:0x5142. Also covers the used offsets DS:0x4b72 (no label of their own; pass 2 reaches them through this macro)"
 0x4b74,selection_kind_maybe,,seg03.c WM_KEYDOWN: DELETE/BACKSPACE act when DS:0x4B74 is 2; seg04.c mode letter
 0x4b76,selection_kinds,,"9:0x2a74: which of the two records at the selected place are valid: bit 0 the planet DS:0x4c08, bit 1 the fleet DS:0x4b8c"
@@ -492,6 +547,7 @@ offset,name,type,evidence
 0x4da2,hwnd_msg_next_button,,seg06.c WM_CREATE: buttons DS:0x4d9e..0x4da4: previous, goto, next, delete
 0x4da4,hwnd_msg_delete_button,,seg06.c WM_CREATE: buttons DS:0x4d9e..0x4da4: previous, goto, next, delete
 0x4da6,tooltip_item_id,,seg13.c TOOLTIPWNDPROC: the shown id DS:0x4da6 (-1 none)
+0x4da8,second_sort_ascending,,1 = it was sorted in ascending order: 32:0x3dc6
 0x4daa,playback_text_x,,29:0x1164: where the line with the playback speed is
 0x4dac,playback_text_y,,29:0x1164: see DS:0x4daa
 0x4dae,race_wizard_buttons,,28:0x17a6: the number of rectangles at g_race_wizard_layout
@@ -500,14 +556,18 @@ offset,name,type,evidence
 0x4dba,file_header_version,uint8_t,stars.h FileHeader.version at DS:0x4db2 + 8; seg04.c check_game_file masks it with 0xfe0
 0x4dbb,file_header_version_high_maybe,,seg04.c check_game_file: (DS:0x4dbb & 0xf0) must be 0x20
 0x4dc0,file_header_flags,,stars.h FileHeader.flags at DS:0x4db2 + 0xe; seg04.c check_game_file requires byte 5
-0x51b2,zip_selected_preset,,seg16.c zip_enable_preset_buttons/ZIPORDERDLG: DS:0x51b2 is the selected ZIP preset (radio id - 0x431)
+0x51b2,zip_selected_preset,,"26:0x2d26 the preset that the ZIP production dialog shows, 0 to 3; the research dialog (segment 27) keeps its selected field here"
+0x51b4,race_edited,,28 the race wizard edits this player record of 192 bytes; 1:0x0000 fills it with the standard race of DS:0x0de2
 0x5274,caption_height,,seg03.c 3:0x054c: GetSystemMetrics(4) (SM_CYCAPTION) stored in DS:0x5274
+0x5276,message_format,,6:0x8864 unpacks the format string of a message id into it
 0x5340,ai_threshold_0,,seg19.c ai2_turn:1010 and seg17.c ai0_turn:1423 / ai1_turn:2729 write the thresholds DS:0x5340..0x5343 from the turn DS:0x82; the cursor tests of the computer-player turns read them
 0x5341,ai_threshold_1,,"seg19.c:1011, seg17.c:1425 and :2731: half of DS:0x5340"
 0x5342,ai_threshold_2,,"seg19.c:1016, seg17.c:1441 and :2747: 6 + (turn - 0x64) / 0x16, at most 0xc", at most 0xc
 0x5343,ai_threshold_3,,"seg19.c:1021, seg17.c:1450 and :2756: min(DS:0x5342 / 2 - 1, 3)", 3)
 0x5344,small_ship_pictures,,10:0x2d28: bitmaps with 32 ship pictures of 32 x 32 pixels each
+0x534e,message_kinds,,6:0x752e sets the bit of each message id that is in the message buffer; 6:0x7294 compares them with the filter bits DS:0x5508
 0x5380,brush_dark_yellow,,1:init CreateSolidBrush 0x007f7f
+0x5382,serial_computer_id,,6:0x0000 copies DS:0x564c (the id of this computer) here when a serial number was accepted
 0x538e,filter_enemy_classes,,11:0x3638 bit per hull class: only these ships of other players are counted when the class filter is on
 0x5390,credits_pixel_offset,,seg03.c credits WM_INITDIALOG/WM_TIMER: DS:0x5390 pixel offset
 0x5394,file_text_end,,seg03.c 3:file load: the end of the loaded text in DS:0x5394/0x5396
@@ -521,7 +581,8 @@ offset,name,type,evidence
 0x53b2,cursor_divider_both,,seg01.c cursors table: resource 0x107; seg04.c hit_test_dividers returns it where the bars cross
 0x53b4,browser_dlg_proc_instance,,"seg01.c procs table: MakeProcInstance of 27:0x1604 BROWSERDLG; seg04.c frame_on_command CreateDialog(.., DS:0x53b4)"
 0x53b8,edited_battle_plan,,"30:0x049a, 30:0x038e: the BattlePlan that the dialog changes"
-0x53e0,hwnd_msg_subject_combo,,seg06.c file header: combo box MsgDD DS:0x53e0
+0x53dc,score_captions_width,,width of the captions to the left of the score sheets: 32:0x0d70
+0x53e0,hwnd_msg_recipient_combo,,"6:0x0000 creates it with ""Everybody"" and the names of the players"
 0x53e2,timer_proc,,seg04.c 10000 ms timer with procedure DS:0x53e2
 0x53e6,design_shown,,"seg25.c: far pointer to the design on show in the ship designer or in a pop-up, 0 = none"
 0x53ea,comment_text_buffer,,seg06.c 6:comment store: text buffer DS:0x53ea. Also covers the used offsets DS:0x53ec (no label of their own; pass 2 reaches them through this macro)
@@ -563,6 +624,7 @@ offset,name,type,evidence
 0x553a,fleet_count,,seg16.c /seg19.c: count DS:0x553A of the fleet pointer table DS:0xBA
 0x553c,pen_dark_green,,1:init CreatePen 0x007f00
 0x553e,message_text_buffer,,seg06.c 6:0x7778 format_message expands a message into DS:0x553e
+0x563e,crt_atof_result,,34:0x1ecd
 0x5646,definition_end,,15:0x39d4: far pointer to the end of the definition file's text
 0x564a,designer_view,,"seg25.c SLOTDLG: what the ship designer shows: 0 existing designs, 1 hulls, 2 enemy designs, 3 components, 4 a design being edited"
 0x564c,computer_id,,"8:0xb6b6: volume labels, their dates and the sizes of the hard disks C: and D:"
@@ -577,6 +639,8 @@ offset,name,type,evidence
 0x5742,environment_brushes,,28:0x11a8 paints the bar of axis n with brush 2 n
 0x574e,pen_red,,1:init CreatePen 0x0000ff
 0x5750,brush_scan_range,,11:0x0b46 makes it: the brush of the penetrating scanner circles
+0x5752,pen_dark_blue,,1:0x0000 the pen of colour 00007F (blue half)
+0x5754,bar_brushes,,"1:0x0000 blue, green, yellow and red, each bright and dark; 5:0x04e8 draws the bars of the info panel with them"
 0x5764,game_file_name,,seg03.c DS:0x5764 is the game file name; seg01.c ini key File1 copied to it
 0x5864,cursor_scanner_add,,1:init LoadCursor ScannerAdd
 0x5866,text_buffer,,seg03.c/seg04.c/seg13.c: _wsprintf(DS:0x5866. Also covers the used offsets DS:0x5867 (no label of their own; pass 2 reaches them through this macro), ...) shared formatted text buffer
@@ -609,6 +673,8 @@ offset,name,type,evidence
 0x5a58,brush_scanner_red,,1:init CreateSolidBrush 0x0000ff (a second red brush beside g_brush_red)
 0x5a5a,landing_count,,9:0x651e: records at DS:0x988
 0x5a5c,brush_blue,,seg01.c brushes1: colour 0xff0000 (blue) stored in DS:0x5a5c; seg04.c paint_host_player_list
-0x5a62,entry_list_ptr_maybe,,"seg21.c 21:0x1e8a: near pointer, count DS:0x6686, walked from the last entry"
+0x5a60,pen_gray_dotted,,1:0x0000 a dotted gray pen; only 3:0x0766 releases it
+0x5a62,available_items,,"26:0x0100 near pointer to the items that can be added to the production queue (dword entries, quantity 1023 = no limit)"
 0x6664,pen_green,,1:init CreatePen 0x00ff00
-0x6686,entry_list_count_maybe,,seg21.c 21:0x1e8a: count DS:0x6686 of the list DS:0x5a62
+0x6666,turn_states,,"4:0x4580: the state of the turn file of each player, TURN_*: string 700 + the state says it"
+0x6686,available_item_count,,26:0x0100 the number of entries of g_available_items
