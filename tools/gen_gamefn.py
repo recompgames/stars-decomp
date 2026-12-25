@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerates the FN_ lists of src/gamefn.h from the DECOMP lines in src/seg*.c. The text above the first list is kept: edit it in place.
+"""Regenerates the FN_ lists of src/gamefn.h from the DECOMP lines in the .c files under src/. The text above the first list is kept: edit it in place.
 Run it after a DECOMP function is added, moved or renamed. With --check nothing is written; exit 1 when the file is out of date."""
 import pathlib
 import re
@@ -10,7 +10,7 @@ LINE = re.compile(r"^DECOMP\((\d+), (0x[0-9a-fA-F]+), (\w+),", re.M)
 
 
 def render(head, sources):
-    """head: the text above the lists; sources: the texts of the seg*.c files."""
+    """head: the text above the lists; sources: the texts of the .c files."""
     functions, places = {}, {}
     for text in sources:
         for seg, off, name in LINE.findall(text):
@@ -30,7 +30,9 @@ def render(head, sources):
 def main():
     path = SRC / "gamefn.h"
     old = path.read_text()
-    new = render(old[: old.index("/* Segment ")], [p.read_text() for p in sorted(SRC.glob("seg*.c"))])
+    new = render(old[: old.index("/* Segment ")], [p.read_text() for p in sorted(SRC.rglob("*.c"))])
+    if "  FN_" not in new:
+        raise SystemExit("gen_gamefn: no DECOMP line in any .c file under src/")
     if new == old:
         return 0
     if "--check" in sys.argv:

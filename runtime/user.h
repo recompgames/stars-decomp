@@ -396,6 +396,8 @@ void PostQuitMessage(int16_t nExitCode);
 HDC16 BeginPaint(HWND16 hwnd, FARPTR lpPaint);
 void EndPaint(HWND16 hwnd, FARPTR lpPaint);
 void InvalidateRect(HWND16 hwnd, FARPTR lpRect, uint16_t bErase); /* lpRect 0: whole client area */
+/* Test hook: sees every call of InvalidateRect (a DIFF compares the arena, and the update region is not in it). */
+extern void (*user_invalidate_hook)(HWND16 hwnd, FARPTR lpRect);
 void ValidateRect(HWND16 hwnd, FARPTR lpRect);
 void UpdateWindow(HWND16 hwnd);
 HDC16 GetDC(HWND16 hwnd);

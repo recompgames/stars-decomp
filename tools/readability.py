@@ -24,7 +24,6 @@ PLACEHOLDER_RE = re.compile(r"\bfn_\d\d_[0-9a-f]{4}\b|\b(?:g_)?(?:DAT_|FUN_)\w*|
 HEX_RE = re.compile(r"(?<![\w.])0[xX][0-9a-fA-F]+(?![\w.])")
 HEX_OK = {0, 1, 0xFF, 0xFFFF}
 DECOMP_AT = re.compile(r"^[ \t]*DECOMP\(\s*(\d+)\s*,\s*" + NUM + r"\s*,\s*(\w+)\s*,[^\n]*", re.M)
-SEGFILE_RE = re.compile(r"^seg\d\d\.c$")
 
 
 class Func:
@@ -71,11 +70,10 @@ def file_metrics(text):
 
 
 def metrics(src):
-    """[Func] for every DECOMP function in src/seg*.c, sorted by (seg, off)."""
+    """[Func] for every DECOMP function in the .c files under src, sorted by (seg, off)."""
     funcs = []
-    for p in sorted(Path(src).glob("seg*.c")):
-        if SEGFILE_RE.match(p.name):
-            funcs += file_metrics(p.read_text(encoding="utf-8", errors="replace"))
+    for p in sorted(Path(src).rglob("*.c")):
+        funcs += file_metrics(p.read_text(encoding="utf-8", errors="replace"))
     return sorted(funcs, key=lambda f: (f.seg, f.off))
 
 

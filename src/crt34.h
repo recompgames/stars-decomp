@@ -1,6 +1,6 @@
 /* The math functions of the C runtime library (segment 34) as C on Fp80 values: the x87 stack cannot cross
  * CALL_ORIG, so each game segment that calls one of them includes this header. The entries of segment 34 itself
- * (src/seg34.c, crt_CIsqrt and so on) run the same C, and their DIFF compares it with the original.
+ * (segment 34, crt_CIsqrt and so on) run the same C, and their DIFF compares it with the original.
  *
  * crt_sqrt_34_0d68 replaces the segment 34 CRT sqrt, 34:0x0D68 (mov dx,0x1AAE; jmp 34:0x1C34):
  * the operand is ST(0) and the result replaces it. Callers: 27 call sites in segments 5, 7, 8, 9,
@@ -34,7 +34,7 @@ static __attribute__((unused)) Fp80 crt_sqrt_34_0d68(Fp80 v)
     fprintf(stderr, "34:0x0d68: sqrt of a negative operand (domain error) is not modelled\n");
     abort();
   }
-  if (g_fp_skip_operand_store_maybe == 0) {
+  if (g_fp_keep_no_operands == 0) {
     double d = fp80_to_f64(v);
     memcpy(g_fp_operand_a, &d, 8);
   }
@@ -89,7 +89,7 @@ static __attribute__((unused)) Fp80 crt_pow_34_0d84(Fp80 base, Fp80 expo)
     fprintf(stderr, "34:0x0d84: pow of a non-positive or non-finite operand is not modelled\n");
     abort();
   }
-  if (g_fp_skip_operand_store_maybe == 0) {
+  if (g_fp_keep_no_operands == 0) {
     double d1 = fp80_to_f64(base), d2 = fp80_to_f64(expo);
     memcpy(g_fp_operand_a, &d1, 8);
     memcpy(g_fp_operand_b, &d2, 8);
@@ -160,7 +160,7 @@ static __attribute__((unused)) uint16_t trig_enter(Fp80 operand, uint16_t store_
     fprintf(stderr, "segment 34 sin, cos, atan2: operand or processor type is not modelled\n");
     abort();
   }
-  if (g_fp_skip_operand_store_maybe == 0) {
+  if (g_fp_keep_no_operands == 0) {
     double d = fp80_to_f64(operand);
     memcpy(LINN(store_at), &d, 8);
   }

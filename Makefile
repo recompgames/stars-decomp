@@ -15,7 +15,7 @@ UNICORN_PREFIX  := $(shell brew --prefix unicorn 2>/dev/null)
 CAPSTONE_PREFIX := $(shell brew --prefix capstone 2>/dev/null)
 
 CFLAGS    := -std=c11 -Wall -Wextra -Werror -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined -DSOFTFLOAT_FAST_INT64
-INCLUDES  := -I. -Itests -Ithird_party/softfloat/source/include -I$(UNICORN_PREFIX)/include -I$(CAPSTONE_PREFIX)/include
+INCLUDES  := -I. -Itests -Itests/scenarios -Ithird_party/softfloat/source/include -I$(UNICORN_PREFIX)/include -I$(CAPSTONE_PREFIX)/include
 LDFLAGS   := -fsanitize=address,undefined -fno-sanitize-recover=undefined -L$(UNICORN_PREFIX)/lib -L$(CAPSTONE_PREFIX)/lib
 LDLIBS    := -lunicorn -lcapstone
 AR        ?= ar
@@ -24,7 +24,7 @@ AR        ?= ar
 # with no .c files is skipped, so later tasks only add files.
 RUNTIME_SRCS := $(wildcard runtime/*.c)
 HARNESS_SRCS := $(filter-out harness/run_original.c,$(wildcard harness/*.c)) build/registry.c
-GAME_SRCS    := $(wildcard src/*.c)
+GAME_SRCS    := $(wildcard src/*.c src/*/*.c)
 
 LIBS :=
 ifneq ($(RUNTIME_SRCS),)
@@ -74,10 +74,10 @@ build/obj/%.o: %.c
 	$(CC) $(CFLAGS) $(INCLUDES) -MMD -MP -c $< -o $@
 
 # Test binaries: tests/test_*.c, runtime/tests/test_*.c, harness/tests/test_*.c
-# and tests/scenarios/test_*.c. Each is linked with every existing library.
+# and tests/scenarios/<folder>/test_*.c. Each is linked with every existing library.
 # The output name flattens the source path: runtime/tests/test_x.c becomes
 # build/tests/runtime_tests_test_x.
-TEST_SRCS := $(wildcard tests/test_*.c runtime/tests/test_*.c harness/tests/test_*.c tests/scenarios/test_*.c)
+TEST_SRCS := $(wildcard tests/test_*.c runtime/tests/test_*.c harness/tests/test_*.c tests/scenarios/test_*.c tests/scenarios/*/test_*.c)
 TEST_BINS := $(addprefix build/tests/,$(subst /,_,$(TEST_SRCS:.c=)))
 
 # -MMD -MP -MF writes build/tests/<name>.d, so editing a header (tests/test.h,
@@ -102,7 +102,7 @@ $(GEN_IMPORTS): tools/gen_imports.py $(wildcard tools/winespec/*.spec)
 
 # Registry of decompiled functions (tools/gen_registry.py). docs/functions.csv is
 # local data, so it is a dependency only when present. Written via a .tmp file.
-build/registry.c: tools/gen_registry.py $(wildcard src/*.c) $(wildcard docs/functions.csv)
+build/registry.c: tools/gen_registry.py $(GAME_SRCS) $(wildcard docs/functions.csv)
 	@mkdir -p build
 	python3 tools/gen_registry.py --src src --csv docs/functions.csv -o $@
 
@@ -136,7 +136,7 @@ all: $(LIBS) $(TEST_BINS) $(GEN_IMPORTS) $(NEDUMP) $(RUN_ORIGINAL)
 # The scenario binaries (tests/scenarios, the long diff tests) run TEST_JOBS at a time, each into
 # its own log under build/test-logs; the logs are then printed in TEST_BINS order. They share no
 # writable file: each writes build/coverage/<seg>_<off>.txt only for its own segment's functions
-# (test_seg21 also for a few 8:/9: functions no other scenario DIFFs). The other binaries run one
+# (test_ai_kind_4 also for a few 8:/9: functions no other scenario DIFFs). The other binaries run one
 # after another first, as before (harness/tests/test_difftest.c reads back a build/coverage file
 # that another harness test could write). TEST_JOBS=1 runs every scenario one at a time.
 TEST_JOBS     ?= 8

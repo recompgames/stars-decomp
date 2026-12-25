@@ -384,11 +384,11 @@ LIVE_UNUSED static uint32_t live_fleet(unsigned n) {
 }
 /* Fill the map object array (up to its capacity) with random minefields, packets, salvage and wormholes, most of them near a fleet. */
 LIVE_UNUSED static void live_scatter_objects(void) {
-  if (g_map_objects_segment_maybe == 0) return;
+  if (g_map_objects_segment == 0) return;
   uint16_t room = g_map_object_capacity;
   g_map_object_count = (uint16_t)rn((room > 40 ? 40u : room) + 1u);
   for (uint16_t i = 0; i < g_map_object_count; i++) {
-    struct MapObject *o = LIN(MK_FP(g_map_objects_segment_maybe, (uint16_t)(g_map_objects + i * sizeof(struct MapObject))));
+    struct MapObject *o = LIN(MK_FP(g_map_objects_segment, (uint16_t)(g_map_objects + i * sizeof(struct MapObject))));
     uint32_t fleet = live_fleet(rn(DS_W(DS_FLEET_COUNT) + 1u));
     const struct Fleet *f = fleet == 0 ? NULL : (const struct Fleet *)LIN(fleet);
     uint8_t *b = (uint8_t *)o;

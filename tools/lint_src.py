@@ -7,16 +7,16 @@ Prints "file:line: message" per problem and exits 1 if there is any, else 0. Wit
 and no csv there is nothing to check and it exits 0 (docs/functions.csv is local-only).
 
 Checks:
- 1. banned constructs in src/*.c and src/*.h (comments and string literals are ignored; #define
+ 1. banned constructs in the .c and .h files under src/ (comments and string literals are ignored; #define
     bodies are scanned too):
     int short long unsigned signed char (use the fixed-width types), uintptr_t/intptr_t/ptrdiff_t,
     malloc/calloc/realloc/free, mutable file-scope variables and non-const static locals (rule a).
     Only a const that qualifies the declarator itself exempts a variable ('const T *p' is mutable). Host pointers stored in
     arena memory cannot be found statically; the diff tests catch those.
  2. every DECOMP(seg, 0xOFF, ...) has a row in the csv, the row's status is not todo, and a
-    segNN.c file only holds DECOMP lines for segment NN; every csv row with status decompiled, tested or
+    file only holds DECOMP lines of one segment; a file name occurs once under src/; every csv row with status decompiled, tested or
     readable has a DECOMP (rules f, i).
- 3. every csv row with status tested or readable has a DIFF(seg, 0xOFF, ...) in tests/scenarios/*.c.
+ 3. every csv row with status tested or readable has a DIFF(seg, 0xOFF, ...) in a .c file under tests/scenarios.
  4. no CALL_ORIG(seg, 0xOFF, ...) targets a function that is already decompiled (a DECOMP line or
     csv status decompiled/tested).
  5. csv statuses are todo/decompiled/tested/readable/unused, and unused rows carry evidence in notes.
@@ -52,7 +52,6 @@ CALL_ORIG_RE = re.compile(r"\bCALL_ORIG\(\s*(\d+)\s*,\s*" + NUM + r"\s*,")
 DIFF_RE = re.compile(r"\bDIFF\(\s*(\d+)\s*,\s*" + NUM + r"\s*,")
 W16API_RE = re.compile(r'W16API\(\s*\w+\s*,\s*\d+\s*,\s*"(\w+)"')
 EXEMPT_RE = re.compile(r"/\*\s*lint:\s*leaf-frame-ok\s+\S.*?\*/", re.S)
-SEGFILE_RE = re.compile(r"^seg(\d\d)\.c$")
 
 
 def strip_code(text):
@@ -242,7 +241,7 @@ def check_readable(files, texts, rows, csv_path, errs):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import readability   # imported here: readability itself imports this module
     for p in files:
-        if not SEGFILE_RE.match(p.name):
+        if p.suffix != ".c":
             continue
         for f in readability.file_metrics(texts[p]):
             row = rows.get((f.seg, f.off))
@@ -272,14 +271,18 @@ def read_csv(path):
 def lint(src, csv_path, scenarios):
     src, csv_path, scenarios = Path(src), Path(csv_path), Path(scenarios)
     errs = []
-    files = sorted(list(src.glob("*.c")) + list(src.glob("*.h"))) if src.is_dir() else []
+    files = sorted(list(src.rglob("*.c")) + list(src.rglob("*.h"))) if src.is_dir() else []
     texts = {p: p.read_text(encoding="utf-8", errors="replace") for p in files}
     codes = {p: strip_code(t) for p, t in texts.items()}
+    names = {}
+    for p in files:
+        if names.setdefault(p.name, p) != p:
+            errs.append(f"{p}: the name {p.name} is taken by {names[p.name]} (the library keeps members by file name)")
     decomps = {}                                    # (seg, off) -> "file:line"
     for p in files:
         check_banned(p, codes[p], errs)
         check_mutable_globals(p, codes[p], errs)
-        m_file = SEGFILE_RE.match(p.name)
+        file_seg = None
         for ln, line in enumerate(codes[p].splitlines(), start=1):
             m = DECOMP_RE.match(line)
             if not m:
@@ -288,9 +291,9 @@ def lint(src, csv_path, scenarios):
             if key in decomps:
                 errs.append(f"{where}: duplicate DECOMP {key[0]}:0x{key[1]:04x} (first at {decomps[key]})")
             decomps[key] = where
-            if m_file and int(m_file.group(1)) != key[0]:
-                errs.append(f"{where}: DECOMP for segment {key[0]} in {p.name}, which holds segment "
-                            f"{int(m_file.group(1))} only")
+            file_seg = file_seg or key[0]
+            if file_seg != key[0]:
+                errs.append(f"{where}: DECOMP for segment {key[0]} in {p.name}, which holds segment {file_seg} only")
     rows = {}
     if csv_path.exists():
         rows = read_csv(csv_path)
@@ -304,7 +307,7 @@ def lint(src, csv_path, scenarios):
                         "(set decompiled or tested)")
     diffs = set()
     if scenarios.is_dir():
-        for p in sorted(scenarios.glob("*.c")):
+        for p in sorted(scenarios.rglob("*.c")):
             code = strip_code(p.read_text(encoding="utf-8", errors="replace"))
             diffs |= {(int(m.group(1)), int(m.group(2), 0)) for m in DIFF_RE.finditer(code)}
     done = set(decomps)

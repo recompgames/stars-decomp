@@ -167,10 +167,19 @@ class LintTest(unittest.TestCase):
         self.edit(self.csv, "fx_add,10,far,,,,0,game,tested", "fx_add,10,far,,,,0,game,todo")
         self.assertIn("status is todo", self.errors())
 
-    def test_decomp_in_wrong_segment_file(self):
-        shutil.move(self.src / "seg01.c", self.src / "seg02.c")
-        self.assertIn("seg02.c", self.errors())
-        self.assertIn("segment 1", self.errors())
+    def test_two_segments_in_one_file(self):
+        with open(self.src / "seg01.c", "a") as f:
+            f.write("DECOMP(2, 0x0000, fx_other, FAR_CDECL)\nvoid fx_other(void)\n{\n}\n")
+        self.assertIn("DECOMP for segment 2 in seg01.c, which holds segment 1 only", self.errors())
+
+    def test_file_in_a_folder(self):
+        before = self.errors()
+        (self.src / "ui").mkdir()
+        shutil.move(self.src / "seg01.c", self.src / "ui" / "x.c")
+        self.assertEqual(self.errors(), before)
+        (self.src / "x.c").write_text("typedef long BAD;\n")
+        self.assertIn("x.c:1", self.errors())
+        self.assertIn("the name x.c is taken", self.errors())
 
     def test_tested_row_without_diff(self):
         (self.scn / "test_seg01.c").write_text("int main(void) { DIFF_FUZZ(1, 0x0000, FAR_CDECL, 1, 10, 1); }\n")

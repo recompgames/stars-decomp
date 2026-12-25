@@ -13,7 +13,7 @@ pseudo-C.
 **(a) Types.** Only `int8_t`, `int16_t`, `int32_t` and the `uint` forms, `FARPTR` (`uint32_t`
 selector:offset, `runtime/include/win16.h`) and `NEARPTR` (`uint16_t` offset into DGROUP,
 `src/stars.h`), plus `bool`. Banned in `src/`: plain `int`, `short`, `long`, `unsigned`, `signed`;
-`char` (use `int8_t`/`uint8_t`); `int64_t`/`uint64_t` (the original is 16/32-bit: a 32 by 32 multiply or a 64 by 32 divide is written with 32-bit pieces, see `imul32_`/`udivmod64_` in `src/seg17.c`); `uintptr_t`/`intptr_t`/`ptrdiff_t`; host pointers stored in arena
+`char` (use `int8_t`/`uint8_t`); `int64_t`/`uint64_t` (the original is 16/32-bit: a 32 by 32 multiply or a 64 by 32 divide is written with 32-bit pieces, see `imul32_`/`udivmod64_` in `segment 17`); `uintptr_t`/`intptr_t`/`ptrdiff_t`; host pointers stored in arena
 memory (a host pointer from `LIN()` lives only inside one expression or one function and is never
 written to game memory or kept in a game struct); `malloc`/`calloc`/`realloc`/`free`; mutable C
 globals (game globals live in DGROUP and are reached through the macros in `src/globals.h`,
@@ -88,7 +88,8 @@ order is part of the diff.
 **(f) Annotations and naming.** A `DECOMP(seg, 0xOFF, name, CONV)` line directly before each
 function (`CONV` is `FAR_PASCAL`, `FAR_CDECL`, `NEAR_PASCAL`, `NEAR_CDECL` or `REGISTER`);
 `tools/gen_registry.py` builds the diff-test registry from it. The function is external (not
-`static`, not `inline`). One file per original segment, `src/segNN.c` with a two-digit NN. A
+`static`, not `inline`). One file per topic, `src/<folder>/<topic>.c`: a file holds functions
+of one original segment only, a segment may have several files, and a file name occurs once under `src/`. A
 function takes its export name if it has one, otherwise a meaningful Ghidra name, otherwise a
 readable name derived from what the function does (owner decision 2026-10-20, PLAN.md phase 5), otherwise
 `fn_NN_OOOO` (segment, hex offset). The C name in `src/` is the canonical name. For a segment that
@@ -132,7 +133,7 @@ example 0x76, 0x160, 0x96a) must first be defined as a data label in Ghidra with
 rerun `ExportGlobals` and `gen_globals.py`. Do not write `LINN(0x....)` by hand to get around it.
 
 **(j) Tests.** Every decompiled function has at least one `DIFF(seg, 0xOFF, conv, args...)` in
-`tests/scenarios/test_segNN.c` (the lint requires it for `tested`). Scalar-only pure functions also
+`tests/scenarios/<folder>/test_<topic>.c`, one per segment (the lint requires it for `tested`). Scalar-only pure functions also
 get `DIFF_FUZZ`. Coverage of the original function is at least 90 percent, or `notes` in
 `docs/functions.csv` justify the gap. Before trusting a scenario, change one constant in the C
 function and see the DIFF fail, then restore the file and check it with `cmp`.
@@ -145,7 +146,7 @@ recorded, or are absent. It must never replace the function under test. The call
 (the caller pops the arguments) or take no argument, and the double must be declared with the exact
 argument count of the original. Every double used by a function is listed in that function's
 `notes` in `docs/functions.csv`, with its blind spots. Make the double a logged thunk (as in
-`tests/scenarios/test_seg03.c`: `stub_install` jumps to an import registered with
+`tests/scenarios/app/test_program.c`: `stub_install` jumps to an import registered with
 `harness_add_import`), so that the call, its argument words and its order against the Win16 API
 calls and the other doubles are entries of the API log that DIFF compares. A double that records
 only into its own memory block compares calls against each other and does not check their order
@@ -216,7 +217,7 @@ uint32_t fn_02_0000(int16_t index)
 ```
 
 Ghidra shows `int FUN_1008_0000(int param_1) { return param_1 * 0x8f + 0x5c3; }`: it loses DX = CS
-(rule h) and the 16-bit wrap (rule b). `tests/scenarios/test_seg02.c` has `DIFF` cases for the
+(rule h) and the 16-bit wrap (rule b). `tests/scenarios/game/test_parts.c` has `DIFF` cases for the
 boundary indices and a `DIFF_FUZZ` run. Mutations that make it fail: `0x8f` to `0x90` (AX differs)
 and `SEG_SEL(2)` to `SEG_SEL(3)` (DX differs).
 
@@ -389,7 +390,7 @@ FISTP m16/m32 (ties and out-of-range values give the integer indefinite 0x8000 /
    site 0x140d), neither of which is called from outside segment 34. The oracle and the C path
    therefore agree by construction: `test_fyl2x_equiv` and `test_f2xm1_equiv` in
    `harness/tests/test_fp.c` check that the hooked oracle and the C path are bit-exact (110000
-   operands each), and `t_pow_34_0d84_native` in `tests/scenarios/test_seg21.c` checks the whole pow
+   operands each), and `t_pow_34_0d84_native` in `tests/scenarios/ai/test_ai_kind_4.c` checks the whole pow
    bit-exact with segment 21's operands. The VALUES of FYL2X and F2XM1 are verified only against
    the reference vectors (`test_fp_vectors` in `test_fp.c`, 70-digit decimal
    arithmetic), not against a real x87 (64-bit significand, microcode); follow-up stars-5yb.
@@ -410,8 +411,8 @@ that jumps to 34:0x1c34, which runs FSQRT) and `pow` (34:0x0d84, a 6-byte stub t
 | address | name | callers outside seg 34 | meaning |
 |---------|------|------------------------|---------|
 | `34:0x0de6` | `FUN_1108_0de6` | 42 call sites in 15 segments (5, 7, 8, 9, 10, 11, 16, 18, 21, 22, 23, 28, 30, 32, 33) | double to 32-bit long conversion (`ftol`): FISTP m64 under RC = truncate, result DX:AX. Use `fp80_to_i32_ftol` as the reference for the game's behaviour. A plain C cast `(long)d` is exact only for \|d\| < 2^31: the original wraps out-of-range values (2^32 + 5 gives 5) and gives 0 for \|d\| >= 2^63 or NaN (integer indefinite, low 32 bits). The old control word is restored. Proven by `test_fp.c` against FISTP m64 (opcode DF /7) in Unicorn under RC = 11b, 100000 seeded operands including out-of-range, 2^32 + 5, 2^63 and NaN: 0 mismatches. |
-| `34:0x0d68` | `FUN_1108_0d68` | 27 call sites in 8 segments (5 x1, 7 x6, 8 x2, 9 x3, 11 x8, 18 x5, 22 x1, 33 x1) | square root (`sqrt`): FSQRT of the operand in ST(0), run under CW = (low byte \| 0x38) \| 0x1300 (the old word is restored). DGROUP stores: the operand as a double at DS:0x1C6A only when DS:0x1E1E is 0, the result as a double at DS:0x18FC, and the byte DS:0x1C9A = 1. Use `crt_sqrt_34_0d68` in `src/crt34.h` as the reference (it uses `fp80_sqrt` and mirrors the CW change and the stores). A negative operand takes the domain-error path (matherr hook, message), which is not modelled: the helper aborts. Proven on the reachable domain only: `fp80_sqrt` against FSQRT in Unicorn by `test_sqrt` in `test_fp.c` (zero, positive normal and negative normal operands, 0 mismatches), the stores by the 33:0x01a0 diff, the CW restore by `t_crt_sqrt_cw` in `test_seg33.c`. |
-| `34:0x0d84` | `FUN_1108_0d84` | 3 call sites in 2 segments (21:0x29da at `src/seg21.c` line 368, 21:0x123e at line 1919, 7:0x0262) | power (`pow`): ST(1) is the base, ST(0) the exponent, the result replaces both. t = exponent * log2(base) (FYL2X), n = FRNDINT(t), f = t - n, r = F2XM1(\|f\|) + 1 (1 / r when f < 0), result = r * 2^n (FSCALE); a zero exponent gives 1.0. Run under CW = (low byte \| 0x38) \| 0x1300 (restored); stores the base and exponent as doubles at DS:0x1C6A / 0x1C72 when DS:0x1E1E is 0, the result at DS:0x18FC and the byte DS:0x1C9A = 1. Use `crt_pow_34_0d84` in `src/crt34.h` as the reference (it uses `fp80_fyl2x` and `fp80_f2xm1`, no host libm). A base that is not positive and normal, a non-finite or denormal exponent and \|t\| >= 2^14 take the domain/overflow paths (matherr hook), which are not modelled: the helper aborts. The oracle runs the same helpers for FYL2X and F2XM1 (`harness_hook_x87_transc`), so `t_pow_34_0d84_native` (`test_seg21.c`) is bit-exact against the original's sequence; the helpers' values are checked only by the reference vectors in `test_fp.c`, not against a real x87 (see Floating point rule 5, follow-up stars-5yb). |
+| `34:0x0d68` | `FUN_1108_0d68` | 27 call sites in 8 segments (5 x1, 7 x6, 8 x2, 9 x3, 11 x8, 18 x5, 22 x1, 33 x1) | square root (`sqrt`): FSQRT of the operand in ST(0), run under CW = (low byte \| 0x38) \| 0x1300 (the old word is restored). DGROUP stores: the operand as a double at DS:0x1C6A only when DS:0x1E1E is 0, the result as a double at DS:0x18FC, and the byte DS:0x1C9A = 1. Use `crt_sqrt_34_0d68` in `src/crt34.h` as the reference (it uses `fp80_sqrt` and mirrors the CW change and the stores). A negative operand takes the domain-error path (matherr hook, message), which is not modelled: the helper aborts. Proven on the reachable domain only: `fp80_sqrt` against FSQRT in Unicorn by `test_sqrt` in `test_fp.c` (zero, positive normal and negative normal operands, 0 mismatches), the stores by the 33:0x01a0 diff, the CW restore by `t_crt_sqrt_cw` in `test_map_things.c`. |
+| `34:0x0d84` | `FUN_1108_0d84` | 3 call sites in 2 segments (21:0x29da at `segment 21` line 368, 21:0x123e at line 1919, 7:0x0262) | power (`pow`): ST(1) is the base, ST(0) the exponent, the result replaces both. t = exponent * log2(base) (FYL2X), n = FRNDINT(t), f = t - n, r = F2XM1(\|f\|) + 1 (1 / r when f < 0), result = r * 2^n (FSCALE); a zero exponent gives 1.0. Run under CW = (low byte \| 0x38) \| 0x1300 (restored); stores the base and exponent as doubles at DS:0x1C6A / 0x1C72 when DS:0x1E1E is 0, the result at DS:0x18FC and the byte DS:0x1C9A = 1. Use `crt_pow_34_0d84` in `src/crt34.h` as the reference (it uses `fp80_fyl2x` and `fp80_f2xm1`, no host libm). A base that is not positive and normal, a non-finite or denormal exponent and \|t\| >= 2^14 take the domain/overflow paths (matherr hook), which are not modelled: the helper aborts. The oracle runs the same helpers for FYL2X and F2XM1 (`harness_hook_x87_transc`), so `t_pow_34_0d84_native` (`test_ai_kind_4.c`) is bit-exact against the original's sequence; the helpers' values are checked only by the reference vectors in `test_fp.c`, not against a real x87 (see Floating point rule 5, follow-up stars-5yb). |
 | `34:0x0daa` | `FUN_1108_0daa` | 8:0x9482, 11:0x3b0c (drawing) | sine (`sin`) of ST(0): `crt_sin_34_0daa` in `src/crt34.h` |
 | `34:0x0db0` | `FUN_1108_0db0` | the same | cosine (`cos`) of ST(0): `crt_cos_34_0db0` |
 | `34:0x0de0` | `FUN_1108_0de0` | 8:0x9482, 11:0x3b0c, 11:0x6a8a (drawing) | arc tangent (`atan2`), ST(1) is y and ST(0) x: `crt_atan2_34_0de0` |

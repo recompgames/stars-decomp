@@ -4,7 +4,7 @@
 usage: gen_registry.py [--src DIR] [--csv FILE] [-o OUT]
        defaults: src/  docs/functions.csv  build/registry.c
 
-Each decompiled function in src/*.c is preceded by a line
+Each decompiled function in a .c file under src/ is preceded by a line
     DECOMP(seg, 0xOFF, name, CONV)        CONV: FAR_PASCAL FAR_CDECL NEAR_PASCAL NEAR_CDECL REGISTER NEAR_REGISTER
 and is then defined as an ordinary (non-static, non-inline) C function whose parameters and return
 type are the fixed-width int8_t/uint8_t/int16_t/uint16_t/int32_t/uint32_t/bool (far pointers are
@@ -159,7 +159,7 @@ def adapter(entry):
 def generate(src_dir, csv_path):
     entries = []
     src_dir = Path(src_dir)
-    for p in sorted(src_dir.glob("*.c")) if src_dir.is_dir() else []:
+    for p in sorted(src_dir.rglob("*.c")) if src_dir.is_dir() else []:
         entries += scan_source(p)
     seen, names = {}, {}
     for e in entries:
@@ -211,6 +211,8 @@ def main(argv):
             return 2
     try:
         text = generate(src, csv_path)
+        if "dt_registry_count = 0;" in text:
+            raise GenError(f"no DECOMP line in any .c file under {src}")
     except GenError as e:
         print(f"gen_registry: error: {e}", file=sys.stderr)
         return 1

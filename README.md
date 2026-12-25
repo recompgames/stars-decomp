@@ -12,8 +12,8 @@ read, and prove every function behaves exactly like the original machine code.
 
 | Path | What it is | Read it when |
 |------|------------|--------------|
-| `src/` | **The decompiled game.** `segNN.c` holds the functions of original code segment NN; `stars.h` the game structs, `globals.h` the named globals. | You want to read the game. Start here. |
-| `tests/scenarios/` | Differential tests, one `test_segNN.c` per segment: each runs the original function and the C function from the same memory and compares every byte. | You want the evidence that a function is right. |
+| `src/` | **The decompiled game.** One folder per subject (`app`, `base`, `ui`, `game`, `turn`, `ai`, `files`, `crt`), one file per topic; `stars.h` the game structs, `globals.h` the named globals. | You want to read the game. Start here. |
+| `tests/scenarios/` | Differential tests, one file per original segment, in the same folders: each runs the original function and the C function from the same memory and compares every byte. | You want the evidence that a function is right. |
 | `docs/` | `PLAN.md` and `CONVENTIONS.md`. | You want the why. |
 | `harness/` | Test machinery: runs the original x86 code in the Unicorn emulator next to the C code. | You are changing how tests run. |
 | `runtime/` | Test machinery: the Win16 API (KERNEL, USER, GDI, ...) and the segmented memory model the original code and the C code both run on. | You are changing how tests run. |

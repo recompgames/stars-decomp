@@ -134,14 +134,14 @@ review. Captures show real screens: look at each one before sharing it, and neve
 
 1. Pick a row in `docs/functions.csv` (`python3 tools/progress.py` shows what is left; `bd ready` shows
    tracked work). Read `re/decomp/segNN/<off>_<name>.c` for a starting point.
-2. Write it in `src/segNN.c` following docs/CONVENTIONS.md. Each function is preceded by
+2. Write it in `src/<folder>/<topic>.c` following docs/CONVENTIONS.md. Each function is preceded by
    `DECOMP(seg, 0xOFF, name, CONV)` (CONV: FAR_PASCAL, FAR_CDECL, NEAR_PASCAL, NEAR_CDECL, REGISTER) and
    uses fixed-width types only. Functions whose locals have their address taken mirror the original
    stack frame with `FRAME_ENTER` / `FRAME_LEAVE` (`runtime/frame.h`).
-3. Add scenarios to `tests/scenarios/test_segNN.c`. `DIFF(seg, off, conv, args...)` runs the original
+3. Add scenarios to `tests/scenarios/<folder>/test_<topic>.c`. `DIFF(seg, off, conv, args...)` runs the original
    function and the C one from the same memory snapshot and compares return registers, all memory
    outside the callee's own frame, and the ordered Win16 API call log. A worked example is
-   `tests/scenarios/test_seg02.c`.
+   `tests/scenarios/game/test_parts.c`.
 4. `make test` (this also runs `tools/lint_src.py`), then set the function's `status` in
    `docs/functions.csv`.
 

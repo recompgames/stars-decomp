@@ -56,6 +56,11 @@ class ReadabilityTest(unittest.TestCase):
         self.assertTrue(a.tagged)
         self.assertEqual((a.seg, a.off), (1, 0))
 
+    def test_file_in_a_folder(self):
+        (self.src / "ui").mkdir()
+        (self.src / "seg01.c").rename(self.src / "ui" / "x.c")
+        self.assertEqual(sum(f.raw for f in R.metrics(self.src)), 3)
+
     def test_second_function(self):
         b = {f.name: f for f in R.metrics(self.src)}["fx_b"]
         self.assertEqual(b.raw, 1)            # LINN(0x20) numeric; LINN(p) is not

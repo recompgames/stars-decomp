@@ -15,7 +15,7 @@ class Render(unittest.TestCase):
     def test_file_is_up_to_date(self):
         path = gen_gamefn.SRC / "gamefn.h"
         text = path.read_text()
-        sources = [p.read_text() for p in sorted(gen_gamefn.SRC.glob("seg*.c"))]
+        sources = [p.read_text() for p in sorted(gen_gamefn.SRC.rglob("*.c"))]
         self.assertEqual(gen_gamefn.render(text[: text.index("/* Segment ")], sources), text)
 
 

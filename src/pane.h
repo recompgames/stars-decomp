@@ -30,7 +30,7 @@ enum {
   PART_VALUES_ONLY = 16384, PART_REPAINT = 32768
 };
 enum { PART_CARGO = 1, PART_WAYPOINTS = 32, PART_LOCATION = 64, PART_TASK = 256, PART_COMPOSITION = 512 }; /* the tiles of a fleet */
-enum { KIND_PLANET = 1, KIND_FLEET = 2, KIND_PACKET = 8 }; /* g_selection_kind_maybe and the kind word of an ObjectAt */
+enum { KIND_PLANET = 1, KIND_FLEET = 2, KIND_PACKET = 8 }; /* g_selection_kind and the kind word of an ObjectAt */
 
 /* The bits of g_view_flags: the low four pick what the planets show, the others are the toolbar switches and filters. */
 enum {
@@ -104,7 +104,7 @@ static inline uint16_t print_two(uint16_t format, uint16_t first, uint16_t secon
 static inline void copy_value(uint32_t text) { strcpy(LINN(DS_TEXT_BUFFER), LIN(text)); }
 
 /* An entry of the menu of the things at a place, as popup_menu_choose wants it: the id of the thing and what it is. */
-enum { THING_IS_SPACE = 0x10000000, THING_IS_MAP_OBJECT = 0x20000000 };
+enum { THING_IS_SPACE = 0x10000000, THING_IS_MAP_OBJECT = 0x20000000, THING_IS_TEXT = 0x40000000 /* the id is the number of a game text */ };
 #define THING_IS_FLEET 0x80000000u
 
 static inline struct Planet *cursor_planet(void) { return &NEAR_AT(struct Planet, DS_CURSOR_PLANET); }

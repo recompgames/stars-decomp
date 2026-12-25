@@ -1,4 +1,4 @@
-/* Small pieces that the turns of the computer players are made of (segments 19 and 21). */
+/* Small pieces that the turns of the computer players are made of (segments 18, 19 and 21). */
 #ifndef STARS_SRC_AI_H
 #define STARS_SRC_AI_H
 
@@ -19,7 +19,7 @@ static inline void drop_design(uint16_t slot, int16_t copy_at)
   struct ShipDesign *copy = &BP_LOCAL(struct ShipDesign, copy_at);
   *copy = *own_ship_design(slot);
   copy->flags |= DESIGN_FLAG_FREE;
-  CALL(commit_design_to_slot_maybe, (uint16_t)(rt_bp + copy_at), slot);
+  CALL(commit_design_to_slot, (uint16_t)(rt_bp + copy_at), slot);
 }
 
 /* The minerals and resources that the production queue of a planet leaves over. */
@@ -41,7 +41,7 @@ static inline void select_fleet(const struct Fleet *fleet) { CALL(select_object,
 /* Read the record of a fleet into the selected one, or (0xffff) write the selected one back. */
 static inline void selected_fleet_io(uint16_t fleet_id) { CALL(fleet_record_io, fleet_id, DS_CURRENT_FLEET); }
 enum { STORE_SELECTED = 0xffff };
-static inline struct Waypoint *selected_waypoint(uint16_t n) { return FLEET_WAYPOINT(MK_FP(g_waypoint_table_segment_maybe, g_waypoint_table), n); }
+static inline struct Waypoint *selected_waypoint(uint16_t n) { return FLEET_WAYPOINT(MK_FP(g_waypoint_table_segment, g_waypoint_table), n); }
 /* From the planet where the fleet is to the fleet; below 0 the other way. */
 static inline void load_cargo(const struct Fleet *fleet, uint16_t cargo, int16_t amount)
 {
@@ -56,7 +56,7 @@ static inline void move_colonists(const struct Fleet *fleet, int16_t amount)
 static inline void set_target(struct Waypoint *waypoint, uint16_t kind, uint16_t id, uint32_t place)
 {
   waypoint->target_id = id;
-  waypoint->flags = (uint16_t)((waypoint->flags & ~WAYPOINT_TARGET_MASK) | kind | WAYPOINT_FLAG_1000);
+  waypoint->flags = (uint16_t)((waypoint->flags & ~WAYPOINT_TARGET_MASK) | kind | WAYPOINT_TASK_NOT_DONE);
   waypoint->x = (uint16_t)place;
   waypoint->y = (uint16_t)(place >> 16);
 }
@@ -102,9 +102,7 @@ static inline uint16_t set_fleet_limits(uint8_t *limits)
   limits[3] = (uint8_t)(bombers / 2 - 1 > 3 ? 3 : bombers / 2 - 1);
   return (uint16_t)bombers;
 }
-/* Bit 4 of the game flags: the computer players leave each other alone as long as there is somebody else. */
-enum { GAME_FLAG_SPARE_COMPUTERS = 16 };
-static inline bool spares_computers(void) { return (g_game_flags & GAME_FLAG_SPARE_COMPUTERS) != 0; }
+static inline bool spares_computers(void) { return (g_game_flags & GAME_COMPUTERS_ALLIED) != 0; }
 /* The foreign planet that a warfleet at the planet `from` attacks next, 0 = none. */
 static inline uint32_t planet_to_attack(uint32_t from)
 {

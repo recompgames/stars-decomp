@@ -70,7 +70,7 @@ pass is a behaviour-preserving refactor.
 original/stars26i.exe ──► Ghidra (names, types, pseudo-C)
                                    │
                                    ▼
-          pass 1: faithful C  (src/segNN.c, offsets allowed)  ──► diff test ◄── original x86 in Unicorn
+          pass 1: faithful C  (src/, offsets allowed)         ──► diff test ◄── original x86 in Unicorn
                                    │                                  ▲
           data recovery: globals, structs, enums, file formats        │ same memory image,
                                    │                                  │ same Win16 API call log
@@ -194,7 +194,7 @@ tools/         generators, lint, progress (Python stdlib), nedump, vendored Wine
 ghidra/        Java GhidraScripts (the Ghidra project itself lives in re/ghidra/)
 runtime/       Win16 API stubs in C; runtime/tests/
 harness/       native-only Unicorn harness and diff-test driver; harness/tests/
-src/           decompiled game: segNN.c per code segment (renamed by subsystem in phase 5),
+src/           decompiled game: <folder>/<topic>.c, each from one code segment,
                stars.h (structs, enums, accessors), globals.h (named DGROUP globals), registry
 tests/         test.h, scenarios/ (diff tests), golden/ (game files, git-ignored)
 third_party/   vendored libraries, only if a task's decision requires one (e.g. SoftFloat 3e)

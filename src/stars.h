@@ -68,7 +68,7 @@ enum {
   DS_SHIP_DESIGNS = 0x00BE,    /* FARPTR[16 players] -> ShipDesign[16]: 14:0x0508 */
   DS_DEFAULT_SHIP_DESIGNS = 0x417A, /* static ShipDesign[16] (0x4A4A - 0x417A = 0x8D0): 14:0x0508 points DS:0xBE[current player] here */
   DS_SB_DESIGNS = 0x010C,      /* FARPTR[16 players] -> ShipDesign[10]: 14:0x0508 */
-  DS_MESSAGE_BUF = 0x0AAC,     /* far pointer to message bytes; used length DS:0xAB0, count DS:0xAB4: 6:0x752e (the per-id value-count table is NOT in DGROUP: it is bytes of code segment 6 at cs:0x0E74 + id, src/seg06.c nvals()) */
+  DS_MESSAGE_BUF = 0x0AAC,     /* far pointer to message bytes; used length DS:0xAB0, count DS:0xAB4: 6:0x752e (the per-id value-count table is NOT in DGROUP: it is bytes of code segment 6 at cs:0x0E74 + id, segment 6 nvals()) */
   DS_MAP_OBJECTS = 0x188E,     /* far pointer to MapObject[DS:0x1892], capacity DS:0x1894: 14:0x0508 */
   DS_ZIP_PRESETS = 0x2576,     /* ZipPreset[4]: 26:0x2d26 */
   DS_PLANET_XY = 0x31BA,       /* {u16 x, u16 y}[GameHeader.planet_count]: 14:0x0508 */
@@ -183,7 +183,7 @@ struct FileHeader {
   uint16_t version;                  /* +0x08 (2): 14:0x2caa: (this & 0xfe0) range-checked; stored in DS:0x772 */
   uint16_t turn;                     /* +0x0A (2): 14:0x2caa: compared with GameHeader.turn (DS:0x82) */
   uint16_t player_salt;              /* +0x0C (2): 14:0x2caa: low 5 bits = player index; 14:0x305a seeds 8:0x89aa with this word */
-  uint16_t flags;                    /* +0x0E (2): 14:0x2caa: bits 0x100/0x200/0x400 tested; 14:0x305a bit 4 of the high byte seeds 8:0x89aa */
+  uint16_t flags;                    /* +0x0E (2): FILE_*, and the kind of the file in the low byte */
 };
 STATIC_SIZE(struct FileHeader, 0x10);
 STATIC_OFFSET(struct FileHeader, signature, 0x0);
@@ -192,6 +192,15 @@ STATIC_OFFSET(struct FileHeader, version, 0x8);
 STATIC_OFFSET(struct FileHeader, turn, 0xA);
 STATIC_OFFSET(struct FileHeader, player_salt, 0xC);
 STATIC_OFFSET(struct FileHeader, flags, 0xE);
+/* FileHeader.flags: the kind of the file, and marks. */
+enum {
+  FILE_TURNED_IN = 256,           /* the player is done with the year: write_file_header, check_header */
+  FILE_IN_USE = 512,              /* the host has the game open */
+  FILE_HAS_YEARS = 1024,          /* several years follow each other in the file */
+  FILE_GAME_OVER = 2048,          /* FLAG_C_GAME_OVER */
+  FILE_FROM_SHAREWARE = 4096,     /* the player has no serial number (inferred: this version only reads it, load_orders makes PLAYER_TURN_SHAREWARE of it); part of the cipher's start */
+  FILE_GAME_FLAGS_SHIFT = 13      /* the low flags of the game */
+};
 
 /* GameHeader: see docs/FILE_FORMATS.md section 4. */
 /* GameHeader (64 bytes)
@@ -250,11 +259,11 @@ struct Player {
   uint32_t tech_progress[6];         /* +0x20 (24): resources already spent on the next level of each field: 23:0x0000 */
   int8_t research_percent;           /* +0x38 (1): share of the yearly resources that goes to research: 18:0x28fc sets it (0 when every field is at the maximum); 26:0x29da takes it off the resources left for production */
   uint8_t research_fields;           /* +0x39 (1): low nibble = the field researched now, high nibble = the field to research next: 18:0x28fc */
-  uint32_t research_last_year_maybe; /* +0x3A (4): 15:0x1334 clears it for a new game; the name is a guess */
+  uint32_t research_last_year; /* +0x3A (4): the resources spent on research while the last year was made; 23:0x0000 clears it at the start of a year */
   int8_t attrs[16];                  /* +0x3E (16): the numbers of the race wizard and other attributes (RACE_ATTR_), read by 28:0x21ee and set by 28:0x2200 within the limits of the 16-byte tables at CS:0x300 and CS:0x310; a host turn asks for all but a few of them, 15 too */
   uint32_t trait_bits;               /* +0x4E (4): 28:0x2230 tests bit n in the words at +0x4E/+0x50; 28:0x2254 sets/clears (race wizard) */
   uint16_t special_parts;            /* +0x52 (2): a bit for each part that cannot be researched and was got from the Mystery Trader or a wreck: 30:0x6112, 33:0x1194; 15:0x1334 clears it */
-  uint16_t turn_flags;               /* +0x54 (2): bit 0 = the player is out of the game (9:0x07e0 shows him as deceased), bit 1 = no orders to read or orders sent in (9:0x78a0, 22:0x1f18), bit 2 = his orders key is bad (22:0x1f18); 14:0x0370 keeps these three bits */
+  uint16_t turn_flags;               /* +0x54 (2): PLAYER_TURN_*; 9:0x07e0 shows a player who is out as deceased */
   uint8_t zip_production[26];        /* +0x56 (26): the kind, count and items of the default ZipPreset (DS:0x2584), which the host gives to new planets: 9:0x651e, 9:0x7d1e */
   uint8_t relations[16];             /* +0x70 (16): 14:0x0370 copies block[0x70] bytes from block+0x71 to +0x70 (extent up to the name at +0x80) */
   uint8_t name[32];                  /* +0x80 (32): 14:0x0370 (plain or compressed string, <= 0x20 bytes, via 8:0xa666) */
@@ -278,7 +287,7 @@ STATIC_OFFSET(struct Player, tech_levels, 0x1A);
 STATIC_OFFSET(struct Player, tech_progress, 0x20);
 STATIC_OFFSET(struct Player, research_percent, 0x38);
 STATIC_OFFSET(struct Player, research_fields, 0x39);
-STATIC_OFFSET(struct Player, research_last_year_maybe, 0x3A);
+STATIC_OFFSET(struct Player, research_last_year, 0x3A);
 STATIC_OFFSET(struct Player, attrs, 0x3E);
 STATIC_OFFSET(struct Player, trait_bits, 0x4E);
 STATIC_OFFSET(struct Player, special_parts, 0x52);
@@ -287,6 +296,14 @@ STATIC_OFFSET(struct Player, zip_production, 0x56);
 STATIC_OFFSET(struct Player, relations, 0x70);
 STATIC_OFFSET(struct Player, name, 0x80);
 STATIC_OFFSET(struct Player, plural_name, 0xA0);
+/* Player.turn_flags. */
+enum {
+  PLAYER_TURN_OUT = 1,            /* the player is out of the game: eliminate_player of segment 23 sets it */
+  PLAYER_TURN_SHAREWARE = 2,      /* the orders came from a version without a serial number: load_orders (9) sets it; no key is checked (22), technology ends at level 10 (23, 33) */
+  PLAYER_TURN_KEY_PROBLEM = 4,    /* the serial number is not a real one, or another player has it too: check_orders_keys (22) sets it; slower growth and income (7, 23), fleets refuse (22) */
+  PLAYER_TURN_KEPT = 7,           /* these are in the game file (14), the rest is for one turn */
+  PLAYER_TURN_LEARNED = 8         /* learn_from_wreckage (30) gave them something this turn */
+};
 
 /* Planet: see docs/FILE_FORMATS.md section 5. */
 /* Planet (56 bytes)
@@ -297,14 +314,14 @@ struct Planet {
   uint16_t owner;                    /* +0x02 (2): 14:0x1f0c, 14:0x0508: 0xFFFF = unowned; indexes the player table */
   uint8_t info_level;                /* +0x04 (1): 14:0x1f0c compares it with the block detail field (4db4 & 0x7f) */
   uint8_t flags;                     /* +0x05 (1): 14:0x1f0c, 14:0x0508: bit 1 = has a starbase, bit 3 = updated this turn */
-  uint8_t mineral_fraction_maybe[3]; /* +0x06 (3): the part of a point of mineral_concentration_maybe that is used up (inferred): 14:0x1f0c reads 3 optional bytes into +6..+8; 14:0x4926 writes them */
-  uint8_t mineral_concentration_maybe[3]; /* +0x09 (3): 14:0x1f0c: 3 bytes; 14:0x4926. Name provisional: 20:0x2286 scores a planet as 8 * [0] + 10 * [1] + 7 * [2] and 20:0x0000 sums the three bytes against 15, 30 and 60 (a richness measure). Not sure: whether they are the mineral concentrations or another 3-byte measure (+0x06 and +0x0C hold other triples). */
+  uint8_t mineral_fraction[3]; /* +0x06 (3): the part of a point of mineral_concentration that is used up (inferred): 14:0x1f0c reads 3 optional bytes into +6..+8; 14:0x4926 writes them */
+  uint8_t mineral_concentration[3]; /* +0x09 (3): the concentration of ironium, boranium and germanium; mining lowers it */
   uint8_t env_current[3];            /* +0x0C (3): 14:0x1f0c: 3 bytes (each <= 100) read first and copied to env_original; 14:0x4926 (the three values are the planet environment; per-axis order not proven) */
   uint8_t env_original[3];           /* +0x0F (3): 14:0x1f0c: copy of env_current unless the block carries its own (word flag 0x400); 14:0x4926 sets flag 0x400 when it differs from env_current */
-  uint16_t population_estimate_maybe; /* +0x12 (2): 14:0x1f0c: word read when the block has it; 14:0x4926. Name provisional: 20:0x0000 and 20:0x2998 use (this & 0x0fff) of OTHER players' planets: / 250 + 1 (at most 6) as a rank, and compare it with 0x32. Not sure: that it is a population estimate (a 12-bit count) rather than another scaled value. */
+  uint16_t population_estimate; /* +0x12 (2): what another player knows: the estimated population in the low 12 bits, the estimated defenses in the top 4 */
   uint32_t installations;            /* +0x14 (4): bits 8-19 = mines (18:0x0f1a compares them with the operable maximum 9:0x4a62), bits 20-31 = factories; 14:0x1f0c: 8 bytes copied from the block via 34:0x0c98; 14:0x4926 writes words +0x14..+0x1B */
   uint32_t installations_2;          /* +0x18 (4): bits 0-11 = defenses (18:0x58b0 compares them with colonists / 80); the other bits: 14:0x4926 */
-  uint32_t surface_cargo[4]; /* +0x1C (16): 14:0x1f0c: four 0/1/2/4-byte values widened to dwords; 14:0x4926. Name provisional: [0..2] are compared with 30, 1000, 2500 and 5000 and [3] is divided by 20 into the cargo room a fleet loads (20:0x23ba, 20:0x2286), the same shape as Fleet.cargo[4] (minerals, then colonists). Not sure: that [0..2] are minerals and [3] the population (colonists). */
+  uint32_t surface_cargo[4]; /* +0x1C (16): the minerals on the surface, then the colonists (CARGO_*) */
   union {
     uint32_t starbase;                 /* +0x2C (4): 14:0x1f0c, 14:0x4926: present when flags bit 1; low nibble of the low byte = starbase design index (14:0x0508) */
     struct {
@@ -321,11 +338,11 @@ STATIC_OFFSET(struct Planet, id, 0x0);
 STATIC_OFFSET(struct Planet, owner, 0x2);
 STATIC_OFFSET(struct Planet, info_level, 0x4);
 STATIC_OFFSET(struct Planet, flags, 0x5);
-STATIC_OFFSET(struct Planet, mineral_fraction_maybe, 0x6);
-STATIC_OFFSET(struct Planet, mineral_concentration_maybe, 0x9);
+STATIC_OFFSET(struct Planet, mineral_fraction, 0x6);
+STATIC_OFFSET(struct Planet, mineral_concentration, 0x9);
 STATIC_OFFSET(struct Planet, env_current, 0xC);
 STATIC_OFFSET(struct Planet, env_original, 0xF);
-STATIC_OFFSET(struct Planet, population_estimate_maybe, 0x12);
+STATIC_OFFSET(struct Planet, population_estimate, 0x12);
 STATIC_OFFSET(struct Planet, installations, 0x14);
 STATIC_OFFSET(struct Planet, installations_2, 0x18);
 STATIC_OFFSET(struct Planet, surface_cargo, 0x1C);
@@ -402,7 +419,7 @@ struct Fleet {
   uint8_t unknown_61[1];             /* +0x61 (1): no access found in re/decomp; kept as padding */
   uint16_t waypoint_count;           /* +0x62 (2): 14:0x235e, 14:0x4c86 (byte at +0x62) */
   FARPTR waypoints;                  /* +0x64 (4): 14:0x235e: far pointer (offset +0x64, selector +0x66) to a ListHeader */
-  FARPTR next;                       /* +0x68 (4): the next fleet of a list the caller chains (fleets at one place: src/seg07.c; the own and the enemy fleets of 18:0x1434), 0 = the last one */
+  FARPTR next;                       /* +0x68 (4): the next fleet of a list the caller chains (fleets at one place: segment 7; the own and the enemy fleets of 18:0x1434), 0 = the last one */
   uint16_t chase_left;               /* +0x6C (2): while the fleets move (22:0x1f18): how far a fleet that follows another one can still go this year */
   uint16_t chase_done;               /* +0x6E (2): how far it went already */
   uint32_t chase_fuel;               /* +0x70 (4): and the fuel for that */
@@ -461,7 +478,7 @@ struct ShipDesign {
   uint8_t unknown_02[6];             /* +0x02 (6): no access found in re/decomp; kept as padding */
   uint8_t name[32];                  /* +0x08 (32): 14:0x0000/14:0x342a: string copied to/from +8 (<= 0x20 bytes) */
   uint16_t mass;                     /* +0x28 (2): 16:0x1e02 multiplies the ship count by it, 16:0x13f8 picks the heaviest design by it, 16:0x0962; 14:0x0000 (old layout), 14:0x342a */
-  uint16_t resources, minerals[3];   /* +0x2A (8): what a ship costs: 30:0x4310, 30:0x5050, src/seg22.c */
+  uint16_t resources, minerals[3];   /* +0x2A (8): what a ship costs: 30:0x4310, 30:0x5050, segment 22 */
   uint16_t picture;                  /* +0x32 (2): the number of its picture: 18:0x041e takes one of the four of the hull (the template gives the first) that no other design uses; 14:0x0000 compares it with block byte 3 */
   uint16_t dock_capacity;            /* +0x34 (2): of a starbase: the greatest hull mass it can build, 0 = no dock, 0xffff = any: 23:0x0e68 (the hull record has it at the same place) */
   uint8_t unknown_36[2];             /* +0x36 (2): no access found in re/decomp; kept as padding */
@@ -470,11 +487,11 @@ struct ShipDesign {
   uint8_t slot_count;                /* +0x7A (1): 14:0x0000, 14:0x342a */
   uint8_t version;                   /* +0x7B (1): 14:0x0000: (this < 7) selects the old layout; 14:0x342a */
   uint8_t flags;                     /* +0x7C (1): 14:0x0508 sets bit 1 on every slot at load (free); 14:0x0000 tests bits 1 and 7 */
-  uint16_t turn_designed;         /* +0x7D (2): 14:0x0000 and 14:0x342a (version 7 only). Name provisional: 20:0x1da0 and 20:0x0000 compare (g_current_turn - the previous slot's value) with 5, 15 and 20. Not sure: whether it is the turn a design was last built or queued. */
-  uint32_t total_built;                   /* +0x7F (4): meaning not proven: only these accesses found: 14:0x0000 and 14:0x342a (version 7 only) */
-  uint32_t total_remaining;     /* +0x83 (4): 14:0x0000 and 14:0x342a (version 7 only). Name provisional: 20:0x1da0 and 20:0x0000 only create a design in a slot while this is 0 and compare it with 5000 and 7500. Not sure: whether it counts ships built, cost spent or something else. */
+  uint16_t turn_designed;         /* +0x7D (2): the turn when the design was made */
+  uint32_t total_built;                   /* +0x7F (4): the ships built of this design */
+  uint32_t total_remaining;     /* +0x83 (4): the ships of this design that still exist */
   uint32_t rating;                   /* +0x87 (4): 22:0x0000 stores the battle rating of the design (7:0x336a); 18:0x0d7e sums it over the ships of a fleet */
-  uint16_t seen_by_players;                   /* +0x8B (2): bit n = player n has seen the design (src/seg22.c): 14:0x0508 zeroes it for every design slot */
+  uint16_t seen_by_players;                   /* +0x8B (2): bit n = player n has seen the design (segment 22): 14:0x0508 zeroes it for every design slot */
 };
 STATIC_SIZE(struct ShipDesign, 0x8D);
 STATIC_OFFSET(struct ShipDesign, hull, 0x0);
@@ -629,7 +646,8 @@ enum {
   PROD_TERRAFORM = 12,
   PROD_GENESIS_DEVICE = 13,
   PROD_PACKET_IRONIUM = 14,        /* 14 to 16: a packet of one mineral, 17: a mixed one (18:0x4cf4) */
-  PROD_PACKET_MIXED = 17
+  PROD_PACKET_MIXED = 17,
+  PROD_SCANNER_FIRST = 18, PROD_SCANNER_LAST = 26 /* the planetary scanners, from the simplest to the best */
 };
 /* Where 18:0x2732 (queue_production) puts an item. */
 enum { QUEUE_FRONT = 0, QUEUE_END = 1, QUEUE_ALONE = 2 };
@@ -735,7 +753,7 @@ struct MapObject {
     };
     struct {                         /* a wormhole (kind MAPOBJ_KIND_WORMHOLE) */
       uint16_t wormhole_state;       /* +0x06 (2): 33:0x0742 reads the stability from it */
-      uint16_t seen_mask;            /* +0x08 (2): bit (1 << player): that player has seen this end: src/seg07.c */
+      uint16_t seen_mask;            /* +0x08 (2): bit (1 << player): that player has seen this end: segment 7 */
       uint16_t traversed_mask;       /* +0x0A (2): bit (1 << player): that player has gone through it: 18:0x0c48 */
       uint16_t wormhole_partner;     /* +0x0C (2): the id of the other end */
     };
@@ -769,7 +787,7 @@ count DS:0xAB4). 6:0x752e builds it: word 0 = message id (bits 0-8) | one bit pe
 argument i is a word, clear = a byte); then word 1, then the arguments. Argument count per message id is in DS:0xE74 + id. */
 struct MessageHeader {
   uint16_t id_arg_sizes;             /* +0x00 (2): 6:0x752e: (id & 0x1ff) | argument-size bits << 9 */
-  uint16_t subject;                  /* +0x02 (2): 6:0x752e: the subject word (src/seg06.c: word +2 = subject), then the values; always stored as a word */
+  uint16_t subject;                  /* +0x02 (2): 6:0x752e: the subject word (segment 6: word +2 = subject), then the values; always stored as a word */
 };
 STATIC_SIZE(struct MessageHeader, 0x4);
 STATIC_OFFSET(struct MessageHeader, id_arg_sizes, 0x0);
@@ -945,7 +963,7 @@ STATIC_OFFSET(struct HeapSeg, unknown_0F, 0xF);
 
 #pragma pack(pop)
 
-/* Player.attrs indices: 28:0x21ee(player, 14) is the race value (14:0x1f0c, 14:0x35b0, src/seg02.c). */
+/* Player.attrs indices: 28:0x21ee(player, 14) is the race value (14:0x1f0c, 14:0x35b0, segment 2). */
 enum {
   PLAYER_ATTR_COUNT = 16,
   PLAYER_ATTR_RACE = 14
@@ -979,7 +997,7 @@ enum {
   WAYPOINT_TARGET_FLEET = 0x0200,
   WAYPOINT_TARGET_SPACE = 0x0400,
   WAYPOINT_TARGET_MAP_OBJECT = 0x0800,
-  WAYPOINT_FLAG_1000 = 0x1000,      /* set on the first waypoint of a new fleet (7:0x1f2e) and on those the computer players make; the fleet report (seg32.c, task_not_done) reads it */
+  WAYPOINT_TASK_NOT_DONE = 0x1000,  /* the task of the waypoint is still to be done: set for a new fleet (7:0x1f2e) and by the computer players; the fleet report (task_not_done of segment 32) reads it */
   WAYPOINT_KEEPS_PLACE = 0x2000     /* the fleet it follows went through a stargate: it stays where that one was, 16:0x133e */
 };
 /* Waypoint n of a fleet's waypoint list (behind its 4-byte header). */
@@ -1012,7 +1030,7 @@ enum {
 };
 /* Planet.route_target and driver_target: the planet in the low ten bits, and the warp of the packets, less 4 (18:0x4cf4, 21:0x123e). */
 enum { ROUTE_WARP_MASK = 0x3c00, ROUTE_WARP_SHIFT = 10, ROUTE_WARP_BASE = 4 };
-/* Planet.population_estimate_maybe: the low 12 bits are the estimate, in units of 400 colonists. */
+/* Planet.population_estimate: the low 12 bits are the estimate, in units of 400 colonists. */
 enum { POPULATION_ESTIMATE_MASK = 0x0FFF, DEFENSE_ESTIMATE_SHIFT = 12 };
 /* Kinds of object for 9:0x2a74 (select_object) and 10:0x3aec (change_cargo). */
 enum { OBJECT_PLANET = 1, OBJECT_FLEET = 2, OBJECT_SPACE = 4, OBJECT_MAP_OBJECT = 8 };
@@ -1102,7 +1120,7 @@ struct FreightHubList {
   int16_t count;                     /* +0x02 (2): 0 to 64 */
   struct FreightHub hubs[64];        /* +0x04 */
 };
-/* Colonists that a fleet dropped on a planet of somebody else (g_landings: change_landing of src/seg09.c and 23:0x2fda), and cargo given to a thing of another player
+/* Colonists that a fleet dropped on a planet of somebody else (g_landings: change_landing of segment 9 and 23:0x2fda), and cargo given to a thing of another player
  * (g_foreign_transfers): both are settled when the turn is made (23:0x1e82, 23:0x1c2c). */
 struct Landing { uint16_t fleet, owner, planet, flags /* LANDING_* */; int32_t colonists; };
 struct ForeignTransfer { uint16_t from, to; uint8_t kinds /* OBJECT_* of from, and of to in the high nibble */; int32_t amount[5]; };
@@ -1112,7 +1130,7 @@ STATIC_SIZE(struct Landing, 12);
 STATIC_SIZE(struct ForeignTransfer, 25);
 STATIC_SIZE(struct FreightHub, 0x14);
 STATIC_SIZE(struct FreightHubList, 0x504);
-static inline struct FreightHubList *freight_hubs(void) { return FAR_REC(struct FreightHubList, g_planet_flag_table_segment_maybe, g_planet_flag_table); }
+static inline struct FreightHubList *freight_hubs(void) { return FAR_REC(struct FreightHubList, g_ai_memory_segment, g_ai_memory); }
 
 /* The record of a player, and a ship design slot of the current player. */
 static inline struct Player *player_row(uint16_t player) {
@@ -1190,14 +1208,14 @@ static inline uint8_t map_object_kind(uint8_t owner_kind_bits) {
 
 /* Sentinels: 0xFFFF means "none" in these 16-bit words. */
 enum {
-  /* g_current_player (DS:0x14C) is 0xFFFF when no player is loaded (host / no game): src/seg02.c:137
-   * (NOPLAYER), src/seg04.c:1128, 1736, 2552; src/seg06.c:1300. */
+  /* g_current_player (DS:0x14C) is 0xFFFF when no player is loaded (host / no game): segment 2
+   * (NOPLAYER), segment 4, 1736, 2552; segment 6. */
   NO_PLAYER = 0xFFFF,
   /* g_selected_planet / g_selected_fleet / g_selected_map_object (DS:0x4B84 / 0x4B86 / 0x4B8A) are 0xFFFF
-   * when nothing of that kind is selected: src/seg05.c:295, 447, 452, 459 (local NO_SELECTION). */
+   * when nothing of that kind is selected: segment 5, 447, 452, 459 (local NO_SELECTION). */
   SELECTION_NONE = 0xFFFF,
   /* Planet.owner uses 0xFFFF for "unowned": struct Planet.owner comment (14:0x1f0c, 14:0x0508);
-   * src/seg16.c:1040 treats an unowned planet apart. Only Planet.owner is evidenced; Fleet.owner is not. */
+   * segment 16 treats an unowned planet apart. Only Planet.owner is evidenced; Fleet.owner is not. */
   OWNER_NONE = 0xFFFF,
   PLANET_NONE = 0xFFFF, /* a planet id: Fleet.planet_id of a fleet in deep space, "no planet found" */
   /* Fleet.planet_id is 0xFFFF for a fleet in deep space: struct Fleet.planet_id comment (14:0x235e). */
@@ -1205,7 +1223,7 @@ enum {
   /* 14:0x35b0 picks the host-file name (DSSTR_HST) when the player index is 0xFFFF: DSSTR_HST comment. */
   PLAYER_INDEX_HOST = 0xFFFF,
   /* A message record whose id field is all ones (0x1FF) is deleted: delete_messages 6:0x80fa
-   * (src/seg06.c:526-537, ORs 0x1FF into word +1); src/seg06.c:648 and 672 skip such records when gathering. */
+   * (segment 6, ORs 0x1FF into word +1); segment 6 and 672 skip such records when gathering. */
   MSG_ID_DELETED = 0x01FF
 };
 
@@ -1248,7 +1266,7 @@ enum {
   /* Planet.starbase: low nibble of the low byte = starbase design index (14:0x0508). */
   PLANET_STARBASE_DESIGN_MASK = 0x0F,
   /* Planet.route_target: (word & 0x3FF) = id + 1 of the planet it routes to, 0 = none: 16:0x13f8,
-   * src/seg16.c:1267 and 1313 (pass 1 reads word +0x30 & 0x3ff). */
+   * segment 16 and 1313 (pass 1 reads word +0x30 & 0x3ff). */
   PLANET_ROUTE_TARGET_MASK = 0x03FF,
   /* Player.fleet_and_sb_counts: low 12 bits = fleet count, high 4 bits = starbase design count (14:0x0508). */
   PLAYER_FLEET_COUNT_MASK = 0x0FFF,
@@ -1260,9 +1278,11 @@ enum {
   /* FileHeader.player_salt: low 5 bits = player index (14:0x2caa). */
   FILEHDR_PLAYER_MASK = 0x1F,
   /* Fleet.flags: bit 2 = empty, bit 3 = byte-sized counts (14:0x235e). */
+  FLEET_FLAG_REPEATS_ORDERS = 0x02, /* a waypoint that is done goes to the end of the list: 9:0x59d2, 10:0x6230 */
   FLEET_FLAG_EMPTY = 0x04,
   FLEET_FLAG_BYTE_COUNTS = 0x08, /* in a file */
   FLEET_FLAG_HANDLED = 0x08, /* while the fleets move: this pass is done with it: 22:0x1f18 */
+  FLEET_FLAG_FOUGHT = 0x10,  /* 14:0x5d44: its player sees the planet it is at */
   FLEET_FLAG_STAYED = 0x20,  /* it has not moved this turn: 22:0x1f18 */
   FLEET_FLAG_HURT = 0x40,    /* it went through a stargate or a minefield that did damage: 16:0x0962, 22:0x30b6 */
   FLEET_FLAG_ORDERED = 0x80, /* 18:0x0864: set by the computer players: the fleet has its orders for this turn */
@@ -1271,7 +1291,7 @@ enum {
   /* BattlePlan.flags: bit 6 = the plan is deleted; the order for it has no name (30:0x049a, 14:0x50d6, 9:0x651e). */
   BATTLE_PLAN_FLAG_DELETED = 0x40,
   /* ScoreRecord.ships[i]: low 13 bits mantissa, bits 13-15 times 2 = left shift (32:0x158e). Weak
-   * evidence: src/seg33.c:161 and 1024 also use & 0x1fff, but on other words (an id_kind xor, a local), so
+   * evidence: segment 33 and 1024 also use & 0x1fff, but on other words (an id_kind xor, a local), so
    * they do not prove this field; the proof is the 32:0x158e decoding in the struct ScoreRecord comment. */
   SCORE_SHIPS_MANTISSA_MASK = 0x1FFF,
   SCORE_SHIPS_EXP_SHIFT = 13,
@@ -1305,19 +1325,19 @@ _Static_assert(PLANET_ID_MASK == 0x7FF && PLANET_FLAG_HAS_STARBASE == 2 && PLANE
 
 /* Window command ids (WM_COMMAND wParam) of the main window. The menu ids come from the STARSMENU
  * resource (build/nedump --dump-resources, docs/TOOLING.md section 5; the decimal ids are the ones the
- * dump prints). 4:0x1f40 frame_on_command (src/seg04.c:2415-2535, the comment above it lists them) dispatches on them. */
+ * dump prints). 4:0x1f40 frame_on_command (segment 4, the comment above it lists them) dispatches on them. */
 enum {
   IDM_FILE_NEW = 0x0ED8,          /* "&New..." */
   IDM_FILE_RACE_WIZARD = 0x0081,  /* "Custom &Race Wizard..." */
-  IDM_FILE_OPEN = 0x0ED9,         /* "&Open..." (src/seg04.c:2427 opens a game file, 4:0x3b66) */
+  IDM_FILE_OPEN = 0x0ED9,         /* "&Open..." (segment 4 opens a game file, 4:0x3b66) */
   IDM_FILE_CLOSE = 0x0071,        /* "&Close" */
   IDM_FILE_SAVE = 0x0EDA,         /* "&Save" */
   IDM_FILE_SAVE_SUBMIT = 0x0EDB,  /* "Save &And Submit" */
-  IDM_FILE_PRINT_MAP = 0x00D5,    /* "&Print Map" (src/seg04.c:2432 the print dialog) */
+  IDM_FILE_PRINT_MAP = 0x00D5,    /* "&Print Map" (segment 4 the print dialog) */
   IDM_FILE_EXIT = 0x0EE2,         /* "E&xit" */
-  IDM_VIEW_TOOLBAR = 0x00B3,      /* "&Toolbar" (src/seg04.c:2428 the toolbar toggle) */
+  IDM_VIEW_TOOLBAR = 0x00B3,      /* "&Toolbar" (segment 4 the toolbar toggle) */
   IDM_VIEW_FIND = 0x1068,         /* "&Find..." */
-  IDM_VIEW_ZOOM_25 = 0x0F3D,      /* "25%" ... "400%": nine consecutive ids 0xF3D..0xF45 (src/seg04.c:2431 lists 0xf3d to 0xf45) */
+  IDM_VIEW_ZOOM_25 = 0x0F3D,      /* "25%" ... "400%": nine consecutive ids 0xF3D..0xF45 (segment 4 lists 0xf3d to 0xf45) */
   IDM_VIEW_ZOOM_38 = 0x0F3E,
   IDM_VIEW_ZOOM_50 = 0x0F3F,
   IDM_VIEW_ZOOM_75 = 0x0F40,
@@ -1326,41 +1346,41 @@ enum {
   IDM_VIEW_ZOOM_150 = 0x0F43,
   IDM_VIEW_ZOOM_200 = 0x0F44,
   IDM_VIEW_ZOOM_400 = 0x0F45,
-  IDM_VIEW_LAYOUT_LARGE = 0x0082, /* "&Large Screen" (the layout commands 0x82 to 0x84, src/seg04.c:2428) */
+  IDM_VIEW_LAYOUT_LARGE = 0x0082, /* "&Large Screen" (the layout commands 0x82 to 0x84, segment 4) */
   IDM_VIEW_LAYOUT_MEDIUM = 0x0083,
   IDM_VIEW_LAYOUT_SMALL = 0x0084,
   IDM_VIEW_PLAYER_COLORS = 0x098D, /* "Player &Colors" */
   IDM_VIEW_RACE = 0x009C,         /* "&Race..." */
   IDM_VIEW_GAME_PARAMS = 0x009E,  /* "&Game Parameters..." */
-  IDM_TURN_WAIT = 0x006A,         /* "&Wait for New" (src/seg04.c:2426: the host mode, 4:0x33df) */
-  IDM_TURN_GENERATE = 0x0069,     /* "&Generate" (src/seg04.c:2425: starts the game / turn files) */
+  IDM_TURN_WAIT = 0x006A,         /* "&Wait for New" (segment 4: the host mode, 4:0x33df) */
+  IDM_TURN_GENERATE = 0x0069,     /* "&Generate" (segment 4: starts the game / turn files) */
   IDM_CMD_SHIP_DESIGN = 0x007D,   /* "&Ship Design..." */
   IDM_CMD_RESEARCH = 0x007E,      /* "&Research..." */
   IDM_CMD_BATTLE_PLANS = 0x07DC,  /* "&Battle Plans..." */
   IDM_CMD_RELATIONS = 0x07DE,     /* "&Player Relations..." */
-  IDM_CMD_CHANGE_PASSWORD = 0x010E, /* "&Change Password..." (src/seg04.c:2430, branch L2d6c) */
+  IDM_CMD_CHANGE_PASSWORD = 0x010E, /* "&Change Password..." (segment 4, branch L2d6c) */
   IDM_REPORT_PLANETS = 0x08FD,    /* "&Planets..." */
   IDM_REPORT_FLEETS = 0x08FF,     /* "&Fleets..." */
   IDM_REPORT_ENEMY_FLEETS = 0x0900, /* "&Enemy Fleets..." */
   IDM_REPORT_BATTLES = 0x0901,    /* "&Battles..." */
-  IDM_REPORT_SCORE = 0x005F,      /* "&Score..." (src/seg04.c:2423 lists ids 0x5f, 0x60 together with dialog 0x66, IDD_SCORE) */
-  IDM_DUMP_UNIVERSE = 0x0055,     /* "&Universe Definition" (src/seg04.c:2422: ids 0x53 to 0x55) */
+  IDM_REPORT_SCORE = 0x005F,      /* "&Score..." (segment 4 lists ids 0x5f, 0x60 together with dialog 0x66, IDD_SCORE) */
+  IDM_DUMP_UNIVERSE = 0x0055,     /* "&Universe Definition" (segment 4: ids 0x53 to 0x55) */
   IDM_DUMP_PLANET = 0x0054,       /* "&Planet Information" */
   IDM_DUMP_FLEET = 0x0053,        /* "&Fleet Information" */
   IDM_HELP_INTRO = 0x09C2,        /* "&Introduction" */
-  IDM_HELP_PLAYERS_GUIDE = 0x0101, /* "&Player's Guide" (src/seg04.c:2428 WinHelp) */
-  IDM_HELP_TECH_BROWSER = 0x0100, /* "Technology &Browser" (src/seg04.c:2428) */
+  IDM_HELP_PLAYERS_GUIDE = 0x0101, /* "&Player's Guide" (segment 4 WinHelp) */
+  IDM_HELP_TECH_BROWSER = 0x0100, /* "Technology &Browser" (segment 4) */
   IDM_HELP_TUTORIAL = 0x09C5,     /* "&Tutorial" */
-  IDM_HELP_ABOUT = 0x0063,        /* "&About Stars!..." (src/seg04.c:2423: dialog IDD_ABOUT, 3:0x0ca0) */
-  /* Commands with no menu item (accelerators, buttons, internal posts), named from src/seg04.c:2415-2434. */
-  CMD_GAME_LOADED = 0x0FA1,       /* posted/sent to the main window DS:0x2806 after a game is loaded: 4:0x3b66 (src/seg04.c:1215,
-                                   * 1334, 1927, 2131), 15:0x38E7; the handler L3030 (src/seg04.c:3010) sets bit 0 of DS:0x794,
+  IDM_HELP_ABOUT = 0x0063,        /* "&About Stars!..." (segment 4: dialog IDD_ABOUT, 3:0x0ca0) */
+  /* Commands with no menu item (accelerators, buttons, internal posts), named from segment 4. */
+  CMD_GAME_LOADED = 0x0FA1,       /* posted/sent to the main window DS:0x2806 after a game is loaded: 4:0x3b66 (segment 4,
+                                   * 1334, 1927, 2131), 15:0x38E7; the handler L3030 (segment 4) sets bit 0 of DS:0x794,
                                    * runs 4:0x197a and 4:0x5d98, then invalidates and updates window DS:0x150 */
-  IDM_TURNS_10 = 0x5208,          /* count down 10 / 100 / 1000 turns in DS:0x378 (src/seg04.c:2425) */
+  IDM_TURNS_10 = 0x5208,          /* count down 10 / 100 / 1000 turns in DS:0x378 (segment 4) */
   IDM_TURNS_100 = 0x5209,
   IDM_TURNS_1000 = 0x520A,
-  IDM_RECENT_FILE_FIRST = 0x3A98, /* 0x3A98..0x3AFB: DS:0x4C84 = id - 0x3A98, a recent-file slot (src/seg04.c:2421, 2441) */
-  IDM_RECENT_FILE_LAST = 0x3AFB
+  IDM_POPUP_FIRST = 0x3A98, /* 0x3A98..0x3AFB: the line of a pop-up menu that was chosen, kept in g_popup_choice */
+  IDM_POPUP_LAST = 0x3AFB
 };
 /* One case per id: a duplicate value is a compile error ("duplicate case value"), the unique_values
  * check. The ids are also pinned to the decimal numbers that nedump prints for STARSMENU. */
@@ -1381,7 +1401,7 @@ static inline uint16_t stars_menu_ids_distinct(uint16_t id) {
     case IDM_REPORT_SCORE: case IDM_DUMP_UNIVERSE: case IDM_DUMP_PLANET: case IDM_DUMP_FLEET:
     case IDM_HELP_INTRO: case IDM_HELP_PLAYERS_GUIDE: case IDM_HELP_TECH_BROWSER: case IDM_HELP_TUTORIAL:
     case IDM_HELP_ABOUT: case CMD_GAME_LOADED: case IDM_TURNS_10: case IDM_TURNS_100: case IDM_TURNS_1000:
-    case IDM_RECENT_FILE_FIRST:
+    case IDM_POPUP_FIRST:
       return 1;
     default:
       return 0;
@@ -1405,7 +1425,7 @@ _Static_assert(IDM_REPORT_PLANETS == 2301 && IDM_REPORT_FLEETS == 2303 && IDM_RE
 _Static_assert(IDM_HELP_INTRO == 2498 && IDM_HELP_PLAYERS_GUIDE == 257 && IDM_HELP_TECH_BROWSER == 256 &&
                IDM_HELP_TUTORIAL == 2501 && IDM_HELP_ABOUT == 99, "STARSMENU Help ids");
 _Static_assert(CMD_GAME_LOADED == 4001 && IDM_TURNS_10 == 21000 && IDM_TURNS_1000 == 21002 &&
-               IDM_TURNS_100 == 21001 && IDM_RECENT_FILE_FIRST == 15000 && IDM_RECENT_FILE_LAST == 15099, "non-menu command ids");
+               IDM_TURNS_100 == 21001 && IDM_POPUP_FIRST == 15000 && IDM_POPUP_LAST == 15099, "non-menu command ids");
 
 /* The options of the command line and of the ini file: the word at DS:0x251a (g_startup_options and g_startup_options_high). */
 enum {
@@ -1420,19 +1440,111 @@ enum {
   STARTUP_CREATE_GAME = 1024,      /* A: make a game from a definition file */
   STARTUP_DUMP_FLEETS = 2048, STARTUP_DUMP_PLANETS = 4096, STARTUP_DUMP_UNIVERSE = 8192 /* D: write reports and leave */
 };
-/* The flags of the program, by the byte they are in: g_ui_flags_a_maybe to _e, g_command_line_flags_maybe and g_report_flags_maybe. */
-enum {
-  UIA_MAKING_TURNS = 2, UIA_HOSTING = 8 /* the game is open for its host */, UIA_TURN_IN = 16 /* saved orders are turned in */,
-  UIB_COMPUTERS_DONE = 4 /* the computer players had this turn */, UIB_TUTORIAL = 8, UIB_BUTTON_IS_VIEW = 16 /* of the messages */,
-  UIB_DISPLAY_MASK = 192 /* 0 = a display smaller than 800 by 600 */,
-  UIC_LEAVE_ORDERS = 2 /* load_game does not read the orders */, UIC_NO_PEOPLE = 16 /* no person is left in the game */, UIC_WRITE_PROTECTED = 32,
-  UIC_EXIT_WINDOWS = 64 /* X: Windows ends with the game */, UIC_PARTLY_DONE = 128 /* the orders just looked at are saved, but not turned in */,
-  UID_SHOW_PROGRESS = 4, UID_TOOLBAR = 128,
-  UIE_LOADING = 1, UIE_FOR_HOST = 4 /* a host's file was named at the start: the end of host mode ends the program */,
-  UIE_ZIP_ORDERS_CHANGED = 16, UIE_ZIP_QUEUES_CHANGED = 32, UIE_VIEW_CHANGED = 64, UIE_REPORTS_CHANGED = 128, /* to be written to the ini file */
-  CMDLINE_ORDERS_SAVED = 1,
-  REPORT_CHART_MASK = 15, REPORT_HIDE_NAMES = 64
+/* The flags of the program: seven bytes from DS:0x790 on. A name says which byte the bit is in (FLAG_A_ = g_program_flags_a). "Sets" and "reads" name
+ * the functions or the segments that do it. */
+enum { /* g_program_flags_a */
+  FLAG_A_GAUGES_HIDDEN = 1,       /* the tile of the other fleets shows no fuel and no cargo: draw_fleets_tile (seg 9) sets it and reads it the next time */
+  FLAG_A_MAKING_TURNS = 2,        /* the turn is being worked out: seg 4 and generate_turn (22) set it; much reads it: no reports, no map, real dice */
+  FLAG_A_ACCEPT_UNFINISHED = 4,   /* orders that were not turned in are taken too: check_header (14) reads it, nothing sets it */
+  FLAG_A_HOSTING = 8,             /* the game is open for its host: seg 4 sets it; write_file_header (14) marks the file as in use, check_header does not mind that mark */
+  FLAG_A_TURN_IN = 16,            /* the orders that are saved are turned in: the Save commands (4) and ask_to_save_turn (14) set it, write_file_header reads it */
+  FLAG_A_LEFTOVERS_BEFORE = 32,   /* the research check box as the production dialog found it: production_open_queue (26) sets it, Cancel reads it */
+  FLAG_A_RADIATING_ENGINES = 64,  /* the fleet flies with radiating ram scoops: design_fuel_use (10) sets it, move_one_fleet (22) reads it: colonists die */
+  FLAG_A_NEW_GAME_WIZARD = 128    /* the dialogs for a new game are open: new_game_wizard (15) sets it, nothing reads it */
 };
+enum { /* g_program_flags_b */
+  FLAG_B_WRITING = 1,             /* the message window shows the comment the player writes: toggle_writing (6) sets it, close_game (14) reads it too */
+  FLAG_B_RETRY_OPEN = 2,          /* open_file_to_read (14) waits up to four seconds for a file somebody else uses: generate_turn (22) sets it */
+  FLAG_B_COMPUTERS_DONE = 4,      /* the computer players had this turn: run_computer_player_turns (4) sets and reads it */
+  FLAG_B_TUTORIAL = 8,            /* the tutorial runs: start_tutorial (31) sets it, everything the tutorial watches reads it */
+  FLAG_B_GOTO_VIEWS = 16,         /* the Goto button has shown the place of the message and now reads View: it opens the battle or the production queue (6) */
+  FLAG_B_BATTLE_PLAYING = 32,     /* the battle viewer plays the battle by itself (29) */
+  FLAG_B_DISPLAY_MASK = 192, FLAG_B_DISPLAY_SHIFT = 6, /* the size of the screen, 0 = below 800 x 600: note_screen_size (1) sets it, dialogs and layouts read it */
+  FLAG_B_DISPLAY_MEDIUM = 64,     /* 800 x 600 */
+  FLAG_B_DISPLAY_LARGE = 128      /* 1024 x 768; both bits: 1111 x 888 */
+};
+enum { /* g_program_flags_c */
+  FLAG_C_GAME_OVER = 1,           /* somebody has won: seg 23 and load_game (14) set it; write_scores and write_file_header (14) read it */
+  FLAG_C_LEAVE_ORDERS = 2,        /* load_game (14) does not carry out the saved orders: restart_tutorial_year (4) sets it */
+  FLAG_C_FROM_SHAREWARE = 4,      /* FILE_FROM_SHAREWARE of the file that was opened last: seg 9 and 14 set it, nothing reads it */
+  FLAG_C_COMPACT_PANE = 8, FLAG_C_COMPACT_PANE_SHIFT = 3, /* the tiles of the command pane are the small ones: set_compact_pane (9) sets it, seg 5, 9 and 10 read it */
+  FLAG_C_NO_PEOPLE = 16,          /* no person is left in the game: refresh_turn_states (4) sets it, the host dialog reads it */
+  FLAG_C_WRITE_PROTECTED = 32,    /* the file of the host cannot be written: note_write_protection (14) sets it, the host dialog (4) reads it */
+  FLAG_C_EXIT_WINDOWS = 64,       /* option X: Windows ends with the game: read_option (3) sets it, seg 4 reads it */
+  FLAG_C_NOT_TURNED_IN = 128      /* the orders looked at last are saved, but not turned in: check_header (14) sets it, turn_state (4) reads it */
+};
+enum { /* g_program_flags_d */
+  FLAG_D_DRIVER_BUTTON = 1,       /* the button Set Dest is down: the next planet clicked on the map is the target of the mass driver: seg 9 sets it, seg 11 reads it */
+  FLAG_D_REPAINT_CELLS = 2,       /* the cells of the report still show old text: report_changed (32) sets it, the drawing functions of seg 32 read it */
+  FLAG_D_SHOW_PROGRESS = 4,       /* the ini file wants the progress window with numbers: seg 1 sets it, seg 4 and 8 read it */
+  FLAG_D_NO_COMMAND_2450 = 16,    /* update_main_menu (4) grays the command 2450, which the menu does not have: nothing sets it */
+  FLAG_D_ROUTE_BUTTON = 32,       /* the button Route is down: the same for the route of new ships */
+  FLAG_D_DOUBLED_PRICE = 64,      /* the part costs twice as much, bleeding edge technology: part_cost (10) sets it, the technology browser (27) reads it */
+  FLAG_D_TOOLBAR = 128            /* the toolbar is shown: seg 1, 4 and 31 set it */
+};
+enum { /* g_program_flags_e */
+  FLAG_E_LOADING = 1,             /* a loaded game is not shown yet: show_loaded_game (4) sets it, the map (11) is not drawn */
+  FLAG_E_HISTORY_IS_OLD = 2,      /* the day History of the ini file is more than a month ago: read_history_day (1) sets it, nothing reads it */
+  FLAG_E_FOR_HOST = 4,            /* a host's file was named at the start: the end of host mode ends the program (4) */
+  FLAG_E_PLAIN_PRICES = 8,        /* part_cost (10) does not double a price: set while seg 22 and 30 value ships that are scrapped or lost */
+  FLAG_E_ZIP_ORDERS_CHANGED = 16, /* these four: save_settings (4) has to write them to the ini file. Set by seg 16, */
+  FLAG_E_ZIP_QUEUES_CHANGED = 32, /* by seg 26 and 31, */
+  FLAG_E_VIEW_CHANGED = 64,       /* by seg 4 and 13, */
+  FLAG_E_REPORTS_CHANGED = 128    /* and by seg 32 */
+};
+enum { /* g_program_flags_f */
+  FLAG_F_ORDERS_SAVED = 1,        /* save_orders (9) wrote a file: put_game (4) reads and clears it */
+  FLAG_F_NO_HINT = 2,             /* option H: no hint in the password question: read_option (3) sets it, PASSWORDDLG (8) reads it */
+  FLAG_F_FLEETS_LINKED = 4,       /* Fleet.next chains the fleets of each place: link_fleets_at_same_place (7) sets it; any change of the fleets clears it */
+  FLAG_F_SCORE_VIEW_MASK = 24, FLAG_F_SCORE_VIEW_SHIFT = 3 /* what the score dialog shows: VIEW_* of seg 32 */
+};
+enum { /* g_report_flags */
+  REPORT_CHART_MASK = 15,         /* the number that the score chart shows: SCORE_* of seg 32; from the ini file (1) and back (4) */
+  REPORT_DETAILED_FILES = 32,     /* more columns in the text files, and the player's number in their names: from the ini file (1), read by seg 32 */
+  REPORT_HIDE_NAMES = 64          /* the host does not see the names of the players' races: from the ini file (1), read by seg 4 and 15 */
+};
+/* g_game_flags, the choices of the dialog for a new game, and g_game_flags_high. create_game and the dialogs (15) set them. */
+enum {
+  GAME_MAXIMUM_MINERALS = 1,      /* make_minerals (15) */
+  GAME_SLOW_TECH = 2,             /* research costs twice as much: 23, 27, 30 */
+  GAME_ONE_PERSON = 4,            /* all the others are computer players: 4, 6, 14, 15, 30, 33 */
+  GAME_TUTORIAL = 8,              /* the game of the tutorial: 4, 7, 9, 14, 15, 18, 28, 31 */
+  GAME_COMPUTERS_ALLIED = 16, GAME_COMPUTERS_ALLIED_SHIFT = 4, /* the computer players leave each other alone as long as there is somebody else: 17, 20, src/ai.h */
+  GAME_FAST_START = 32,           /* 15 */
+  GAME_PUBLIC_SCORES = 64,        /* write_scores (14): from the year 20 on */
+  GAME_NO_RANDOM_EVENTS = 128,    /* 15, 23 */
+  GAME_HIGH_CLUMPS = 1            /* g_game_flags_high: the planets lie in clumps (15) */
+};
+/* g_tutorial_flags and g_tutorial_flags_high. Together they are one word; the count of repeated warnings lies across both bytes. */
+enum {
+  TUTORIAL_WINDOW_SHOWN = 1,      /* show_tutorial_window (31) */
+  TUTORIAL_SETTINGS_CHANGED = 2,  /* save_settings_for_tutorial (31) clears it, nothing reads it */
+  TUTORIAL_CHECK_DUE = 4,         /* the player did something: seg 4, 6, 9 and 27 set it; FRAMEWNDPROC (4) calls next_tutorial_step when it has time */
+  TUTORIAL_YEAR_DONE = 8,         /* only the next year is left to do: seg 31 sets it, generate_command (4) reads it */
+  TUTORIAL_OVER = 16,             /* the last year has passed (31) */
+  TUTORIAL_QUIET = 32,            /* look only, give no warnings (31) */
+  TUTORIAL_WARNINGS_SHIFT = 6, TUTORIAL_WARNINGS_MASK = 448
+};
+enum { /* g_tutorial_flags_high */
+  TUTORIAL_HIGH_GAME_PLAYS = 2,   /* the player asked to have this year done for them: the panic dialog (31) and seg 4 */
+  TUTORIAL_HIGH_SEEN = 4,         /* the player looked at what the step wants to show: seg 9, 24, 26, 29 and 31 set it, seg 31 reads it */
+  TUTORIAL_HIGH_TOOLBAR_WAS_SHOWN = 8, TUTORIAL_HIGH_PRODUCTION_WAS_SET = 16, /* the settings before the tutorial (31) */
+  TUTORIAL_HIGH_LEFT = 32,        /* end_tutorial (31) sets it */
+  TUTORIAL_HIGH_FIRST_CLOSE = 64  /* closing the window explains once how to get it back (31) */
+};
+/* The heaps of segment 12, by what they hold. */
+enum {
+  HEAP_LISTS = 0,                 /* waypoints and production queues, behind a ListHeader */
+  HEAP_NAMES = 1,                 /* names of fleets */
+  HEAP_MESSAGES = 2, HEAP_PLANETS = 3, HEAP_ORDERS = 4, HEAP_FLEETS = 5,
+  HEAP_TABLES = 6,                /* the fleet table, the tables of a turn, the stacks of a battle */
+  HEAP_DESIGNS = 7,               /* and the battle plans */
+  HEAP_COMMENTS = 8,
+  HEAP_TEXTS = 9,                 /* text files, and file names */
+  HEAP_MAP_OBJECTS = 10, HEAP_BATTLES = 11
+};
+/* The Help button of every dialog, and the commands of WinHelp. */
+enum { ID_HELP = 118, HELP_CONTEXT = 1 /* show the topic with a number */, HELP_CONTENTS = 3 };
 /* The state of a player's turn file (g_turn_states): string TURN_STATE_TEXTS + state. */
 enum { TURN_DEAD = -1, TURN_IN = 0, TURN_MISSING = 1, TURN_PARTLY_DONE = 2, TURN_CORRUPTED = 3, TURN_WRONG_YEAR = 4, TURN_WRONG_GAME = 5, TURN_STATE_TEXTS = 700 };
 /* g_panel_layout_mode. In the large layout the panes are a column to the left of the map; in the others one of them is below the map. */
@@ -1442,19 +1554,19 @@ enum { TIMER_HOST = 13, TIMER_WAIT_FOR_TURN = 14, TIMER_TURN_IS_THERE = 15 };
 /* Dialog template ids (the resource id passed to DialogBox / CreateDialog); the caption is what the
  * dump (build/nedump --dump-resources) prints for that template. */
 enum {
-  IDD_ABOUT = 0x005A,             /* dialog 90 (About, 3:0x0ca0): src/seg04.c:2423 */
-  IDD_SERIAL = 0x0056,            /* dialog 86 "Register Serial Number": src/seg04.c:2157, src/seg06.c:2340 */
-  IDD_ORDERING = 0x0061,          /* dialog 97 "Ordering Information": src/seg03.c:623 */
-  IDD_SCORE = 0x0066,             /* dialog 102, caption "Victory Conditions" (32:0x0a66); src/seg04.c:2423 only pairs it with commands 0x5f/0x60,
+  IDD_ABOUT = 0x005A,             /* dialog 90 (About, 3:0x0ca0): segment 4 */
+  IDD_SERIAL = 0x0056,            /* dialog 86 "Register Serial Number": segment 4, segment 6 */
+  IDD_ORDERING = 0x0061,          /* dialog 97 "Ordering Information": segment 3 */
+  IDD_SCORE = 0x0066,             /* dialog 102, caption "Victory Conditions" (32:0x0a66); segment 4 only pairs it with commands 0x5f/0x60,
                                    * so the name SCORE is a guess from the Score menu item, not proven */
-  IDD_HOST_MODE = 0x0073,         /* dialog 115 "Stars! Host Mode": src/seg04.c:1058 */
-  IDD_RESEARCH = 0x007F,          /* dialog 127 "Research": src/seg04.c:2753 */
-  IDD_TECH_BROWSER = 0x0080,      /* dialog 128 "Technology Browser" (modeless, CreateDialog): src/seg04.c:2778 */
-  IDD_CHANGE_PASSWORD = 0x008D,   /* dialog 141 "Change Password": src/seg04.c:3793 */
-  IDD_PRINT_MAP = 0x00D6,         /* dialog 214 "Print Map": src/seg04.c:3082 */
-  IDD_AUTO_GENERATE = 0x0402,     /* dialog 1026 "Auto Generate Options": src/seg04.c:3804 */
+  IDD_HOST_MODE = 0x0073,         /* dialog 115 "Stars! Host Mode": segment 4 */
+  IDD_RESEARCH = 0x007F,          /* dialog 127 "Research": segment 4 */
+  IDD_TECH_BROWSER = 0x0080,      /* dialog 128 "Technology Browser" (modeless, CreateDialog): segment 4 */
+  IDD_CHANGE_PASSWORD = 0x008D,   /* dialog 141 "Change Password": segment 4 */
+  IDD_PRINT_MAP = 0x00D6,         /* dialog 214 "Print Map": segment 4 */
+  IDD_AUTO_GENERATE = 0x0402,     /* dialog 1026 "Auto Generate Options": segment 4 */
   IDD_RELATIONS = 2008, IDD_BATTLE_PLANS = 2013, IDD_FIND = 4202,
-  IDD_RENAME_BATTLE_PLAN = 0x07E3 /* dialog 2019 "Rename Battle Plan": src/seg16.c:228 */
+  IDD_RENAME_BATTLE_PLAN = 0x07E3 /* dialog 2019 "Rename Battle Plan": segment 16 */
 };
 static inline uint16_t stars_dialog_ids_distinct(uint16_t id) {
   switch (id) {
@@ -1472,16 +1584,9 @@ _Static_assert(IDD_ABOUT == 90 && IDD_SERIAL == 86 && IDD_ORDERING == 97 && IDD_
 
 /* Leaf functions that other segments call by their C name (docs/CONVENTIONS.md rule e: a callee that
  * mirrors no frame is a plain C call). */
-uint16_t toolbar_item_is_on(uint16_t item); /* 13:0x0902 (fn_13_0902): is toolbar item `item` on (src/seg13.c) */
-uint16_t fleet_has_colony_hull(uint32_t fleet); /* 16:0x16f6 (fn_16_16f6): does the fleet hold a ship of hull 14 or 15 (the colony ships) (src/seg16.c) */
-uint16_t fleet_has_scout_frigate_destroyer(uint32_t fleet); /* 16:0x175c (fn_16_175c): does the fleet hold a ship of hull 4, 5 or 6 (scout, frigate, destroyer) (src/seg16.c) */
-
-/* Bits of g_ui_flags_b_maybe. */
-enum {
-  UI_B_WRITING = 1,                  /* the message window shows the comment the player writes */
-  UI_B_TUTORIAL = 8,
-  UI_B_GOTO_VIEWS = 16               /* the Goto button has shown the place of the message and now reads View: it opens the battle or the production queue */
-};
+uint16_t toolbar_item_is_on(uint16_t item); /* 13:0x0902 (fn_13_0902): is toolbar item `item` on (segment 13) */
+uint16_t fleet_has_colony_hull(uint32_t fleet); /* 16:0x16f6 (fn_16_16f6): does the fleet hold a ship of hull 14 or 15 (the colony ships) (segment 16) */
+uint16_t fleet_has_scout_frigate_destroyer(uint32_t fleet); /* 16:0x175c (fn_16_175c): does the fleet hold a ship of hull 4, 5 or 6 (scout, frigate, destroyer) (segment 16) */
 
 /* What 7:0x294e (find_nearest_object) finds at or near a place of the map; the selected place DS:0x4b7c is such a record too. */
 struct NearestHit {
@@ -1525,7 +1630,7 @@ enum {
   DS_STANDARD_RACES = 3554,
   DS_RACE_PASSWORD = 5172,
   DS_RACE_FILE_NAME = 5188,
-  DS_NOTES = 5636, /* g_planet_flag_table */
+  DS_NOTES = 5636, /* g_ai_memory */
   DS_BATTLE_REPORT = 5872,
   DS_CHARACTER_CLASSES = 6485,
   DS_STARTUP_OPTIONS = 9498,

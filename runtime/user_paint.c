@@ -57,7 +57,9 @@ void user_upd_sub(UWnd *w, RECT16 r) {
   if (!w->nupd) w->erase = 0;
 }
 
+void (*user_invalidate_hook)(HWND16 hwnd, FARPTR lpRect);
 void InvalidateRect(HWND16 hwnd, FARPTR lpRect, uint16_t bErase) {
+  if (user_invalidate_hook) user_invalidate_hook(hwnd, lpRect);
   UWnd *w = user_wnd(hwnd);
   if (!w || hwnd == user_desktop()) return;
   user_upd_add(w, lpRect ? *(RECT16 *)LIN(lpRect) : client_rect(w), bErase != 0);

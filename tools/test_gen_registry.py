@@ -90,6 +90,14 @@ class GenRegistryTest(unittest.TestCase):
         out = self.gen()
         self.assertIn("dt_registry_count = 0", out)
 
+    def test_no_decomp_at_all_is_an_error_and_folders_are_read(self):
+        args = ["--src", str(self.root / "src"), "--csv", str(self.root / "f.csv"), "-o", str(self.root / "r.c")]
+        self.write("")
+        self.assertEqual(g.main(args), 1)
+        (self.root / "src" / "ui").mkdir()
+        (self.root / "src" / "ui" / "x.c").write_text("DECOMP(1, 0x0000, add2, FAR_PASCAL)\nint16_t add2(int16_t a, int16_t b) { return a; }\n")
+        self.assertEqual(g.main(args), 0)
+
     def test_main_writes_file_and_reports_error(self):
         self.write("DECOMP(1, 0x0000, add2, FAR_PASCAL)\nint16_t add2(int16_t a, int16_t b) { return a; }\n")
         out = self.root / "out" / "registry.c"
