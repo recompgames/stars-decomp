@@ -202,7 +202,7 @@ uint16_t check_item_usable(uint16_t p)
     if (table->category != query->part.category || query->part.item >= table->count) continue;
     query->record = table_record(table->first, table->record_size, query->part.item);
     const bool ask_race = g_current_player != NO_PLAYER || (table->category & (PART_SHIELD | PART_ARMOR | PART_BEAM)) != 0;
-    if (ask_race && (!fits_race(query, race) || CALL16(special_item_missing_maybe, p) != 0)) result = NOT_FOR_THIS_RACE;
+    if (ask_race && (!fits_race(query, race) || CALL16(special_item_missing, p) != 0)) result = NOT_FOR_THIS_RACE;
     else result = CALL16(check_tech_requirements, (uint16_t)(FP_OFF(query->record) + TECH_AT), FP_SEG(query->record));
   }
   FRAME_LEAVE();

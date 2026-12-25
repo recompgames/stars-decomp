@@ -14,7 +14,7 @@
 
 enum { NOTHING = 0xffff /* no planet, fleet, map object or owner */, MINERALS = 3, AXES = 3 };
 enum { SEES_ENVIRONMENT = 3, FULL_REPORT = 7 }; /* Planet.info_level and Fleet.version */
-enum { DS_INFO_TITLE = 10262, DS_SELECTED_PLACE = 19324, DS_DEEP_SPACE = 1249, DS_KILOTONS = 1241 };
+enum { DS_INFO_TITLE = 10262, DS_DEEP_SPACE = 1249, DS_KILOTONS = 1241 };
 enum { BLACK = 0, RED = 255, GREEN = 32512, OLIVE = 32639, YELLOW = 65535, WHITE = 16777215 };
 
 /* What lies at the selected place. */
@@ -245,7 +245,7 @@ void update_info_header(uint16_t hwnd)
   bool object = false;
   if ((kinds & NEAREST_PLANETS) != 0) {
     if (g_selected_planet != NOTHING) {
-      title = CALL16(table_string_text, g_selected_planet);
+      title = CALL16(planet_name_text, g_selected_planet);
       summary = DS_PLANET_SUMMARY;
     }
   } else if ((kinds & NEAREST_FLEETS) != 0) {
@@ -851,7 +851,7 @@ static void draw_packet_text(uint16_t dc, int16_t x, int16_t y, const struct Map
   if ((warp_bits & MAPOBJ_PACKET_WARP_MASK) != 0) {
     y = draw_buffer(dc, x, y, print_number(format(TRAVELS), MAPOBJ_PACKET_WARP(warp_bits)));
     format(DESTINATION);
-    strcat(LIN(bp_far(FORMAT_AT)), LINN(CALL16(table_string_text, packet->packet_target & PACKET_TARGET_MASK)));
+    strcat(LIN(bp_far(FORMAT_AT)), LINN(CALL16(planet_name_text, packet->packet_target & PACKET_TARGET_MASK)));
     TextOut(dc, x, y, bp_far(FORMAT_AT), (int16_t)strlen(LIN(bp_far(FORMAT_AT))));
   }
   y = next_paragraph(y);

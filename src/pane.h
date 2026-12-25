@@ -86,7 +86,7 @@ static inline void draw_line(uint16_t dc, int16_t x, int16_t y, int16_t width) {
 static inline void show_button(uint16_t button, int16_t how) { ShowWindow(g_pane_buttons[button], how); }
 
 /* The game's text buffer DS:0x5866, where a value is written before it is drawn. */
-enum { DS_TEXT_BUFFER = 22630, NONE_TEXT = 605, OF_TEXT = 733 };
+enum { NONE_TEXT = 605, OF_TEXT = 733 };
 static inline uint16_t load_value(uint16_t number) { return CALL16(load_string_near, number, DS_TEXT_BUFFER); }
 static inline uint16_t print_value(uint16_t number, uint16_t value) {
   return (uint16_t)print_int(ds_far(DS_TEXT_BUFFER), game_text(number), value);

@@ -1,1092 +1,490 @@
-/* Decompiled code segment 33 (NE segment 33, selector 0x0108).
- * Original: stars26i.exe. Oracle: the original machine code, diffed by
- * tests/scenarios/test_seg33.c; Ghidra's pseudo-C in re/decomp/seg33 is only a reading aid.
- *
- * Segment 33 holds the map-object (minefield) code. The map objects are the 18-byte records of
- * struct MapObject, kept sorted by their first word in a far array: base DS:0x188E/0x1890, count
- * DS:0x1892, capacity DS:0x1894. The first word is (kind << 13) | (owner << 9) | serial: bits 9-12
- * the owning player, bits 13-15 the kind, bits 0-8 a serial that makes the key unique.
- *   33:0x0000  insert a record (keeps the array sorted, grows it by 10 records when full)
- *   33:0x015a  delete a record
- *   33:0x01a0  count the planets within a radius (planet table DS:0x31BA sorted by x)
- *   33:0x02d6  draw one line of text of the minefield window (GDI + wsprintf)
- *   33:0x0456  check a position for a new minefield (0xF = not allowed, else a "too close" mask)
- *   33:0x0742  level of a record from its word +6
- *   33:0x0784  the turn processing of the minefields: fleets inside them are hit
- *   33:0x1194  record a tech flag for a player and pick a message and a string word
- *
- * The functions that call out mirror their original frames (CONVENTIONS rule d): FRAME_ENTER_REGS(n,
- * pushes) with n the ENTER size and one push for each PUSH SI / PUSH DI. A callee that is
- * decompiled and mirrors a frame (12:0x0232, 12:0x03ec) is reached through rt_call_far. Callees
- * that are not decompiled yet use CALL_ORIG. Memory is reached in 16-bit pieces: an offset is a
- * uint16_t and wraps like the original's. DS = SS = DGROUP in every function here (the few
- * instructions that load another DS restore it before the next DGROUP access). */
-#include <stdio.h>
-#include <stdlib.h>
+/* Decompiled code segment 33 (NE segment 33, selector 0x0108): the things in space that are neither planets nor fleets: their table, where a wormhole may
+ * be, the gauge of a mineral packet, and the trade with the mystery trader.
+ * Original: stars26i.exe. Oracle: the original machine code, diffed by tests/scenarios/test_seg33.c. */
 #include <string.h>
 
 #include "runtime/fp80.h"
-#include "runtime/gdi.h"
-#include "runtime/text.h"
-#include "runtime/user.h"
-#include "src/stars.h"
 #include "src/crt34.h"
+#include "src/pane.h"
 
-static inline uint8_t rd8(uint16_t seg, uint16_t off) { return *(uint8_t *)LIN(MK_FP(seg, off)); }
-static inline void wr8(uint16_t seg, uint16_t off, uint8_t v) { *(uint8_t *)LIN(MK_FP(seg, off)) = v; }
-static inline uint16_t rd16(uint16_t seg, uint16_t off) {
-  uint16_t v;
-  memcpy(&v, LIN(MK_FP(seg, off)), 2);
-  return v;
-}
-static inline void wr16(uint16_t seg, uint16_t off, uint16_t v) { memcpy(LIN(MK_FP(seg, off)), &v, 2); }
-static inline uint32_t rd32(uint16_t seg, uint16_t off) {
-  uint32_t v;
-  memcpy(&v, LIN(MK_FP(seg, off)), 4);
-  return v;
-}
-static inline void wr32(uint16_t seg, uint16_t off, uint32_t v) { memcpy(LIN(MK_FP(seg, off)), &v, 4); }
-/* DGROUP (DS) words, bytes and dwords. */
-static inline uint8_t drd8(uint16_t off) { return rd8(MEM_SEL_DGROUP, off); }
-static inline void dwr8(uint16_t off, uint8_t v) { wr8(MEM_SEL_DGROUP, off, v); }
-static inline uint16_t drd16(uint16_t off) { return rd16(MEM_SEL_DGROUP, off); }
-static inline void dwr16(uint16_t off, uint16_t v) { wr16(MEM_SEL_DGROUP, off, v); }
-static inline uint32_t drd32(uint16_t off) { return rd32(MEM_SEL_DGROUP, off); }
+static uint16_t player_bit(uint16_t player) { return (uint16_t)(1u << player % 32); }
+static int16_t minus16(int16_t a, int16_t b) { return (int16_t)((uint16_t)a - (uint16_t)b); }
+static int32_t squared_distance(int16_t dx, int16_t dy) { return add32(mul32(dx, dx), mul32(dy, dy)); }
 
-/* Player table: DS:0x5A64 + 0xC0 * player (struct Player in src/stars.h). The offsets used here
- * are fields that stars.h still lists as padding; they are named by their DS address in the
- * comments: +0x06 DS:0x5A6A (word: record_flags, status_flags), +0x1A..+0x1F DS:0x5A7E (six signed
- * bytes, the player's six levels), +0x20 DS:0x5A84 (six dwords, one per level), +0x52 DS:0x5AB6
- * (word, a mask of flags), +0x54 DS:0x5AB8 (byte). */
-static inline uint16_t pl(uint16_t player, uint16_t field) {
-  return (uint16_t)(DS_PLAYERS + (uint16_t)((uint32_t)player * 0xc0u) + field);
-}
+/* ---- The table of the map objects ---- */
 
-/* 33:0x0742 (Ghidra FUN_1100_0742), 65 bytes. PUSH BP; MOV BP,SP; PUSH DI. A leaf.
- * wormhole_instability(obj): FAR CDECL, far pointer to a record at [BP+6]; returns AX. From the word at +6:
- * level = ((w & 0xFFC) >> 2) / 5 + (w & 3) - 2, clamped to 0..6. The division is IDIV with the
- * dividend zero-extended (it is at most 0x3FF), so it never traps. */
+/* MapObject.id_kind: the kind, the owner and a serial number. The table is sorted by it. */
+enum { OBJECT_KIND_SHIFT = 13, OBJECT_OWNER_SHIFT = 9, OBJECT_OWNER_MASK = 15, OBJECT_SERIAL_MASK = 511 };
+
+static uint32_t map_object_at(uint16_t n) { return MK_FP(g_map_objects_segment_maybe, (uint16_t)(g_map_objects + n * sizeof(struct MapObject))); }
+static struct MapObject *map_object(uint16_t n) { return FAR_AT(struct MapObject, map_object_at(n)); }
+
+/* wormhole_instability: how unstable a wormhole is. It gets worse by one every five years, until the wormhole moves.
+ * Tag: 33:0x0742 FUN_1100_0742, FAR CDECL (wormhole: far pointer); AX = 0 (rock solid) to 6. */
 DECOMP(33, 0x0742, wormhole_instability, FAR_CDECL)
-int16_t wormhole_instability(uint32_t obj)
+int16_t wormhole_instability(uint32_t wormhole)
 {
-  uint16_t w = rd16(FP_SEG(obj), (uint16_t)(FP_OFF(obj) + 6));
-  uint16_t low = (uint16_t)(w & 3);
-  uint16_t q = (uint16_t)(((uint16_t)(w & 0xffc) >> 2) / 5);
-  int16_t bx = (int16_t)(uint16_t)(q + low);
-  bx = (int16_t)(uint16_t)((uint16_t)bx - 2);
-  if (bx < 0) return 0;
-  if (bx > 6) bx = 6;
-  return bx;
+  enum { START_MASK = 3, YEARS_SHIFT = 2, YEARS_MASK = 1023, YEARS_PER_STEP = 5, BEST_START = 2, WORST = 6 };
+  uint16_t state = FAR_AT(struct MapObject, wormhole)->wormhole_state;
+  int16_t instability = (int16_t)((state >> YEARS_SHIFT & YEARS_MASK) / YEARS_PER_STEP + (state & START_MASK) - BEST_START);
+  return instability < 0 ? 0 : instability > WORST ? WORST : instability;
 }
 
-/* 33:0x1194 (Ghidra FUN_1100_1194), 170 bytes. ENTER 2,0; PUSH SI. A leaf (the local is not
- * exposed). learn_special_part(flag, player, out): FAR CDECL, flag at [BP+6], player at [BP+8], out (a DS
- * offset) at [BP+0xA]. ORs flag into the player's word DS:0x5AB6 + 0xC0 * player. For a flag that
- * is a single bit from 2 to 0x800 it stores a packed word (a string pair, high byte 0xC0..0xCF) at
- * DS:out and returns the message number 0x10B (0x10C for flag 0x100, 0x10F for 0x400). Any other
- * flag value stores 0xCC04 and returns 0x10B. */
-DECOMP(33, 0x1194, learn_special_part, FAR_CDECL)
-uint16_t learn_special_part(uint16_t flag, int16_t player, uint16_t out)
-{
-  uint16_t off = pl((uint16_t)player, 0x52);
-  dwr16(off, (uint16_t)(drd16(off) | flag));
-  uint16_t msg = 0x10b;
-  uint16_t word;
-  switch (flag) {
-    case 0x40: word = 0xc507; break;
-    case 0x20: word = 0xc608; break;
-    case 0x02: word = 0xcb04; break;
-    case 0x04: word = 0xc206; break;
-    case 0x08: word = 0xc309; break;
-    case 0x10: word = 0xc706; break;
-    case 0x80: word = 0xc412; break;
-    case 0x100: msg = 0x10c; word = 0xce1e; break;
-    case 0x200: word = 0xc008; break;
-    case 0x400: msg = 0x10f; word = 0xcf0e; break;
-    case 0x800: word = 0xcc09; break;
-    default: word = 0xcc04; break;
-  }
-  dwr16(out, word);
-  return msg;
-}
-
-/* 33:0x015a (Ghidra FUN_1100_015a), 70 bytes. PUSH BP; MOV BP,SP; PUSH SI.
- * remove_map_object(off, seg): FAR CDECL, near-pointer part of a record at [BP+6], segment at [BP+8].
- * Deletes that record of the map-object array: when it is not the last one the records behind it
- * move down by one (34:0x0c98 memmove, length ((base - off) / 0x12 + count) * 0x12 - 0x12), then
- * the count DS:0x1892 drops by one. (base - off) is a 16-bit difference divided as a signed
- * IDIV. */
+/* remove_map_object: take an object out of the table; those behind it move up.
+ * Tag: 33:0x015a FUN_1100_015a, FAR CDECL (object: far pointer); no result. */
 DECOMP(33, 0x015a, remove_map_object, FAR_CDECL)
-void remove_map_object(uint16_t off, uint16_t seg)
+void remove_map_object(uint16_t offset, uint16_t segment)
 {
+  enum { SIZE = sizeof(struct MapObject) };
   FRAME_ENTER_REGS(0, 1);
-  uint16_t count = g_map_object_count;
-  uint16_t last = (uint16_t)((uint16_t)(count * 0x12u) + g_map_objects - 0x12);
-  if (last > off) {
-    int16_t diff = (int16_t)(uint16_t)(g_map_objects - off);
-    uint16_t q = (uint16_t)(diff / 0x12);
-    uint16_t len = (uint16_t)((uint32_t)(uint16_t)(q + g_map_object_count) * 0x12u);
-    len = (uint16_t)(len - 0x12);
-    CALL(crt_far_memmove, off, seg, (uint16_t)(off + 0x12), seg, len);
+  if (FP_OFF(map_object_at((uint16_t)(g_map_object_count - 1))) > offset) {
+    int16_t before = (int16_t)(minus16((int16_t)g_map_objects, (int16_t)offset) / SIZE); /* minus the number of objects before it */
+    uint16_t behind = (uint16_t)(before + g_map_object_count - 1);
+    CALL(crt_far_memmove, offset, segment, (uint16_t)(offset + SIZE), segment, (uint16_t)(behind * SIZE));
   }
-  g_map_object_count = (uint16_t)(g_map_object_count - 1);
+  g_map_object_count--;
   FRAME_LEAVE();
 }
 
-/* 33:0x0000 (Ghidra FUN_1100_0000), 346 bytes. ENTER 0x18,0; PUSH DI; PUSH SI.
- * create_map_object(player, kind): FAR CDECL, player at [BP+6], kind at [BP+8]. Inserts a new, zeroed
- * map object into the sorted array and returns its far pointer (DX:AX). The key is
- * ((player << 9) & 0x1E00) | (kind << 13) in the top three bits, plus a serial in bits 0-8: when
- * records with the same key (ignoring the serial) exist the serial is bumped past theirs. With
- * 0x1FF records of one key, or with 0xFD2 records in all, it returns 0 (DX:AX = 0). The array
- * grows by 10 records whenever the capacity DS:0x1894 is not above the count: from nothing it
- * calls 12:0x0232 (heap 10), else 12:0x03ec; the records from the insert position on move up by
- * one record (34:0x0c98). The new record is copied into place (18 bytes, 4 dwords and a word). */
+/* create_map_object: add an empty object to the table with the next free number for its owner and kind.
+ * Tag: 33:0x0000 FUN_1100_0000, FAR CDECL (player, kind: 0 minefield, 1 packet, 2 wormhole, 3 trader); DX:AX = far pointer to it, 0 when there are
+ * 4050 objects, or 511 of this kind. */
 DECOMP(33, 0x0000, create_map_object, FAR_CDECL)
 uint32_t create_map_object(int16_t player, int16_t kind)
 {
-  FRAME_ENTER_REGS(0x18, 2);
-  if ((int16_t)g_map_object_count >= 0xfd2) {
+  enum { FRAME = 24, MOST_OBJECTS = 4050, GROWTH = 10, HEAP = 10, SIZE = sizeof(struct MapObject) };
+  FRAME_ENTER_REGS(FRAME, 2);
+  uint16_t count = g_map_object_count, n = 0;
+  uint16_t id = (uint16_t)((uint16_t)kind << OBJECT_KIND_SHIFT | ((uint16_t)player & OBJECT_OWNER_MASK) << OBJECT_OWNER_SHIFT);
+  bool full = (int16_t)count >= MOST_OBJECTS;
+  while (!full && (int16_t)n < (int16_t)count && map_object(n)->id_kind < id) n++;
+  while (!full && (int16_t)n < (int16_t)count) {
+    full = (id & OBJECT_SERIAL_MASK) == OBJECT_SERIAL_MASK;
+    if (full || map_object(n)->id_kind != id) break;
+    id++;
+    n++;
+  }
+  if (full) {
     FRAME_LEAVE();
     return 0;
   }
-  struct MapObject rec;
-  memset(&rec, 0, sizeof rec);
-  uint16_t cx = (uint16_t)((uint16_t)player << 9);
-  cx = (uint16_t)(cx & 0x1e00);
-  rec.id_kind = (uint16_t)(rec.id_kind ^ cx);
-  uint16_t bx = (uint16_t)((uint16_t)kind << 13);
-  cx = bx;
-  bx = (uint16_t)(bx ^ rec.id_kind);
-  bx = (uint16_t)(bx & 0x1fff);
-  cx = (uint16_t)(cx ^ bx);
-  rec.id_kind = cx;
-
-  uint16_t seg = g_map_objects_segment_maybe;
-  uint16_t off = g_map_objects;
-  uint16_t idx = 0;
-  if ((int16_t)g_map_object_count > 0) {
-    for (;;) {
-      if (rd16(seg, off) >= rec.id_kind) break;
-      off = (uint16_t)(off + 0x12);
-      idx = (uint16_t)(idx + 1);
-      if (!((int16_t)idx < (int16_t)g_map_object_count)) break;
-    }
+  if ((int16_t)g_map_object_capacity <= (int16_t)count) {
+    g_map_object_capacity = (uint16_t)(g_map_object_capacity + GROWTH);
+    uint16_t size = (uint16_t)(g_map_object_capacity * SIZE);
+    uint32_t table = MK_FP(g_map_objects_segment_maybe, g_map_objects);
+    table = table == 0 ? CALL(heap_alloc, size, HEAP) : CALL(heap_realloc, ARG32(table), size, HEAP);
+    g_map_objects = FP_OFF(table);
+    g_map_objects_segment_maybe = FP_SEG(table);
   }
-  if ((int16_t)g_map_object_count > (int16_t)idx && rd16(seg, off) == rec.id_kind) {
-    uint16_t serial = (uint16_t)(rd16(seg, off) & 0x1ff);
-    while ((int16_t)g_map_object_count > (int16_t)idx) {
-      if ((int16_t)serial >= 0x1ff) {
-        FRAME_LEAVE();
-        return 0;
-      }
-      if (rd16(seg, off) != rec.id_kind) break;
-      uint16_t t = (uint16_t)((uint16_t)(rec.id_kind + 1) ^ rec.id_kind);
-      t = (uint16_t)((t & 0xff) | (t & 0x100));
-      rec.id_kind = (uint16_t)(rec.id_kind ^ t);
-      off = (uint16_t)(off + 0x12);
-      serial = (uint16_t)(serial + 1);
-      idx = (uint16_t)(idx + 1);
-      if (!((int16_t)idx < (int16_t)g_map_object_count)) break;
-    }
-  }
-
-  if (!((int16_t)g_map_object_capacity > (int16_t)g_map_object_count)) {
-    g_map_object_capacity = (uint16_t)(g_map_object_capacity + 10);
-    uint32_t r;
-    uint16_t size = (uint16_t)((uint32_t)g_map_object_capacity * 0x12u);
-    if ((g_map_objects_segment_maybe | g_map_objects) == 0) {
-      uint16_t args[2] = {size, 10};
-      r = rt_call_far((uint32_t)FN_heap_alloc, FAR_CDECL, args, 2);
-    } else {
-      uint16_t args[4] = {g_map_objects, g_map_objects_segment_maybe, size, 10};
-      r = rt_call_far((uint32_t)FN_heap_realloc, FAR_CDECL, args, 4);
-    }
-    g_map_objects = FP_OFF(r);
-    g_map_objects_segment_maybe = FP_SEG(r);
-    off = (uint16_t)((uint16_t)((uint32_t)idx * 0x12u) + g_map_objects);
-    seg = FP_SEG(r);
-  }
-  if ((int16_t)g_map_object_count > (int16_t)idx) {
-    uint16_t len = (uint16_t)((uint32_t)(uint16_t)(g_map_object_count - idx) * 0x12u);
-    CALL(crt_far_memmove, (uint16_t)(off + 0x12), seg, off, seg, len);
-  }
-  g_map_object_count = (uint16_t)(g_map_object_count + 1);
-  for (uint16_t i = 0; i < 0x12; i++) wr8(seg, (uint16_t)(off + i), ((const uint8_t *)&rec)[i]);
+  const uint32_t at = map_object_at(n);
+  if ((int16_t)count > (int16_t)n) CALL(crt_far_memmove, ARG32(map_object_at((uint16_t)(n + 1))), ARG32(at), (uint16_t)((count - n) * SIZE));
+  g_map_object_count++;
+  *FAR_AT(struct MapObject, at) = (struct MapObject){.id_kind = id};
   FRAME_LEAVE();
-  return MK_FP(seg, off);
+  return at;
 }
 
-/* 33:0x0456 (Ghidra FUN_1100_0456), 747 bytes. ENTER 0x20,0; PUSH DI; PUSH SI.
- * map_place_crowding(obj): FAR CDECL, far pointer to a map object at [BP+6]; returns AX. Checks the
- * position (x = word +2, y = word +4) where a new minefield may go. 0xF means "not allowed": x or
- * y below 1000 or above the universe limit DS:0x74 * 400 + 0x578, another map object, a planet
- * (DS:0x31BA), or a fleet (DS:0xBA, Fleet +8) on exactly that position (the object itself does not
- * count). Otherwise the result is a mask: 4 when the position is within 10 of the border, and for
- * every map object of kind 2 (id word & 0xE000 == 0x4000), other than obj itself, and for every
- * planet, the bit of the squared distance class (8 closest, then 4, 2, 1). Objects of the same
- * owner word (obj word +0xC) use the thresholds 0x19, 0x64, 0x384, 0x1324; other owners 0x10, 0x40,
- * 0xE1, 0x384; planets 0x19, 0x64, 0x190 and the limit 0x310. The distance is dx*dx + dy*dy in
- * 32 bits compared the way the original does: the high word as a signed int16, the low word
- * unsigned. */
+/* ---- Places ---- */
+
+/* How close two places are: 8 = closer than the first limit, then 4, 2, 1, and 0 beyond the last one. The limits are squared distances. */
+static uint16_t closeness(int32_t distance, const int32_t limits[4])
+{
+  for (uint16_t i = 0; i < 4; i++) {
+    if (distance < limits[i]) return (uint16_t)(8 >> i);
+  }
+  return 0;
+}
+
+/* Is there something at the place already? */
+static bool place_is_taken(uint32_t object_at, uint32_t place)
+{
+  for (uint16_t n = 0; n < g_map_object_count; n++) {
+    if (map_object(n)->xy == place && map_object_at(n) != object_at) return true;
+  }
+  for (uint16_t planet = 0; (int16_t)planet < (int16_t)g_planet_count_in_game; planet++) {
+    if (planet_position(planet) == place) return true;
+  }
+  for (uint16_t n = 0; (int16_t)n < (int16_t)g_fleet_count && fleet_table_entry(n) != 0; n++) {
+    if (FAR_AT(struct Fleet, fleet_table_entry(n))->xy == place) return true;
+  }
+  return false;
+}
+
+/* map_place_crowding: how bad the place of a wormhole is: off the map or on top of something, or too close to the border, to its other end, to another
+ * wormhole or to a planet.
+ * Tag: 33:0x0456 FUN_1100_0456, FAR CDECL (wormhole: far pointer); AX = 15 for a place that is not possible, else a bit for each closeness found, 8 =
+ * very close to 1 = rather close. */
 DECOMP(33, 0x0456, map_place_crowding, FAR_CDECL)
-uint16_t map_place_crowding(uint32_t obj)
+uint16_t map_place_crowding(uint32_t wormhole_at)
 {
-  FRAME_ENTER_REGS(0x20, 2);
-  uint16_t poff = FP_OFF(obj), pseg = FP_SEG(obj);
-  uint16_t limit = (uint16_t)((uint32_t)g_universe_size_index * 0x190u + 0x578);
-  uint16_t x = rd16(pseg, (uint16_t)(poff + 2));
-  uint16_t y = rd16(pseg, (uint16_t)(poff + 4));
-  uint32_t xy = (uint32_t)x | ((uint32_t)y << 16);
-  if ((int16_t)x < 1000 || (int16_t)y < 1000 || (int16_t)x > (int16_t)limit || (int16_t)y > (int16_t)limit) {
+  enum { FRAME = 32, IMPOSSIBLE = 15, MAP_START = 1000, NEAR_BORDER = 10, BORDER_CROWDING = 4 };
+  static const int32_t other_end[] = {5 * 5, 10 * 10, 30 * 30, 70 * 70}, other_wormhole[] = {4 * 4, 8 * 8, 15 * 15, 30 * 30},
+                       planet[] = {5 * 5, 10 * 10, 20 * 20, 28 * 28};
+  FRAME_ENTER_REGS(FRAME, 2);
+  const struct MapObject *wormhole = FAR_AT(struct MapObject, wormhole_at);
+  const int16_t x = (int16_t)wormhole->x, y = (int16_t)wormhole->y;
+  const int16_t map_end = (int16_t)(MAP_START + UNIVERSE_SIZE_UNIT + g_universe_size_index * UNIVERSE_SIZE_UNIT), inner_end = (int16_t)(map_end - NEAR_BORDER);
+  if (x < MAP_START || y < MAP_START || x > map_end || y > map_end || place_is_taken(wormhole_at, wormhole->xy)) {
     FRAME_LEAVE();
-    return 0xf;
+    return IMPOSSIBLE;
   }
-  uint16_t first = g_map_objects;
-  uint16_t aseg = g_map_objects_segment_maybe;
-  uint16_t end = (uint16_t)(first + (uint16_t)((uint32_t)g_map_object_count * 0x12u));
-  if (end > first) {
-    uint16_t di = first;
-    do {
-      if (rd32(aseg, (uint16_t)(di + 2)) == xy && !(poff == di && pseg == aseg)) {
-        FRAME_LEAVE();
-        return 0xf;
-      }
-      di = (uint16_t)(di + 0x12);
-    } while (di < end);
+  uint16_t crowding = x < MAP_START + NEAR_BORDER || y < MAP_START + NEAR_BORDER || x > inner_end || y > inner_end ? BORDER_CROWDING : 0;
+  for (uint16_t n = 0; n < g_map_object_count; n++) {
+    const struct MapObject *other = map_object(n);
+    if (map_object_kind(other->owner_kind_bits) != MAPOBJ_KIND_WORMHOLE || map_object_at(n) == wormhole_at) continue;
+    int32_t distance = squared_distance(minus16(x, (int16_t)other->x), minus16(y, (int16_t)other->y));
+    crowding |= closeness(distance, other->id_kind == wormhole->wormhole_partner ? other_end : other_wormhole);
   }
-  if ((int16_t)g_planet_count_in_game > 0) {
-    uint16_t bx = 0x31ba;
-    uint16_t cx = 0;
-    do {
-      if (drd32(bx) == xy) {
-        FRAME_LEAVE();
-        return 0xf;
-      }
-      bx = (uint16_t)(bx + 4);
-      cx = (uint16_t)(cx + 1);
-    } while ((int16_t)cx < (int16_t)g_planet_count_in_game);
-  }
-  if ((int16_t)g_fleet_count > 0) {
-    uint16_t bx = drd16(DS_FLEET_PTRS);
-    uint16_t fseg = drd16((uint16_t)(DS_FLEET_PTRS + 2));
-    uint16_t cx = 0;
-    do {
-      uint16_t foff = rd16(fseg, bx);
-      uint16_t fsg = rd16(fseg, (uint16_t)(bx + 2));
-      if ((fsg | foff) == 0) break;
-      if (rd32(fsg, (uint16_t)(foff + 8)) == xy) {
-        FRAME_LEAVE();
-        return 0xf;
-      }
-      bx = (uint16_t)(bx + 4);
-      cx = (uint16_t)(cx + 1);
-    } while ((int16_t)cx < (int16_t)g_fleet_count);
-  }
-  uint16_t acc = 0;
-  if ((int16_t)x < 0x3f2 || (int16_t)y < 0x3f2 || (int16_t)(uint16_t)(limit - 0xa) < (int16_t)x ||
-      (int16_t)(uint16_t)(limit - 0xa) < (int16_t)y)
-    acc = 4;
-
-  uint16_t di = g_map_objects;
-  uint16_t oseg = g_map_objects_segment_maybe;
-  uint16_t oend = end;
-  if (!(oend <= di)) {
-    do {
-      if ((uint8_t)(rd8(oseg, (uint16_t)(di + 1)) & 0xe0) == 0x40 && !(di == poff && oseg == pseg)) {
-        int16_t ddx = (int16_t)(uint16_t)(x - rd16(oseg, (uint16_t)(di + 2)));
-        int16_t ddy = (int16_t)(uint16_t)(y - rd16(oseg, (uint16_t)(di + 4)));
-        uint32_t dist = (uint32_t)((int32_t)ddx * ddx) + (uint32_t)((int32_t)ddy * ddy);
-        int16_t hi = (int16_t)(uint16_t)(dist >> 16);
-        uint16_t lo = (uint16_t)dist;
-        if (rd16(oseg, di) == rd16(pseg, (uint16_t)(poff + 0xc))) {
-          if (hi > 0 || (hi == 0 && lo >= 0x1324)) goto next_obj;
-          if (hi < 0 || lo < 0x19) acc |= 8;
-          else if (lo < 0x64) acc |= 4;
-          else if (lo < 0x384) acc |= 2;
-          else acc |= 1;
-        } else {
-          if (hi > 0 || (hi == 0 && lo >= 0x384)) goto next_obj;
-          if (hi < 0 || lo < 0x10) acc |= 8;
-          else if (lo < 0x40) acc |= 4;
-          else if (lo < 0xe1) acc |= 2;
-          else acc |= 1;
-        }
-      }
-    next_obj:
-      di = (uint16_t)(di + 0x12);
-    } while (di < oend);
-  }
-  if ((int16_t)g_planet_count_in_game > 0) {
-    uint16_t pdi = 0x31bc;
-    uint16_t n = g_planet_count_in_game;
-    do {
-      int16_t ddx = (int16_t)(uint16_t)(x - drd16((uint16_t)(pdi - 2)));
-      int16_t ddy = (int16_t)(uint16_t)(y - drd16(pdi));
-      uint32_t dist = (uint32_t)((int32_t)ddx * ddx) + (uint32_t)((int32_t)ddy * ddy);
-      if (!((int32_t)dist >= 0x310)) {
-        int16_t hi = (int16_t)(uint16_t)(dist >> 16);
-        uint16_t lo = (uint16_t)dist;
-        if (hi < 0 || (hi == 0 && lo < 0x19)) acc |= 8;
-        else if (hi < 0 || lo < 0x64) acc |= 4;
-        else if (hi < 0 || lo < 0x190) acc |= 2;
-        else acc |= 1;
-      }
-      pdi = (uint16_t)(pdi + 4);
-      n = (uint16_t)(n - 1);
-    } while (n != 0);
+  for (uint16_t n = 0; (int16_t)n < (int16_t)g_planet_count_in_game; n++) {
+    uint32_t position = planet_position(n);
+    crowding |= closeness(squared_distance(minus16(x, (int16_t)FP_OFF(position)), minus16(y, (int16_t)FP_SEG(position))), planet);
   }
   FRAME_LEAVE();
-  return acc;
+  return crowding;
 }
 
-/* 33:0x01a0 (Ghidra FUN_1100_01a0), 310 bytes. ENTER 0x12,0; PUSH DI; PUSH SI. Uses the x87.
- * count_planets_within(x, y, r2): FAR CDECL, x at [BP+6], y at [BP+8], r2 (a long, the squared radius) at
- * [BP+0xA]; returns the number of planets (DS:0x31BA, x/y word pairs sorted by x, count DS:0x7A)
- * whose squared distance to (x, y) is at most r2. The radius is r = (long)(sqrt(r2) + c) with c the
- * double at DS:0x207C (0.99999..., so r is the square root rounded up): FLD c, FLDZ, FILD r2, FST
- * ST(1), CALL 34:0x0D68 (sqrt), FADD ST(2), CALL 34:0x0DE6 (ftol), two FSTP ST(0). The first
- * planet to look at is estimated by interpolation, (x - first_x) * count / (last_x - first_x) with
- * a 32-bit IDIV (a zero span traps in the original: stopped here), clamped to 0..count-1; the scan
- * goes back while x >= x - r, then forward while the planet x <= x + r and the pointer is below
- * the end of the table, counting those with y in range and dx*dx + dy*dy <= r2 (signed 32-bit). */
+static int16_t planet_x(uint16_t planet) { return (int16_t)planet_position(planet); }
+static int16_t planet_y(uint16_t planet) { return (int16_t)(planet_position(planet) >> 16); }
+
+/* count_planets_within: the number of planets in a circle. The planets are sorted by x, so the search starts where the first one should be if they were
+ * spread evenly.
+ * Tag: 33:0x01a0 FUN_1100_01a0, FAR CDECL (x, y, square of the radius: 32 bits); AX = the number. */
 DECOMP(33, 0x01a0, count_planets_within, FAR_CDECL)
-int16_t count_planets_within(int16_t x, int16_t y, int32_t r2)
+int16_t count_planets_within(int16_t x, int16_t y, int32_t squared_radius)
 {
-  FRAME_ENTER_REGS(0x12, 2);
-  uint32_t cbits[2] = {drd32(0x207c), drd32(0x2080)}; /* the double c, low dword first (little endian) */
-  double cd;
-  memcpy(&cd, cbits, 8);
-  Fp80 c = fp80_from_f64(cd);
-  Fp80 root = crt_sqrt_34_0d68(fp80_from_i32(r2));
-  uint16_t r = (uint16_t)fp80_to_i32_ftol(fp80_add(root, c));
-
-  uint16_t xmin = (uint16_t)((uint16_t)x - r);
-  uint16_t xmax = (uint16_t)(r + (uint16_t)x);
-  uint16_t ymin = (uint16_t)((uint16_t)y - r);
-  uint16_t ymax = (uint16_t)(r + (uint16_t)y);
-  uint16_t di = 0;
-  uint16_t n = g_planet_count_in_game;
-  uint16_t bx = (uint16_t)(n << 2);
-  uint16_t end = (uint16_t)(bx + 0x31ba);
-  uint16_t first_x = drd16(0x31ba);
-  int32_t span = (int32_t)(int16_t)(uint16_t)(drd16((uint16_t)(bx + 0x31b6)) - first_x);
-  int32_t num = (int32_t)(int16_t)(uint16_t)((uint16_t)x - first_x) * (int32_t)(int16_t)n;
-  if (span == 0) {
-    fprintf(stderr, "33:0x01a0: divide error (IDIV by zero: planet table spans no x)\n");
-    abort();
-  }
-  uint16_t si = (uint16_t)(num / span);
-  if (!((int16_t)si < (int16_t)n)) si = (uint16_t)(n - 1);
-  if ((int16_t)si < 0) si = 0;
-  uint16_t dx = (uint16_t)((uint16_t)(si << 2) + 0x31ba);
-  si = dx;
-  if (!((int16_t)drd16(dx) < (int16_t)xmin)) {
-    while (!(si <= 0x31ba)) {
-      si = (uint16_t)(si - 4);
-      if (!((int16_t)drd16(si) >= (int16_t)xmin)) break;
-    }
-  }
-  for (;;) {
-    if ((int16_t)xmax < (int16_t)drd16(si)) break;
-    if (end <= si) break;
-    for (;;) {
-      if ((int16_t)xmin > (int16_t)drd16(si)) break;
-      int16_t py = (int16_t)drd16((uint16_t)(si + 2));
-      if (py < (int16_t)ymin) break;
-      if (py > (int16_t)ymax) break;
-      int32_t ddy = (int32_t)(int16_t)(uint16_t)((uint16_t)py - (uint16_t)y);
-      uint32_t d2 = (uint32_t)(ddy * ddy);
-      int32_t ddx = (int32_t)(int16_t)(uint16_t)(drd16(si) - (uint16_t)x);
-      d2 += (uint32_t)(ddx * ddx);
-      if ((int32_t)d2 > r2) break;
-      di = (uint16_t)(di + 1);
-      break;
-    }
-    si = (uint16_t)(si + 4);
-    if (!((int16_t)drd16(si) <= (int16_t)xmax)) break;
+  enum { FRAME = 18 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  double nearly_one;
+  memcpy(&nearly_one, g_double_just_below_one, sizeof nearly_one);
+  uint16_t radius = (uint16_t)fp80_to_i32_ftol(fp80_add(crt_sqrt_34_0d68(fp80_from_i32(squared_radius)), fp80_from_f64(nearly_one)));
+  int16_t west = (int16_t)(x - radius), east = (int16_t)(x + radius), north = (int16_t)(y - radius), south = (int16_t)(y + radius);
+  const int16_t planets = (int16_t)g_planet_count_in_game;
+  int16_t first_x = planet_x(0), width = minus16(planet_x((uint16_t)(planets - 1)), first_x);
+  int16_t n = (int16_t)idiv32(mul32(minus16(x, first_x), planets), width);
+  if (n >= planets) n = (int16_t)(planets - 1);
+  if (n < 0) n = 0;
+  while (n > 0 && planet_x((uint16_t)n) >= west) n--;
+  int16_t count = 0;
+  for (; n < planets && planet_x((uint16_t)n) <= east; n++) {
+    int16_t at_x = planet_x((uint16_t)n), at_y = planet_y((uint16_t)n);
+    if (at_x < west || at_y < north || at_y > south) continue;
+    if (squared_distance(minus16(at_x, x), minus16(at_y, y)) <= squared_radius) count++;
   }
   FRAME_LEAVE();
-  return (int16_t)di;
+  return count;
 }
 
-/* 33:0x02d6 (Ghidra FUN_1100_02d6), 383 bytes. ENTER 0x2c,0; PUSH DI; PUSH SI.
- * draw_packet_gauge(hdc, prect, obj, mode): FAR CDECL, hdc at [BP+6], prect (a near pointer to a RECT) at
- * [BP+8], obj (far pointer to a map object) at [BP+0xA], mode at [BP+0xE]. Draws one text line of
- * the minefield window: selects the font DS:0x2930, asks 8:0x9874 to format the value (the
- * object's word +0xE & 0x3FFF, times 10, or the signed word +8 + 2 * mode for mode 0 to 2; mode 3
- * and 4 use the times-ten value with the unit word DS:0x16, mode 5 all three words +8 +A +C with the
- * units DS:0x27F6) and sets the background mode to transparent (1). The text is made with
- * wsprintf into DS:0x5866: "%ld" (DS:0x1896) when 8:0x9874 was given the single-value mode 1, else
- * "%ld of %ldkT" (DS:0x189C) with the 8:0x9874 result and the times-ten value. It is drawn with
- * 8:0x9318 (hdc, rect, text, length) when GetTextExtent says it is narrower than the rectangle
- * (right - left - 3). The old background mode is restored. For modes 3 and 4 the 8:0x9874 result
- * is replaced by 0. Other modes (below 0 or above 5) leave the two local arrays uninitialised in
- * the original, as they are here (the same stack bytes). wsprintf's argument words are written
- * where the original pushes them, just below the frame. */
+/* draw_packet_gauge: the gauge of a mineral packet: one mineral, or all three in their colours, as a part of the most it holds, with the number of kT.
+ * Tag: 33:0x02d6 FUN_1100_02d6, FAR CDECL (dc, rectangle: near pointer, packet: far pointer, what: a mineral, 3 or 4 = an empty gauge, 5 = all); no
+ * result. For another `what` the original draws what its stack held. */
 DECOMP(33, 0x02d6, draw_packet_gauge, FAR_CDECL)
-void draw_packet_gauge(uint16_t hdc, uint16_t prect, uint32_t obj, int16_t mode)
+void draw_packet_gauge(uint16_t dc, uint16_t rect, uint32_t packet_at, int16_t what)
 {
-  FRAME_ENTER_REGS(0x2c, 2);
-  uint16_t di = FP_OFF(obj), oseg = FP_SEG(obj);
-  uint16_t si = (uint16_t)mode;
-  uint16_t flag = 0;                                   /* [bp-0xe] */
-  (void)SelectObject(hdc, g_font_arial_bold_8pt);
-  uint16_t kind = 1;                                   /* [bp-2] */
-  uint32_t v = (uint32_t)(rd16(oseg, (uint16_t)(di + 0xe)) & 0x3fff) * 10u;   /* [bp-0xa] */
-  uint16_t arr = (uint16_t)(rt_bp - 0x18);             /* word array, DS offset */
-  uint16_t vals = (uint16_t)(rt_bp - 0x2c);            /* dword array, DS offset */
-  if ((int16_t)si >= 0 && (int16_t)si <= 4) {
-    if (si == 4 || si == 3) {
-      BP_LOCAL(uint16_ua, -0x18) = drd16(0x16);
-      BP_LOCAL(uint32_ua, -0x2c) = v;
-      flag = 1;
-    } else {
-      uint16_t bx = (uint16_t)(si + si);
-      BP_LOCAL(uint16_ua, -0x18) = drd16((uint16_t)(bx + 0x27f6));
-      BP_LOCAL(int32_ua, -0x2c) = (int16_t)rd16(oseg, (uint16_t)(di + 8 + bx));
+  enum { FRAME = 44, AMOUNTS_AT = -44, BRUSHES_AT = -24, ALL = 5, SIZE_MASK = 16383, SIZE_UNIT = 10, DS_NUMBER_FORMAT = 6294, DS_PART_FORMAT = 6300, MARGIN = 3 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  const struct MapObject *packet = FAR_AT(struct MapObject, packet_at);
+  uint32_t size = (uint32_t)(packet->packet_size & SIZE_MASK) * SIZE_UNIT;
+  bool empty = what >= MINERAL_COUNT && what < ALL;
+  uint16_t parts = what == ALL ? MINERAL_COUNT : 1;
+  use_bold(dc);
+  if (empty) {
+    BP_LOCAL(uint16_ua, BRUSHES_AT) = g_brush_btnshadow;
+    BP_LOCAL(uint32_ua, AMOUNTS_AT) = size;
+  } else if (what >= 0 && what <= ALL) {
+    for (uint16_t i = 0; i < parts; i++) {
+      uint16_t mineral = what == ALL ? i : (uint16_t)what;
+      BP_LOCAL(uint16_ua, BRUSHES_AT + 2 * i) = g_mineral_brushes[mineral];
+      BP_LOCAL(int32_ua, AMOUNTS_AT + 4 * i) = packet->minerals[mineral];
     }
-  } else if ((int16_t)si == 5) {
-    uint16_t cx = (uint16_t)(di + 8);
-    for (uint16_t bx = 0; (int16_t)bx < 6; bx = (uint16_t)(bx + 2)) {
-      BP_LOCAL(uint16_ua, -0x18 + bx) = drd16((uint16_t)(bx + 0x27f6));
-      BP_LOCAL(int32_ua, -0x2c + 2 * bx) = (int16_t)rd16(oseg, cx);
-      cx = (uint16_t)(cx + 2);
-    }
-    kind = 3;
   }
-  uint32_t r = CALL(draw_stacked_bar, hdc, prect, kind, vals, arr, (uint16_t)v, (uint16_t)(v >> 16));
-  uint32_t shown = r;                                  /* [bp-6] */
-  uint16_t old = (uint16_t)SetBkMode(hdc, 1);          /* [bp-0xc] */
-  if (flag != 0) shown = 0;
-  int16_t n;
-  if (kind == 1) {
-    uint16_t va = (uint16_t)(rt_bp - 0x34);
-    wr32(rt_ss, va, shown);
-    n = _wsprintf(MK_FP(MEM_SEL_DGROUP, 0x5866), MK_FP(MEM_SEL_DGROUP, 0x1896), MK_FP(rt_ss, va));
-  } else {
-    uint16_t va = (uint16_t)(rt_bp - 0x38);
-    wr32(rt_ss, va, shown);
-    wr32(rt_ss, (uint16_t)(va + 4), v);
-    n = _wsprintf(MK_FP(MEM_SEL_DGROUP, 0x5866), MK_FP(MEM_SEL_DGROUP, 0x189c), MK_FP(rt_ss, va));
-  }
-  uint32_t ext = GetTextExtent(hdc, MK_FP(MEM_SEL_DGROUP, 0x5866), n);
-  uint16_t left = drd16(prect), right = drd16((uint16_t)(prect + 4));
-  if ((int16_t)(uint16_t)(right - left - 3) > (int16_t)(uint16_t)ext)
-    CALL(draw_text_in_rect, hdc, prect, (uint16_t)0x5866, (uint16_t)n);
-  (void)SetBkMode(hdc, (int16_t)old);
+  uint32_t amount = CALL(draw_stacked_bar, dc, rect, parts, bp_near(AMOUNTS_AT), bp_near(BRUSHES_AT), ARG32(size));
+  int16_t old_mode = SetBkMode(dc, TRANSPARENT);
+  if (empty) amount = 0;
+  if (parts > 1) push32(size);
+  int16_t length = print_long(ds_far(DS_TEXT_BUFFER), parts > 1 ? DS_PART_FORMAT : DS_NUMBER_FORMAT, amount);
+  if (parts > 1) drop_words(2);
+  int16_t width = text_width(dc, DS_TEXT_BUFFER, (uint16_t)length);
+  if ((int16_t)(NEAR_AT(RectUA, rect).right - NEAR_AT(RectUA, rect).left - MARGIN) > width) CALL(draw_text_in_rect, dc, rect, DS_TEXT_BUFFER, (uint16_t)length);
+  SetBkMode(dc, old_mode);
   FRAME_LEAVE();
 }
 
-/* 33:0x0784 (Ghidra FUN_1100_0784), 2575 bytes. ENTER 0xD0,0; PUSH DI; PUSH SI.
- * fn_33_0784(enable): FAR CDECL, enable at [BP+6] (0 does nothing). The minefield turn processing.
- * For every map object of kind 3 (id word & 0xE000 == 0x6000), in array order, it
- *  - looks at every fleet (far pointer array DS:0xBA, count DS:0x553A, a null pointer ends the
- *    list) that is not flagged (+5 bit 2) and sits on the object's x/y (Fleet +8): with a cargo sum
- *    (three dwords at Fleet +0x4C) below 5000 it reports message 0x108 once (6:0x7328, unless the
- *    fleet is flagged +5 bit 5); at or above it the fleet hits the mines: the owner's bit in the
- *    object's mask (+0xC) is set (message 0x118 when it was set already), the fleet is flagged,
- *    6:0x80fa records it, and, depending on the object's word +0xE and the owner's flag word (DS:
- *    0x5AB6 + 0xC0 * owner), the fleet is destroyed or damaged: a flag is picked at random (1194),
- *    a design/ship may be added by 7:0x1f2e / 7:0x4dcc / 7:0x2dbe / 10:0x292a, or the owner's
- *    levels (DS:0x5A7E) are raised by 6:0x7344 messages and 27:0x49ee costs.
- *  - looks at every planet (DS:0xB6, count DS:0x4D96, stride 0x38) owned by a player whose status
- *    bits allow it, within 100 of the object in x and within 10000 squared in distance, and takes
- *    cargo from the planet (Planet +0x1C..+0x24) up to a threshold (5000, or 3500 for one status
- *    value), raising the owner's levels (DS:0x5A7E) when they are below 6 * (9 or 0x19).
- * The locals are kept in the frame slots of the original (BP_LOCAL at the original offsets, named
- * by them): several slots are reused for different values and the code reads one slot after
- * another path wrote it. The registers of the original are C locals; SI and DI survive calls.
- * Calls to code not yet decompiled follow the original's argument words exactly, including the
- * words it leaves on the stack for the next call (7:0x1bca is given 3 or 8 words and the caller
- * pops only 2, the rest become the trailing arguments of the following 6:0x7328 / 6:0x7344 call). */
-#define W(o) BP_LOCAL(uint16_ua, (o))
-#define D(o) BP_LOCAL(uint32_ua, (o))
-#define B8(o) BP_LOCAL(uint8_t, (o))
-static inline uint16_t bit16(uint16_t n) { return (uint16_t)(1u << ((uint8_t)n & 31)); }
-/* (byte at +1 of a record) & 0x1E00 >> 9: the owner player number of a fleet / map object */
-static inline uint16_t owner_of(uint16_t seg, uint16_t off) {
-  return (uint16_t)(((uint16_t)((uint16_t)rd8(seg, (uint16_t)(off + 1)) << 8) & 0x1e00) >> 9);
-}
-static inline uint16_t rand_n(uint16_t n) { return CALL16(random_below, n); }
-static inline int8_t lvl(uint16_t off) { return (int8_t)drd8(off); }
+/* ---- The mystery trader ---- */
 
-DECOMP(33, 0x0784, fn_33_0784, FAR_CDECL)
-void fn_33_0784(int16_t enable)
+/* learn_special_part: a player gets the plans of a part that cannot be researched.
+ * Tag: 33:0x1194 FUN_1100_1194, FAR CDECL (part: 1 << LOOT_*, player, name: near pointer to a word); AX = the message of the trader about it, *name = the part
+ * as a value for a message. */
+DECOMP(33, 0x1194, learn_special_part, FAR_CDECL)
+uint16_t learn_special_part(uint16_t part, int16_t player, uint16_t name)
 {
-  FRAME_ENTER_REGS(0xd0, 2);
-  uint16_t ax, bx, cx, dx, si, di, es;
-  uint32_t r;
-  if (enable == 0) goto done;
-  ax = g_map_objects;
-  dx = g_map_objects_segment_maybe;
-  si = ax;
-  W(-0x24) = dx;
-  cx = (uint16_t)((uint32_t)g_map_object_count * 0x12u);
-  ax = (uint16_t)(ax + cx);
-  W(-0x32) = dx;
-  if (ax <= si) goto done;
-  W(-0x34) = ax;
-  W(-0x26) = si;
-obj_loop:                                                     /* 07b4 */
-  bx = W(-0x26);
-  es = W(-0x24);
-  if ((uint8_t)(rd8(es, (uint16_t)(bx + 1)) & 0xe0) != 0x60) goto next_obj;
-  D(-0x20) = rd32(es, (uint16_t)(bx + 2));
-  W(-0x22) = 0;
-  if ((int16_t)g_fleet_count <= 0) goto planets;
-fleet_loop:                                                   /* 07df */
-  bx = (uint16_t)(W(-0x22) << 2);
-  {
-    uint16_t aoff = drd16(0x00ba), aseg = drd16(0x00bc);
-    ax = rd16(aseg, (uint16_t)(bx + aoff));
-    dx = rd16(aseg, (uint16_t)(bx + aoff + 2));
-  }
-  di = ax;
-  W(-0x1a) = dx;
-  if ((dx | ax) == 0) goto after_fleets;
-  es = W(-0x1a);
-  if (rd8(es, (uint16_t)(di + 5)) & 4) goto fleet_next;
-  if (rd32(es, (uint16_t)(di + 8)) != D(-0x20)) goto fleet_next;
-  D(-0x16) = 0;
-  bx = (uint16_t)(di + 0x4c);
-  W(-4) = es;
-  W(-2) = 3;
-  cx = W(-2);
-  W(-0x1c) = di;
-  do {
-    si = bx;
-    bx = (uint16_t)(bx + 4);
-    D(-0x16) = D(-0x16) + rd32(es, si);
-    cx = (uint16_t)(cx - 1);
-  } while (cx != 0);
-  es = W(-0x1a);
-  if ((int32_t)D(-0x16) >= 0x1388) goto big;
-  if (rd8(es, (uint16_t)(di + 5)) & 0x20) goto fleet_next;
-  ax = rd16(es, di);
-  CALL(add_message_two_values, owner_of(es, di), 0x108, (uint16_t)(ax | 0x8000), ax, 0);
-fleet_next:                                                   /* 0871 */
-  ax = g_fleet_count;
-  W(-0x22) = (uint16_t)(W(-0x22) + 1);
-  if ((int16_t)W(-0x22) < (int16_t)ax) goto fleet_loop;
-after_fleets:                                                 /* 087e */
-  W(-0x1c) = di;
-planets:                                                      /* 0881 */
-  ax = drd16(0x00b6);
-  dx = drd16(0x00b8);
-  di = ax;
-  W(-0xe) = dx;
-  cx = (uint16_t)((uint32_t)g_planet_count * 0x38u);
-  ax = (uint16_t)(ax + cx);
-  bx = ax;
-  W(-0x2e) = dx;
-  if (ax <= di) goto next_obj;
-  W(-0x30) = ax;
-planet_loop:                                                  /* 08a2 */
-  es = W(-0xe);
-  if (rd16(es, (uint16_t)(di + 2)) == 0xffff) goto planet_next;
-  if (!(rd8(es, (uint16_t)(di + 5)) & 2)) goto planet_next;
-  bx = (uint16_t)((uint32_t)rd16(es, (uint16_t)(di + 2)) * 0xc0u);
-  ax = drd16((uint16_t)(bx + 0x5a6a));
-  W(-0xca) = ax;
-  if (!((ax >> 8) & 2)) goto planet_next;
-  ax = (uint16_t)((uint16_t)((uint16_t)B8(-0xc9) << 8) & 0x1c00);
-  W(-0xcc) = ax;
-  if (ax < 0x800) goto planet_next;
-  cx = (uint8_t)rd16(es, (uint16_t)(di + 2));
-  ax = bit16(cx);
-  bx = W(-0x26);
-  if (rd16(W(-0x24), (uint16_t)(bx + 0xc)) & ax) goto planet_next;
-  es = W(-0xe);
-  bx = (uint16_t)(rd16(es, di) << 2);
-  ax = (uint16_t)(drd16((uint16_t)(bx + 0x31ba)) - W(-0x20));
-  dx = (ax & 0x8000) ? 0xffff : 0;
-  W(-4) = ax;
-  W(-2) = dx;
-  if ((int16_t)dx > 0) goto next_obj;
-  if ((int16_t)dx >= 0 && ax > 0x64) goto next_obj;
-  bx = (uint16_t)(rd16(es, di) << 2);
-  ax = (uint16_t)(drd16((uint16_t)(bx + 0x31bc)) - W(-0x1e));
-  {
-    int32_t dy = (int16_t)ax;
-    D(-0xd0) = (uint32_t)(dy * dy);
-  }
-  {
-    int32_t ddx = (int32_t)D(-4);
-    r = (uint32_t)(ddx * ddx) + D(-0xd0);
-  }
-  if ((int32_t)r > 0x2710) goto planet_next;
-  D(-0xc) = 0;
-  ax = (uint16_t)(di + 0x1c);
-  cx = W(-0xe);
-  bx = ax;
-  W(-4) = cx;
-  W(-2) = 3;
-  W(-0x10) = di;
-  cx = W(-2);
-  do {
-    es = W(-4);
-    si = bx;
-    bx = (uint16_t)(bx + 4);
-    D(-0xc) = D(-0xc) + rd32(es, si);
-    cx = (uint16_t)(cx - 1);
-  } while (cx != 0);
-  di = W(-0x10);
-  es = W(-0xe);
-  ax = rd16(es, (uint16_t)(di + 2));
-  W(-0x12) = ax;
-  ax = (W(-0xcc) != 0x800) ? 0x1388 : 0xdac;                  /* 0fea / 0995 */
-  dx = (ax & 0x8000) ? 0xffff : 0;
-  W(-8) = ax;
-  W(-6) = dx;
-  if ((int16_t)dx > (int16_t)W(-0xa)) goto planet_next;
-  if (!((int16_t)dx < (int16_t)W(-0xa)) && ax > W(-0xc)) goto planet_next;
-  si = W(-0x26);
-  es = W(-0x24);
-  if (rd16(es, (uint16_t)(si + 0xe)) == 0) goto L106c;
-  W(-2) = 0x32;
-  ax = rd16(es, (uint16_t)(si + 0xe));
-  W(-4) = ax;
-  bx = (uint16_t)((uint32_t)W(-0x12) * 0xc0u);
-  W(-0xc6) = bx;
-  if (drd16((uint16_t)(bx + 0x5ab6)) & ax) goto L1040;
-  si = ax;                                                    /* 102c */
-L102e:
-  if ((int16_t)W(-2) <= 0) goto L106c;
-  bx = W(-0xc6);
-  dwr16((uint16_t)(bx + 0x5ab6), (uint16_t)(drd16((uint16_t)(bx + 0x5ab6)) | si));
-  goto L1109;
-L1040:
-  di = W(-2);
-  si = ax;
-  for (;;) {                                                  /* 1045 */
-    ax = di;
-    di = (uint16_t)(di - 1);
-    if ((int16_t)ax <= 0) break;
-    ax = rand_n(0xd);
-    cx = ax;
-    si = bit16(cx);
-    bx = W(-0xc6);
-    if (!(drd16((uint16_t)(bx + 0x5ab6)) & si)) break;
-  }
-  W(-2) = di;
-  goto L102e;
-L106c:
-  si = 0;
-  W(-2) = si;
-  ax = (uint16_t)((uint32_t)W(-0x12) * 0xc0u);
-  W(-0xc6) = ax;
-  W(-4) = si;
-  di = si;
-  do {
-    bx = W(-0xc6);
-    ax = (uint16_t)(int16_t)lvl((uint16_t)(bx + si + 0x5a7e));
-    di = (uint16_t)(di + ax);
-    si = (uint16_t)(si + 1);
-  } while ((int16_t)si < 6);
-  es = W(-0x1a);
-  bx = W(-0x1c);
-  bx = (uint16_t)((uint32_t)rd16(es, (uint16_t)(bx + 2)) * 0xc0u);
-  ax = (uint16_t)(drd8((uint16_t)(bx + 0x5ab8)) & 2);
-  ax = (ax < 1) ? 0xffff : 0;
-  ax = (uint16_t)(ax & 0x10);
-  ax = (uint16_t)(ax + 0xa);
-  ax = (uint16_t)(ax - 1);
-  cx = ax;
-  ax = (uint16_t)(ax + ax);
-  ax = (uint16_t)(ax + cx);
-  ax = (uint16_t)(ax + ax);
-  if ((int16_t)ax <= (int16_t)di) goto L1172;
-  ax = (uint16_t)((uint32_t)W(-0x12) * 0xc0u);
-  W(-0xc6) = ax;
-  W(-0xa) = 6;
-  do {                                                        /* 10cb */
-    W(-4) = 0;
-    si = 1;
-    do {
-      bx = (uint16_t)(W(-0xc6) + W(-4));
-      uint8_t al = drd8((uint16_t)(bx + 0x5a7e));
-      bx = W(-0xc6);
-      if ((int8_t)al > lvl((uint16_t)(bx + si + 0x5a7e))) W(-4) = si;
-      si = (uint16_t)(si + 1);
-    } while ((int16_t)si < 6);
-    bx = W(-4);
-    di = W(-0xc6);
-    dwr8((uint16_t)(bx + di + 0x5a7e), (uint8_t)(drd8((uint16_t)(bx + di + 0x5a7e)) + 1));
-    W(-0xa) = (uint16_t)(W(-0xa) - 1);
-  } while (W(-0xa) != 0);
-  D(-0xc) = D(-8);
-L1109:
-  cx = (uint8_t)W(-0x12);
-  ax = bit16(cx);
-  bx = W(-0x26);
-  es = W(-0x24);
-  wr16(es, (uint16_t)(bx + 0xc), (uint16_t)(rd16(es, (uint16_t)(bx + 0xc)) | ax));
-  W(-2) = 2;
-  if ((int32_t)D(-0xc) <= 0) goto L1138;
-  ax = W(-0x10);
-  dx = W(-0xe);
-  ax = (uint16_t)(ax + 0x24);
-  bx = ax;
-  es = dx;                                                    /* DS = the planet segment */
-  cx = W(-2);
-  for (;;) {                                                  /* 1134 */
-    if ((int16_t)cx < 0) goto L1138;
-    {
-      uint32_t eax = rd32(es, bx);
-      if ((int32_t)eax > (int32_t)D(-0xc)) eax = D(-0xc);
-      D(-0x16) = eax;
-      wr32(es, bx, rd32(es, bx) - eax);
-    }
-    bx = (uint16_t)(bx - 4);
-    cx = (uint16_t)(cx - 1);
-    D(-0xc) = D(-0xc) - D(-0x16);
-    if (!((int32_t)D(-0xc) > 0)) break;
-  }
-L1172:
-  di = W(-0x10);
-  goto planet_next;
-L1138:
-  di = W(-0x10);
-planet_next:                                                  /* 1175 */
-  di = (uint16_t)(di + 0x38);
-  if (di < W(-0x30)) goto planet_loop;
-next_obj:                                                     /* 1181 */
-  ax = W(-0x34);
-  W(-0x26) = (uint16_t)(W(-0x26) + 0x12);
-  if (W(-0x26) < ax) goto obj_loop;
-done:
-  FRAME_LEAVE();
-  return;
+  enum { GOT_PART = 267, GOT_HULL = 268, GOT_PLANETARY_PART = 271, CATEGORY_SHIFT = 8, IS_PART = 49152 };
+  static const struct { uint8_t category_bit /* of DesignSlot.category */, item; } parts[] = {
+    [LOOT_MULTI_CARGO_POD] = {12, ITEM_MULTI_CARGO_POD}, [LOOT_MULTI_FUNCTION_POD] = {11, ITEM_MULTI_FUNCTION_POD},
+    [LOOT_LANGSTON_SHELL] = {2, ITEM_LANGSTON_SHELL}, [LOOT_MEGA_POLY_SHELL] = {3, ITEM_MEGA_POLY_SHELL}, [LOOT_ALIEN_MINER] = {7, ITEM_ALIEN_MINER},
+    [LOOT_HUSH_A_BOOM] = {6, ITEM_HUSH_A_BOOM}, [LOOT_ANTI_MATTER_TORPEDO] = {5, ITEM_ANTI_MATTER_TORPEDO},
+    [LOOT_MULTI_CONTAINED_MUNITION] = {4, ITEM_MULTI_CONTAINED_MUNITION}, [LOOT_MINI_MORPH] = {14, ITEM_MINI_MORPH},
+    [LOOT_ENIGMA_PULSAR] = {0, ITEM_ENIGMA_PULSAR}, [LOOT_GENESIS_DEVICE] = {15, ITEM_GENESIS_DEVICE}, [LOOT_JUMP_GATE] = {12, ITEM_JUMP_GATE}
+  };
+  player_row((uint16_t)player)->special_parts |= part;
+  uint16_t loot = LOOT_JUMP_GATE;
+  while (loot > 0 && part != 1 << loot) loot--;
+  NEAR_AT(uint16_ua, name) = (uint16_t)(IS_PART | parts[loot].category_bit << CATEGORY_SHIFT | parts[loot].item);
+  return loot == LOOT_MINI_MORPH ? GOT_HULL : loot == LOOT_GENESIS_DEVICE ? GOT_PLANETARY_PART : GOT_PART;
+}
 
-big:                                                          /* 099c: the fleet carries 5000 or more */
-  bx = (uint16_t)((uint32_t)rd16(es, (uint16_t)(di + 2)) * 0xc0u);
-  W(-0xc4) = bx;
-  ax = (uint16_t)(drd8((uint16_t)(bx + 0x5ab8)) & 2);
-  ax = (ax < 1) ? 0xffff : 0;
-  ax = (uint16_t)((uint16_t)(ax & 0x10) + 0xa);
-  W(-0x18) = ax;
-  si = 0;
-  do {
-    ax = (uint16_t)(int16_t)lvl((uint16_t)(bx + si + 0x5a7e));
-    if ((int16_t)ax < (int16_t)W(-0x18)) break;
-    si = (uint16_t)(si + 1);
-  } while ((int16_t)si < 6);
-  W(-2) = si;
-  si = W(-0x26);
-  W(-4) = (W(-2) == 6) ? 1 : 0;
-  bx = W(-0xc4);
-  ax = drd16((uint16_t)(bx + 0x5ab6));
-  W(-6) = ax;
-  es = W(-0x1a);
-  ax = rd16(es, (uint16_t)(di + 2));
-  W(-0x12) = ax;
-  cx = ax;
-  ax = bit16(cx);
-  es = W(-0x24);
-  if (rd16(es, (uint16_t)(si + 0xc)) & ax) {                  /* 0a08: hit by this player already */
-    es = W(-0x1a);
-    ax = rd16(es, di);
-    CALL(add_message_two_values, owner_of(es, di), 0x118, (uint16_t)(ax | 0x8000), ax, 0);
-    goto fleet_next;
-  }
-  cx = (uint8_t)W(-0x12);                                     /* 0a1c */
-  ax = bit16(cx);
-  wr16(es, (uint16_t)(si + 0xc), (uint16_t)(rd16(es, (uint16_t)(si + 0xc)) | ax));
-  es = W(-0x1a);
-  ax = rd16(es, di);
-  CALL(delete_messages, W(-0x12), 0x4e, (uint16_t)(ax | 0x8000));
-  es = W(-0x1a);
-  wr8(es, (uint16_t)(di + 5), (uint8_t)(rd8(es, (uint16_t)(di + 5)) | 4));
-  es = W(-0x24);
-  if (rd16(es, (uint16_t)(si + 0xe)) == 0) goto La5a;
-  ax = W(-6);
-  if (!(rd16(es, (uint16_t)(si + 0xe)) & ax)) goto La8a;
-La5a:
-  if (W(-4) == 0) goto Ldfa;
-  ax = rand_n(5);
-  if (ax != 0) goto La8a;
-  r = CALL(fleet_picture_code_maybe, di, W(-0x1a), ax);
-  es = W(-0x1a);
-  CALL(add_message_two_values, owner_of(es, di), 0x010e, 0xffff, (uint16_t)r, ax);
-  goto fleet_next;
-La8a:
-  W(-2) = 0x19;
-  es = W(-0x24);
-  cx = rd16(es, (uint16_t)(si + 0xe));
-  W(-4) = cx;
-  if (cx == 0) {
-    ax = rand_n(0xd);
-    cx = ax;
-    ax = bit16(cx);
-    W(-4) = ax;
-  }
-  ax = W(-6);
-  if (!(W(-4) & ax)) {                                        /* 0b18 */
-    si = W(-2);
-    di = W(-4);
-  } else {
-    si = W(-2);
-    di = W(-4);
-    for (;;) {                                                /* 0abf */
-      ax = si;
-      si = (uint16_t)(si - 1);
-      if ((int16_t)ax <= 0) break;
-      ax = rand_n(0xd);
-      cx = ax;
-      di = bit16(cx);
-      if (!(W(-6) & di)) break;
-    }
-  }
-  if (!((int16_t)si > 0)) di = 0x1000;                        /* 0adc */
-  cx = (uint8_t)W(-0x12);
-  ax = bit16(cx);
-  bx = W(-0x26);
-  es = W(-0x24);
-  wr16(es, (uint16_t)(bx + 0xc), (uint16_t)(rd16(es, (uint16_t)(bx + 0xc)) | ax));
-  if (di != 0x1000) {                                         /* 0dc4: a plain flag */
-    W(-4) = di;
-    si = W(-0x1c);
-    di = learn_special_part(W(-4), (int16_t)W(-0x12), (uint16_t)(rt_bp - 0xe));
-    r = CALL(fleet_picture_code_maybe, si, W(-0x1a), 0);
-    es = W(-0x1a);
-    CALL(add_message_two_values, owner_of(es, si), di, W(-0xe), (uint16_t)r, 0);
-    goto Ldbd;
-  }
-  bx = (uint16_t)((uint32_t)W(-0x12) * 0xc0u);                /* 0afa */
-  W(-0xc6) = bx;
-  if (drd8((uint16_t)(bx + 0x5a6b)) & 2) goto Ldbd;
-  ax = (g_current_turn > 100) ? 1 : 0;
-  ax = (uint16_t)(ax - 4);
-  ax = (uint16_t)(0 - ax);
-  ax = rand_n(ax);
-  W(-4) = ax;
-  if (!((int16_t)ax < 1)) {
-    ax = rand_n(2);
-    ax = (uint16_t)(ax + 1);
-    W(-4) = ax;
-  }
-  r = CALL(ship_templates);                    /* 0b46: far pointer to the design templates */
-  ax = FP_OFF(r);
-  dx = FP_SEG(r);
-  cx = (uint16_t)((uint32_t)W(-4) * 0x8du);
-  ax = (uint16_t)(ax + cx);
-  ax = (uint16_t)(ax + 0xa77);
-  for (uint16_t i = 0; i < 0x8d; i++)
-    wr8(rt_ss, (uint16_t)(rt_bp - 0xc2 + i), rd8(dx, (uint16_t)(ax + i)));
-  ax = CALL16(find_equal_design_maybe, (uint16_t)(rt_bp - 0xc2), rt_ss, W(-0x12));
-  W(-2) = ax;
-  if ((int16_t)ax < 0) {
-    si = (uint16_t)(W(-0x12) << 2);
-    ax = drd16((uint16_t)(si + 0xbe));
-    dx = drd16((uint16_t)(si + 0xc0));
-    cx = (uint16_t)((uint32_t)W(-2) * 0x8du);
-    ax = (uint16_t)(ax + cx);
-    ax = (uint16_t)(ax + 0x7b);
-    bx = ax;
-    es = dx;
-    si = W(-2);
-    do {
-      bx = (uint16_t)(bx + 0x8d);
-      si = (uint16_t)(si + 1);
-      if ((int16_t)si >= 0x10) break;
-    } while (!(rd8(es, (uint16_t)(bx + 1)) & 2));
-    W(-2) = si;
-  }
-  if ((int16_t)W(-2) >= 0x10) goto Ld92;                      /* 0bb6 */
-  {
-    uint16_t pbase = (uint16_t)((uint32_t)owner_of(W(-0x1a), W(-0x1c)) * 0xc0u);
-    ax = drd16((uint16_t)(pbase + 0x5a68));
-    ax = (uint16_t)(ax & 0x0fff);
-    if (ax >= 0x200) goto Ld92;
-  }
-  ax = rand_n(3);
-  si = (ax == 0) ? 2 : 1;
-  if (g_current_turn > 100 && !(g_game_flags & 4)) {
-    ax = (uint16_t)(g_current_turn / 100);
-    ax = (uint16_t)(ax + 1);
-    ax = rand_n(ax);
-    si = (uint16_t)(si + ax);
-  }
-  W(-0xc) = si;
-  if (!((int16_t)si <= 5)) W(-0xc) = 5;
-  if ((int16_t)W(-4) > 0) {
-    ax = (uint16_t)(W(-0xc) + 1);
-    ax = rand_n(ax);
-    W(-0xc) = (uint16_t)(W(-0xc) + ax);
-  }
-  r = CALL(create_fleet, W(-0x12), rd16(W(-0x1a), (uint16_t)(W(-0x1c) + 6)));
-  W(-6) = FP_OFF(r);
-  W(-4) = FP_SEG(r);
-  if ((W(-4) | W(-6)) == 0) goto Ld92;
-  r = CALL(fleet_picture_code_maybe, W(-0x1c), W(-0x1a), W(-0xc));
-  ax = (uint16_t)r;
-  CALL(add_message_two_values, owner_of(W(-0x1a), W(-0x1c)), 0x14f,
-            (uint16_t)(rd16(W(-4), W(-6)) | 0x8000), ax, W(-0xc));
-  ax = rd16(W(-0x1a), W(-0x1c));
-  if (!((int16_t)rd16(W(-4), W(-6)) >= (int16_t)ax)) W(-0x22) = (uint16_t)(W(-0x22) + 1);
-  wr32(W(-4), (uint16_t)(W(-6) + 8), rd32(W(-0x1a), (uint16_t)(W(-0x1c) + 8)));
-  {
-    uint32_t eax = rd32(W(-0x1a), (uint16_t)(W(-0x1c) + 8));
-    uint16_t nseg = W(-4), noff = W(-6);
-    uint16_t wsi = rd16(nseg, (uint16_t)(noff + 0x64));
-    uint16_t wes = rd16(nseg, (uint16_t)(noff + 0x66));
-    wr32(wes, (uint16_t)(wsi + 4), eax);
-    wr8(nseg, (uint16_t)(noff + 5), (uint8_t)(rd8(nseg, (uint16_t)(noff + 5)) | 0x20));
-  }
-  bx = (uint16_t)(W(-0x12) << 2);                             /* 0cc6 */
-  ax = drd16((uint16_t)(bx + 0xbe));
-  dx = drd16((uint16_t)(bx + 0xc0));
-  cx = (uint16_t)((uint32_t)W(-2) * 0x8du);
-  ax = (uint16_t)(ax + cx);
-  W(-0xa) = ax;
-  W(-8) = dx;
-  es = dx;
-  bx = ax;
-  if (rd8(es, (uint16_t)(bx + 0x7c)) & 2) {
-    for (uint16_t i = 0; i < 0x8d; i++)
-      wr8(es, (uint16_t)(W(-0xa) + i), rd8(rt_ss, (uint16_t)(rt_bp - 0xc2 + i)));
-    bx = W(-0xa);
-    cx = W(-2);
-    ax = (uint16_t)((uint16_t)rd8(es, (uint16_t)(bx + 0x7c)) << 8);
-    cx = (uint16_t)(cx << 10);
-    ax = (uint16_t)(ax ^ (uint16_t)(cx & 0xff00));
-    ax = (uint16_t)(ax & 0x7c00);
-    wr16(es, (uint16_t)(bx + 0x7b), (uint16_t)(rd16(es, (uint16_t)(bx + 0x7b)) ^ ax));
-    wr8(es, (uint16_t)(bx + 0x7c), (uint8_t)(rd8(es, (uint16_t)(bx + 0x7c)) | 0x80));
-    wr32(es, (uint16_t)(bx + 0x7f), 0);
-    wr32(es, (uint16_t)(bx + 0x83), 0);
-    si = W(-0xc6);
-    dwr8((uint16_t)(si + 0x5a65), (uint8_t)(drd8((uint16_t)(si + 0x5a65)) + 1));
-    ax = owner_of(W(-0x1a), W(-0x1c));
-    g_current_player = ax;
-    CALL(recompute_design_stats, W(-0xa), W(-8));
-    g_current_player = 0xffff;
-  }
-  {                                                           /* 0d50 */
-    uint32_t add = (uint32_t)(int32_t)(int16_t)W(-0xc);
-    bx = W(-0xa);
-    es = W(-8);
-    wr32(es, (uint16_t)(bx + 0x7f), rd32(es, (uint16_t)(bx + 0x7f)) + add);
-    wr32(es, (uint16_t)(bx + 0x83), rd32(es, (uint16_t)(bx + 0x83)) + add);
-  }
-  ax = W(-0xc);
-  si = W(-2);
-  si = (uint16_t)(si + si);
-  wr16(W(-4), (uint16_t)(W(-6) + si + 0xc), ax);
-  r = CALL(fleet_capacity, W(-6), W(-4), 1);
-  wr16(W(-4), (uint16_t)(W(-6) + 0x5c), (uint16_t)r);
-  wr16(W(-4), (uint16_t)(W(-6) + 0x5e), (uint16_t)(r >> 16));
-  goto Ldbd;
-Ld92:
-  r = CALL(fleet_picture_code_maybe, W(-0x1c), W(-0x1a), 0);
-  CALL(add_message_two_values, owner_of(W(-0x1a), W(-0x1c)), 0x0150, 0xffff, (uint16_t)r, 0);
-Ldbd:
-  di = W(-0x1c);
-  goto fleet_next;
+/* What the trader has to give: a part for each bit of trader_offer, as in Player.special_parts, and behind them a gift of ships. */
+enum { TRADER_PARTS = 13, GIFT_OF_SHIPS = 1 << 12, ALL_PARTS = 8191, PRICE = 5000 /* kT of minerals */ };
+enum { IS_FLEET = 32768 /* in the subject of a message */, NO_SUBJECT = 0xffff };
+enum { NO_ORDERS = 2 /* Player.turn_flags */ };
+/* In the frame of meet_mystery_traders. */
+enum { GIFT_DESIGN_AT = -194, WANTED_LEVELS_AT = -44, FLEET_AT = -28 /* far pointer to the fleet the trader looked at last */, PART_NAME_AT = -14 };
 
-Ldfa:                                                         /* 0dfa: no flag, the levels pay */
-  {
-    int32_t e = (int32_t)D(-0x16) - 0x1388;
-    e = e / 0x4b0;
-    D(-0x10) = (uint32_t)(e + 6);
+static uint16_t roll(uint16_t sides) { return CALL16(random_below, sides); }
+static uint16_t random_part(void) { return player_bit(roll(TRADER_PARTS)); }
+static struct Fleet *met_fleet(void) { return FAR_AT(struct Fleet, BP_LOCAL(uint32_ua, FLEET_AT)); }
+static uint16_t met_owner(void) { return met_fleet()->id >> OBJECT_OWNER_SHIFT & OBJECT_OWNER_MASK; }
+static uint16_t absorbed_fleet(void) { return CALL16(fleet_name_code, ARG32(BP_LOCAL(uint32_ua, FLEET_AT))); } /* as a value for a message */
+
+/* The technology level where a player can learn no more: 26, or 10 for one without orders. */
+static int16_t highest_level(uint16_t player)
+{
+  enum { WITHOUT_ORDERS = 10 };
+  return (player_row(player)->turn_flags & NO_ORDERS) != 0 ? WITHOUT_ORDERS : TECH_LEVEL_MAX;
+}
+static int16_t sum_of_levels(uint16_t player)
+{
+  int16_t sum = 0;
+  for (uint16_t field = 0; field < TECH_FIELD_COUNT; field++) sum = (int16_t)(sum + player_row(player)->tech_levels[field]);
+  return sum;
+}
+static uint16_t lowest_field(uint16_t player)
+{
+  uint16_t lowest = 0;
+  for (uint16_t field = 1; field < TECH_FIELD_COUNT; field++) {
+    if (player_row(player)->tech_levels[field] < player_row(player)->tech_levels[lowest]) lowest = field;
   }
-  si = 0;
-  W(-2) = si;
-  es = W(-0x1a);
-  ax = (uint16_t)((uint32_t)rd16(es, (uint16_t)(di + 2)) * 0xc0u);
-  W(-0xc4) = ax;
-  W(-4) = si;
-  di = si;
-  do {
-    bx = W(-0xc4);
-    ax = (uint16_t)(int16_t)lvl((uint16_t)(bx + si + 0x5a7e));
-    di = (uint16_t)(di + ax);
-    si = (uint16_t)(si + 1);
-  } while ((int16_t)si < 6);
-  if ((int32_t)D(-0x10) > 0xa) D(-0x10) = 0xa;
-  if ((int16_t)di >= 0x6c) {
-    W(-0x10) = 1;
-    W(-0xe) = 0;
-  } else if ((int16_t)di >= 0x60) {
-    W(-0x10) = 2;
-    W(-0xe) = 0;
-  } else if ((int16_t)di >= 0x54) {
-    D(-0x10) = D(-0x10) - 3;
-  } else if ((int16_t)di >= 0x48) {
-    D(-0x10) = D(-0x10) - 2;
-  } else if ((int16_t)di >= 0x3c) {
-    D(-0x10) = D(-0x10) - 1;
-  }
-  si = W(-0x1c);                                              /* 0e93 */
-  r = CALL(fleet_picture_code_maybe, si, W(-0x1a), W(-0x10), 0, 0, 0, 0, 0);
-  ax = (uint16_t)r;
-  ax = (uint16_t)(W(-6) & 0x1fff);
-  di = (ax != 0x1fff) ? 0x109 : 0x10a;
-  CALL(add_message, owner_of(W(-0x1a), si), di, 0xffff, (uint16_t)r, W(-0x10), 0, 0, 0, 0, 0);
-  for (;;) {                                                  /* 0eda */
-    uint32_t old = D(-0x10);
-    D(-0x10) = D(-0x10) - 1;
-    if (old == 0) goto Ldbd;
-    di = W(-0x12);
-    ax = rand_n(4);
-    if ((int16_t)ax < 3) {
-      di = W(-0x12);
-      bx = (uint16_t)((uint32_t)di * 0xc0u);
-      W(-0xc6) = bx;
-      ax = rand_n(6);
-      bx = W(-0xc6);
-      si = ax;
-      W(-4) = ax;
-      ax = (uint16_t)(int16_t)lvl((uint16_t)(bx + si + 0x5a7e));
-      if ((int16_t)ax < (int16_t)W(-0x18)) goto Lf69;
-    }
-    W(-4) = 0;                                                /* 0f23 */
-    si = 1;
-    ax = (uint16_t)((uint32_t)di * 0xc0u);
-    W(-0xc6) = ax;
-    do {
-      bx = (uint16_t)(W(-0xc6) + W(-4));
-      uint8_t al = drd8((uint16_t)(bx + 0x5a7e));
-      bx = W(-0xc6);
-      if ((int8_t)al > lvl((uint16_t)(bx + si + 0x5a7e))) W(-4) = si;
-      si = (uint16_t)(si + 1);
-    } while ((int16_t)si < 6);
-    si = (uint16_t)((uint32_t)W(-0x12) * 0xc0u);
-    W(-0xc6) = si;
-    bx = W(-4);
-    ax = (uint16_t)(int16_t)lvl((uint16_t)(bx + si + 0x5a7e));
-    if ((int16_t)ax >= (int16_t)W(-0x18)) goto Ldbd;
-  Lf69:
-    bx = W(-0xc6);
-    for (uint16_t i = 0; i < 6; i++)
-      wr8(rt_ss, (uint16_t)(rt_bp - 0x2c + i), drd8((uint16_t)(bx + 0x5a7e + i)));
-    si = W(-4);
-    wr8(rt_ss, (uint16_t)(rt_bp + si - 0x2c), (uint8_t)(rd8(rt_ss, (uint16_t)(rt_bp + si - 0x2c)) + 1));
-    ax = g_current_player;
-    W(-2) = ax;
-    ax = W(-0x12);
-    g_current_player = ax;
-    r = CALL(research_cost_to_reach, (uint16_t)(rt_bp - 0x2c), rt_ss);
-    W(-0xc) = (uint16_t)r;
-    W(-0xa) = (uint16_t)(r >> 16);
-    ax = W(-2);
-    g_current_player = ax;
-    ax = (uint16_t)((uint32_t)W(-0x12) * 0x30u);
-    si = (uint16_t)(si + ax);
-    si = (uint16_t)(si << 2);
-    si = (uint16_t)(si + 0x5a84);
-    W(-0xc8) = si;
-    {
-      uint32_t eax = drd32(si);
-      eax = eax + eax;
-      D(-8) = eax;
-    }
-    if (!((int32_t)D(-0xc) <= 0)) D(-8) = D(-8) + D(-0xc);
-    ax = W(-8);
-    dx = W(-6);
-    dwr16(si, ax);
-    dwr16((uint16_t)(si + 2), dx);
+  return lowest;
+}
+
+/* The trader pays with technology: six advances and one more for each 1200 kT above the price, but fewer for a player who knows much. An advance is
+ * the resources that the next level costs, on top of twice what was spent on it before. */
+static void teach_technology(uint16_t player, int32_t minerals)
+{
+  enum { ADVANCES = 6, KT_PER_ADVANCE = 1200, MOST_ADVANCES = 10, TAUGHT_AND_MORE_TO_GET = 265, TAUGHT = 266 };
+  int32_t advances = (minerals - PRICE) / KT_PER_ADVANCE + ADVANCES;
+  const int16_t known = sum_of_levels(player);
+  if (advances > MOST_ADVANCES) advances = MOST_ADVANCES;
+  if (known >= 18 * TECH_FIELD_COUNT) advances = 1;
+  else if (known >= 16 * TECH_FIELD_COUNT) advances = 2;
+  else if (known >= 14 * TECH_FIELD_COUNT) advances -= 3;
+  else if (known >= 12 * TECH_FIELD_COUNT) advances -= 2;
+  else if (known >= 10 * TECH_FIELD_COUNT) advances -= 1;
+  uint16_t fleet = absorbed_fleet();
+  bool has_all_parts = (player_row(player)->special_parts & ALL_PARTS) == ALL_PARTS;
+  CALL(add_message, met_owner(), has_all_parts ? TAUGHT : TAUGHT_AND_MORE_TO_GET, NO_SUBJECT, fleet, (uint16_t)advances, 0, 0, 0, 0, 0);
+  for (; advances != 0; advances--) {
+    struct Player *row = player_row(player);
+    uint16_t field = roll(4) < 3 ? roll(TECH_FIELD_COUNT) : lowest_field(player);
+    if (row->tech_levels[field] >= highest_level(player)) field = lowest_field(player);
+    if (row->tech_levels[field] >= highest_level(player)) return;
+    memcpy(LIN(bp_far(WANTED_LEVELS_AT)), row->tech_levels, TECH_FIELD_COUNT);
+    BP_LOCAL(uint8_t, WANTED_LEVELS_AT + field)++;
+    uint16_t saved_player = g_current_player;
+    g_current_player = player;
+    int32_t cost = (int32_t)CALL(research_cost_to_reach, ARG32(bp_far(WANTED_LEVELS_AT)));
+    g_current_player = saved_player;
+    row->tech_progress[field] = row->tech_progress[field] * 2 + (uint32_t)(cost > 0 ? cost : 0);
     CALL(do_research, 0);
   }
+}
+
+/* The slot for the design of a gift: one that has it already, or a free one; 16 when there is none. */
+static uint16_t slot_for_gift(uint16_t player)
+{
+  int16_t same = CALLS(find_equal_design, ARG32(bp_far(GIFT_DESIGN_AT)), player);
+  if (same >= 0) return (uint16_t)same;
+  uint16_t slot = 0;
+  while (slot < SHIP_DESIGNS_PER_PLAYER && (FAR_AT(struct ShipDesign, player_ship_design(player, slot))->flags & DESIGN_FLAG_FREE) == 0) slot++;
+  return slot;
+}
+
+static void store_gift_design(uint16_t player, uint16_t slot)
+{
+  enum { NUMBER_MASK = 124, NUMBER_SHIFT = 2, FROM_ELSEWHERE = 128 };
+  uint32_t design_at = player_ship_design(player, slot);
+  struct ShipDesign *design = FAR_AT(struct ShipDesign, design_at);
+  *design = BP_LOCAL(struct ShipDesign, GIFT_DESIGN_AT);
+  design->flags = (uint8_t)((design->flags & ~NUMBER_MASK) | (slot << NUMBER_SHIFT & NUMBER_MASK) | FROM_ELSEWHERE);
+  design->total_built = 0;
+  design->total_remaining = 0;
+  player_row(player)->design_count++;
+  g_current_player = met_owner();
+  CALL(recompute_design_stats, ARG32(design_at));
+  g_current_player = NO_PLAYER;
+}
+
+/* How many ships the trader gives: more in later years, and more of the small ones (kind above 0). */
+static int16_t size_of_gift(uint16_t kind, bool late)
+{
+  enum { MOST = 5, YEARS_PER_SHIP = 100, NO_LATE_GIFTS = 4 /* of g_game_flags */ };
+  int16_t ships = roll(3) == 0 ? 2 : 1;
+  if (late && (g_game_flags & NO_LATE_GIFTS) == 0) ships = (int16_t)(ships + roll((uint16_t)(g_current_turn / YEARS_PER_SHIP + 1)));
+  if (ships > MOST) ships = MOST;
+  if (kind > 0) ships = (int16_t)(ships + roll((uint16_t)(ships + 1)));
+  return ships;
+}
+
+/* The trader gives some of its own ships: lifeboats, scouts or probes. The result is true when the new fleet comes before the other one in the table. */
+static bool give_ships(uint16_t player)
+{
+  enum { LATE_TURN = 100, FIRST_GIFT_DESIGN = 2679 /* behind the start of the ready-made designs */, MOST_FLEETS = 512, GOT_SHIPS = 335, NO_ROOM = 336, FUEL = 1 };
+  if ((player_row(player)->status_flags & PLAYER_STATUS_COMPUTER) != 0) return false;
+  const bool late = g_current_turn > LATE_TURN;
+  uint16_t kind = roll(late ? 3 : 4); /* 0 = a lifeboat */
+  if (kind > 0) kind = (uint16_t)(roll(2) + 1);
+  uint32_t gift_at = CALL(ship_templates) + FIRST_GIFT_DESIGN + kind * sizeof(struct ShipDesign);
+  BP_LOCAL(struct ShipDesign, GIFT_DESIGN_AT) = *FAR_AT(struct ShipDesign, gift_at);
+  const uint16_t slot = slot_for_gift(player);
+  if (slot < SHIP_DESIGNS_PER_PLAYER && (player_row(met_owner())->fleet_and_sb_counts & PLAYER_FLEET_COUNT_MASK) < MOST_FLEETS) {
+    const uint16_t ships = (uint16_t)size_of_gift(kind, late);
+    const uint32_t gift_fleet = CALL(create_fleet, player, met_fleet()->planet_id);
+    if (gift_fleet != 0) {
+      struct Fleet *fleet = FAR_AT(struct Fleet, gift_fleet);
+      uint16_t absorbed = absorbed_fleet();
+      CALL(add_message_two_values, met_owner(), GOT_SHIPS, (uint16_t)(fleet->id | IS_FLEET), absorbed, ships);
+      fleet->xy = met_fleet()->xy;
+      *(uint32_ua *)&FLEET_WAYPOINT(fleet->waypoints, 0)->x = fleet->xy;
+      fleet->flags |= FLEET_FLAG_STAYED;
+      struct ShipDesign *design = FAR_AT(struct ShipDesign, player_ship_design(player, slot));
+      if ((design->flags & DESIGN_FLAG_FREE) != 0) store_gift_design(player, slot);
+      design->total_built += ships;
+      design->total_remaining += ships;
+      fleet->ship_count[slot] = ships;
+      fleet->fuel = CALL(fleet_capacity, ARG32(gift_fleet), FUEL);
+      return (int16_t)fleet->id < (int16_t)met_fleet()->id;
+    }
+  }
+  uint16_t absorbed = absorbed_fleet();
+  CALL(add_message_two_values, met_owner(), NO_ROOM, NO_SUBJECT, absorbed, 0);
+  return false;
+}
+
+/* The trader takes a fleet with enough minerals and gives something for it: what it offers if the player has not got that, else another part, or ships;
+ * technology when it offers nothing. The result is that of give_ships. */
+static bool trade(struct MapObject *trader, int32_t minerals)
+{
+  enum { MET_BEFORE = 280, NOTHING_NEW = 270, ORDERS_DONE = 78, TRIES = 25 };
+  struct Fleet *fleet = met_fleet();
+  const uint16_t player = fleet->owner, subject = (uint16_t)(fleet->id | IS_FLEET), known_parts = player_row(player)->special_parts;
+  if ((trader->trader_met_mask & player_bit(player)) != 0) {
+    CALL(add_message_two_values, met_owner(), MET_BEFORE, subject, fleet->id, 0);
+    return false;
+  }
+  trader->trader_met_mask |= player_bit(player);
+  CALL(delete_messages, player, ORDERS_DONE, subject);
+  fleet->flags |= FLEET_FLAG_EMPTY;
+  if (trader->trader_offer == 0 || (trader->trader_offer & known_parts) != 0) {
+    if (player_row(player)->tech_levels[lowest_field(player)] < highest_level(player)) {
+      teach_technology(player, minerals);
+      return false;
+    }
+    if (roll(5) == 0) {
+      uint16_t absorbed = absorbed_fleet();
+      CALL(add_message_two_values, met_owner(), NOTHING_NEW, NO_SUBJECT, absorbed, 0);
+      return false;
+    }
+  }
+  uint16_t part = trader->trader_offer != 0 ? trader->trader_offer : random_part();
+  int16_t tries = TRIES;
+  while ((known_parts & part) != 0 && tries-- > 0) part = random_part();
+  if (tries <= 0 || part == GIFT_OF_SHIPS) return give_ships(player);
+  uint16_t message = learn_special_part(part, (int16_t)player, bp_near(PART_NAME_AT));
+  uint16_t absorbed = absorbed_fleet();
+  CALL(add_message_two_values, met_owner(), message, BP_LOCAL(uint16_ua, PART_NAME_AT), absorbed, 0);
+  return false;
+}
+
+static void trade_with_fleets(struct MapObject *trader)
+{
+  enum { REFUSED = 264 };
+  for (uint16_t n = 0; (int16_t)n < (int16_t)g_fleet_count; n++) {
+    BP_LOCAL(uint32_ua, FLEET_AT) = fleet_table_entry(n);
+    if (fleet_table_entry(n) == 0) break;
+    const struct Fleet *fleet = met_fleet();
+    if ((fleet->flags & FLEET_FLAG_EMPTY) != 0 || fleet->xy != trader->xy) continue;
+    int32_t minerals = (int32_t)(fleet->cargo[CARGO_IRONIUM] + fleet->cargo[CARGO_BORANIUM] + fleet->cargo[CARGO_GERMANIUM]);
+    if (minerals >= PRICE) {
+      if (trade(trader, minerals)) n++;
+    } else if ((fleet->flags & FLEET_FLAG_STAYED) == 0) { /* it came this turn */
+      CALL(add_message_two_values, met_owner(), REFUSED, (uint16_t)(fleet->id | IS_FLEET), fleet->id, 0);
+    }
+  }
+}
+
+/* A computer player gets the part that the trader offers, or another one that it has not got. */
+static bool give_part_to_computer(uint16_t player, uint16_t part)
+{
+  enum { TRIES = 50 };
+  int16_t tries = TRIES;
+  if (part == 0) return false;
+  while ((player_row(player)->special_parts & part) != 0 && tries-- > 0) part = random_part();
+  if (tries <= 0) return false;
+  player_row(player)->special_parts |= part;
+  return true;
+}
+
+/* A computer player gets six technology levels, each in its lowest field. */
+static bool teach_computer(uint16_t player)
+{
+  enum { LEVELS = 6 };
+  /* a bug of the original: it asks whether the owner of the last fleet, not this player, has orders */
+  if ((highest_level(met_fleet()->owner) - 1) * TECH_FIELD_COUNT <= sum_of_levels(player)) return false;
+  for (uint16_t i = 0; i < LEVELS; i++) player_row(player)->tech_levels[lowest_field(player)]++;
+  return true;
+}
+
+/* Computer players of the better levels need no fleet: they trade from a planet with a starbase within 100 light years, and pay with its minerals: all
+ * of them for a part, the price for technology. */
+static void trade_with_computer_players(struct MapObject *trader)
+{
+  enum { REACH = 100, LOWEST_LEVEL = 8, LOW_LEVEL_PRICE = 3500 };
+  for (uint16_t n = 0; n < g_planet_count; n++) {
+    struct Planet *planet = FAR_REC(struct Planet, g_planet_table_segment_maybe, (uint16_t)(g_planet_table + n * sizeof(struct Planet)));
+    const uint16_t player = planet->owner;
+    if (player == OWNER_NONE || (planet->flags & PLANET_FLAG_HAS_STARBASE) == 0) continue;
+    const uint8_t status = player_row(player)->status_flags, level = status & PLAYER_AI_LEVEL_MASK;
+    if ((status & PLAYER_STATUS_COMPUTER) == 0 || level < LOWEST_LEVEL || (trader->trader_met_mask & player_bit(player)) != 0) continue;
+    int16_t dx = minus16(planet_x(planet->id), (int16_t)trader->x), dy = minus16(planet_y(planet->id), (int16_t)trader->y);
+    if (dx > REACH) break; /* the planets are sorted by x */
+    if (squared_distance(dx, dy) > REACH * REACH) continue;
+    int32_t minerals = (int32_t)(planet->surface_cargo[CARGO_IRONIUM] + planet->surface_cargo[CARGO_BORANIUM] + planet->surface_cargo[CARGO_GERMANIUM]);
+    const int32_t price = level == LOWEST_LEVEL ? LOW_LEVEL_PRICE : PRICE;
+    if (minerals < price) continue;
+    if (!give_part_to_computer(player, trader->trader_offer)) {
+      if (!teach_computer(player)) continue;
+      minerals = price;
+    }
+    trader->trader_met_mask |= player_bit(player);
+    for (int16_t mineral = CARGO_GERMANIUM; mineral >= CARGO_IRONIUM && minerals > 0; mineral--) {
+      int32_t taken = (int32_t)planet->surface_cargo[mineral] < minerals ? (int32_t)planet->surface_cargo[mineral] : minerals;
+      planet->surface_cargo[mineral] -= (uint32_t)taken;
+      minerals = sub32(minerals, taken);
+    }
+  }
+}
+
+/* meet_mystery_traders: every mystery trader trades with the fleets at its place and with the computer players nearby.
+ * Tag: 33:0x0784 FUN_1100_0784, FAR CDECL (trade: 0 = do nothing); no result. */
+DECOMP(33, 0x0784, meet_mystery_traders, FAR_CDECL)
+void meet_mystery_traders(int16_t trades)
+{
+  enum { FRAME = 208 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  for (uint16_t n = 0; trades != 0 && n < g_map_object_count; n++) {
+    struct MapObject *trader = map_object(n);
+    if (map_object_kind(trader->owner_kind_bits) != MAPOBJ_KIND_TRADER) continue;
+    trade_with_fleets(trader);
+    trade_with_computer_players(trader);
+  }
+  FRAME_LEAVE();
 }

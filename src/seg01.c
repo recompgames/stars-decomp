@@ -16,8 +16,8 @@ enum { TILE_LETTER_SHIFT = 3, TILE_LETTER_MASK = 120 /* PaneTile.flags: the lett
 
 /* apply_tile_letters: put the tiles of a pane in the order that Stars.ini tells.
  * Tag: 1:0x1da0 FUN_1000_1da0, FAR CDECL (letters, tiles: near pointers, number of tiles); no result.
- * A capital letter opens the tile, a small one closes it, a star starts the second column. Tiles without a letter keep their order behind
- * the others. */
+ * A capital letter opens the tile, a small one closes it, a star starts the second column. Tiles without a letter end up behind
+ * the others, in the order that the exchanges leave. */
 DECOMP(1, 0x1da0, apply_tile_letters, FAR_CDECL)
 void apply_tile_letters(uint16_t str, uint16_t tab, int16_t n)
 {
@@ -327,7 +327,7 @@ static void read_scanner_settings(void)
 /* The game that was open and the menu of the nine games before it. */
 static void read_file_names(void)
 {
-  enum { NAME_SIZE = 256, SHORTEST = 4, RECENT_FILES = 9, FILES_HEAP = 9, DS_GAME_FILE_NAME = 22372 };
+  enum { NAME_SIZE = 256, SHORTEST = 4, RECENT_FILES = 9, FILES_HEAP = 9 };
   load_name(SECTION_AT, INI_FILES);
   const bool wait = (ini_number(INI_WAIT, 0) & 1) != 0;
   STARTUP_OPTIONS = (uint16_t)((STARTUP_OPTIONS & ~(STARTUP_WAIT | STARTUP_OPEN_FILE)) | (wait ? STARTUP_WAIT : 0));
@@ -677,14 +677,14 @@ static bool load_pictures(void)
 DECOMP(1, 0x0000, load_resources, FAR_CDECL)
 uint16_t load_resources(void)
 {
-  enum { DS_STANDARD_RACE = 3554, HUGE_SIZE = 2000, TINY_SIZE = 10, UNABLE_TO_LOAD = 23 };
+  enum { HUGE_SIZE = 2000, TINY_SIZE = 10, UNABLE_TO_LOAD = 23 };
   enum { ORDER_LOG_BYTES = 32000, ORDER_HEAP = 4, MESSAGE_BYTES = 65480, MESSAGE_HEAP = 2 };
   enum { FLAG_A_128 = 128, FLAG_B_4 = 4 }; /* bits of g_ui_flags_a_maybe and g_ui_flags_b_maybe */
   FRAME_ENTER_REGS(8, 2);
   note_screen_size();
   g_ui_flags_a_maybe &= (uint8_t)~FLAG_A_128;
   g_ui_flags_b_maybe &= (uint8_t)~FLAG_B_4;
-  memcpy(&g_race_edited, LINN(DS_STANDARD_RACE), sizeof(struct Player));
+  memcpy(&g_race_edited, LINN(DS_STANDARD_RACES), sizeof(struct Player));
   g_region_huge = CreateRectRgn(-TINY_SIZE, -TINY_SIZE, HUGE_SIZE, HUGE_SIZE);
   g_region_tiny = CreateRectRgn(0, 0, TINY_SIZE, TINY_SIZE);
   make_brushes_and_pens();

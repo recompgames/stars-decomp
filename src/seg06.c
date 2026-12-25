@@ -23,8 +23,7 @@ enum { MSG_PLANET_INVADED = 7, MSG_COLONISTS_DIED = 35, MSG_COLONISTS_LEFT = 64,
 /* Places in DGROUP. */
 enum {
   DS_TITLE_LINE = 19300, DS_TEXT_AREA = 9522 /* rectangles of the message window */, DS_TITLE_TEXT = 19046, DS_FORMAT_TEXT = 21110,
-  DS_MESSAGE_TEXT = 21822, DS_BLOCK = 19890, DS_RECEIVED_COMMENTS = 2748, DS_OWN_COMMENTS = 2752
-};
+  DS_MESSAGE_TEXT = 21822, DS_BLOCK = 19890, DS_RECEIVED_COMMENTS = 2748};
 
 static uint32_t further(uint32_t at, uint16_t bytes) { return MK_FP(FP_SEG(at), (uint16_t)(FP_OFF(at) + bytes)); }
 
@@ -44,7 +43,7 @@ static bool filters_something(void)
   return false;
 }
 
-/* read_message: take a message out of the buffer.
+/* read_message: copy a message of the buffer; it stays there.
  * Tag: 6:0x7668 FUN_1028_7668, FAR CDECL (number, out: near pointer to a struct Message); AX = 0 when there is no such message. */
 DECOMP(6, 0x7668, read_message, FAR_CDECL)
 uint16_t read_message(int16_t number, uint16_t out)
@@ -670,7 +669,7 @@ static void append_fleet(struct Expansion *text, uint16_t fleet_id) { append(tex
 static void append_planet_or_fleet(struct Expansion *text, uint16_t id)
 {
   if ((id & SUBJECT_FLEET) != 0) append_fleet(text, id);
-  else append(text, CALL16(table_string_text, id));
+  else append(text, CALL16(planet_name_text, id));
 }
 /* A place: two words with its position, or what is there: -2 and a map object, -1 and a planet or fleet. */
 static void append_place(struct Expansion *text)
@@ -743,7 +742,7 @@ static bool append_conversion(struct Expansion *text, uint8_t letter, int16_t qu
       break;
     case 'n': append_place(text); break;
     case 'o': append_planet_or_fleet(text, next_value(text)); break;
-    case 'p': append(text, CALL16(table_string_text, next_value(text))); break;
+    case 'p': append(text, CALL16(planet_name_text, next_value(text))); break;
     case 's': append_fleet(text, next_value(text)); break;
     case 'u': append_number(text, DS_UNSIGNED, next_value(text)); break;
     case 'w': append(text, DS_TEXT_BUFFER); break;
@@ -1382,9 +1381,9 @@ static void goto_part(void)
   browsed->part.item = (uint8_t)g_message_goto_subject;
   CALL(check_item_usable, DS_BROWSED_PART);
   if (g_hwnd_modeless_dialog != 0) {
-    InvalidateRect(g_hwnd_modeless_list_maybe, 0, 1);
+    InvalidateRect(g_browser_panel, 0, 1);
   } else {
-    g_tech_pending_flag_maybe = 1;
+    g_browser_shows_item = 1;
     post_command(IDM_HELP_TECH_BROWSER);
   }
 }
@@ -1412,7 +1411,7 @@ static void goto_map_object(void)
 }
 static void goto_subject(uint16_t window)
 {
-  enum { DS_GOTO_PLACE = 16726, DS_BATTLE_REPORT = 5872 };
+  enum { DS_GOTO_PLACE = 16726 };
   switch (g_message_goto_kind) {
     case GOTO_PLANET: goto_planet(window); break;
     case GOTO_FLEET:

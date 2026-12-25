@@ -1150,8 +1150,8 @@ static void some_orders(void)
   for (unsigned n = 0; n < DS_W(DS_FLEET_COUNT); n++) {
     struct Fleet *f = LIN(live_fleet(n));
     if (f->waypoints == 0 || rn(3) == 0) continue;
-    if (((struct WaypointListHdr *)LIN(f->waypoints))->capacity < 5) f->waypoints = rt_call_orig(12, 0x0568, FAR_CDECL, 3, sizeof(struct Waypoint), 3 + rn(5), 0);
-    struct WaypointListHdr *h = LIN(f->waypoints);
+    if (((struct ListHeader *)LIN(f->waypoints))->capacity < 5) f->waypoints = rt_call_orig(12, 0x0568, FAR_CDECL, 3, sizeof(struct Waypoint), 3 + rn(5), 0);
+    struct ListHeader *h = LIN(f->waypoints);
     unsigned room_for = h->capacity, many = 1 + rn(room_for < 6 ? room_for : 6);
     f->waypoint_count = (uint16_t)many, h->count = (uint8_t)many;
     f->flags = (uint8_t)((f->flags & 0x79) | rn(2) << 1 | (rn(5) ? 0 : 0x80));

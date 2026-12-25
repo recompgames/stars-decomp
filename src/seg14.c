@@ -14,7 +14,6 @@
 
 /* read_block puts the header of a block in g_block_header_word and its body at DS_BLOCK_DATA. */
 enum {
-  DS_BLOCK_DATA = 0x4db2, DS_GAME_FILE_NAME = 0x5764, DS_TEXT_BUFFER = 0x5866, DS_MESSAGE_FILTER = 0x5508, DS_NOTES = 0x1604 /* g_planet_flag_table */,
   DS_TITLE = 0x077b, SHOWN_AS_ERROR = MB_ICONHAND,
   NAME_SIZE = 32, /* the room for a name, with its 0 */
   VERSION_MASK = 4064, FORM_WITH_ALL = 7 /* ShipDesign.version, Fleet.version, Planet.info_level: everything is known */,
@@ -137,7 +136,7 @@ static uint16_t read_player_name(uint16_t name, uint16_t record_at, int16_t size
 DECOMP(14, 0x0370, read_player, FAR_CDECL)
 void read_player(uint16_t row, uint16_t record)
 {
-  enum { FRAME = 4, SIZE_AT = -4, SHORT_RECORD = 8, FIRST_WITH_PLURAL = 1760, TURN_FLAGS_KEPT = 7, DS_CHARACTER_CLASSES = 6485, UPPER_CASE = 1 };
+  enum { FRAME = 4, SIZE_AT = -4, SHORT_RECORD = 8, FIRST_WITH_PLURAL = 1760, TURN_FLAGS_KEPT = 7, UPPER_CASE = 1 };
   FRAME_ENTER_REGS(FRAME, 2);
   struct Player *player = &NEAR_AT(struct Player, row);
   const struct Player *from = &NEAR_AT(struct Player, record);
@@ -376,7 +375,7 @@ static bool read_waypoints(struct Fleet *fleet)
     memcpy(waypoint, LINN(DS_BLOCK_DATA), sizeof *waypoint);
     waypoint->flags &= (uint16_t)~FLAG_2000;
   }
-  FAR_AT(struct WaypointListHdr, fleet->waypoints)->count = (uint8_t)fleet->waypoint_count;
+  FAR_AT(struct ListHeader, fleet->waypoints)->count = (uint8_t)fleet->waypoint_count;
   return true;
 }
 
@@ -831,13 +830,13 @@ static void read_queue(uint32_t planet_at)
   enum { SPARE = 2 };
   struct Planet *planet = FAR_AT(struct Planet, planet_at);
   uint16_t count = (uint16_t)(block_size() / sizeof(struct ProdItem));
-  if (planet->queue != 0 && FAR_AT(struct ProdQueueHdr, planet->queue)->capacity <= count) {
+  if (planet->queue != 0 && FAR_AT(struct ListHeader, planet->queue)->capacity <= count) {
     CALL(typed_array_free, ARG32(planet->queue));
     planet->queue = 0;
   }
   if (planet->queue == 0) planet->queue = CALL(typed_array_alloc, sizeof(struct ProdItem), count + SPARE, HEAP_LISTS);
-  CALL(crt_far_memmove, ARG32(planet->queue + sizeof(struct ProdQueueHdr)), ARG32(block_far()), block_size());
-  FAR_AT(struct ProdQueueHdr, planet->queue)->count = (uint8_t)count;
+  CALL(crt_far_memmove, ARG32(planet->queue + sizeof(struct ListHeader)), ARG32(block_far()), block_size());
+  FAR_AT(struct ListHeader, planet->queue)->count = (uint8_t)count;
   CALL(read_block);
 }
 
@@ -1144,7 +1143,7 @@ static bool queue_runs_empty(uint32_t planet)
   enum { AUTO_ITEMS = 7 };
   uint32_t queue = FAR_AT(struct Planet, planet)->queue;
   bool runs_empty = false;
-  for (uint16_t n = 0; n < FAR_AT(struct ProdQueueHdr, queue)->count; n++) {
+  for (uint16_t n = 0; n < FAR_AT(struct ListHeader, queue)->count; n++) {
     CALL(production_simulate_queue, ARG32(planet), ARG32(0), n, bp_near(QUEUE_OUT_AT), bp_near(QUEUE_YEARS_AT));
     int16_t years = BP_LOCAL(int16_t, QUEUE_YEARS_AT);
     if (years > 1) return false;
@@ -1349,7 +1348,7 @@ static void destroy_window(uint16_t window)
 /* What is selected goes into the settings, so that it can be selected again when the same game is opened. */
 static void remember_selection(void)
 {
-  enum { DS_STARTUP_OPTIONS = 9498, DS_INI_GAME_ID = 9506, KIND_SHIFT = 5, KIND_BITS = 480 };
+  enum { DS_INI_GAME_ID = 9506, KIND_SHIFT = 5, KIND_BITS = 480 };
   if (g_selection_kind_maybe == 0) return;
   uint16_ua *options = &NEAR_AT(uint16_ua, DS_STARTUP_OPTIONS);
   *options = (uint16_t)((*options & ~KIND_BITS) | ((g_selection_kind_maybe << KIND_SHIFT) & KIND_BITS));
@@ -1693,7 +1692,6 @@ static void start_cipher_of_file(void)
 DECOMP(14, 0x305a, read_block, FAR_CDECL)
 void read_block(void)
 {
-  enum { DS_BLOCK_HEADER = 10512 };
   CALL(read_file, ARG32(ds_far(DS_BLOCK_HEADER)), sizeof(struct BlockHeader));
   if (block_size() != 0) CALL(read_file, ARG32(block_far()), block_size());
   if (block_type() == BLK_FILE_HEADER) {
@@ -1821,7 +1819,7 @@ void write_waypoints(uint32_t fleet_at)
   enum { FRAME = 4, SHORT_SIZE = offsetof(struct Waypoint, cargo_orders) };
   FRAME_ENTER_REGS(FRAME, 2);
   const struct Fleet *fleet = FAR_AT(struct Fleet, fleet_at);
-  uint32_t waypoint = further(fleet->waypoints, sizeof(struct WaypointListHdr));
+  uint32_t waypoint = further(fleet->waypoints, sizeof(struct ListHeader));
   for (uint16_t left = fleet->waypoint_count; left != 0; left--) {
     bool has_task = (FAR_AT(struct Waypoint, waypoint)->flags & WAYPOINT_TASK_MASK) != WAYPOINT_TASK_NONE;
     if (has_task) CALL(write_block, BLK_WAYPOINT_19, sizeof(struct Waypoint), ARG32(waypoint));
@@ -2313,7 +2311,7 @@ static uint32_t find_prey(uint16_t player, uint32_t hunter_at, uint32_t place, i
     bool other_is_free = (other->flags & FLEET_IS_CHASED) == 0;
     if ((*is_free || !other_is_free) && *best <= distance) continue;
     if (*is_free && !other_is_free) continue;
-    if (CALL16(fleet_hull_class_test_maybe, ARG32(other_at), target, 0) == 0) continue;
+    if (CALL16(fleet_is_target, ARG32(other_at), target, 0) == 0) continue;
     if (CALL16(plan_attacks_player, ARG32(hunter_at), other->owner) == 0) continue;
     prey = other_at;
     *best = distance;
@@ -2328,9 +2326,9 @@ static void add_chase(uint16_t player, uint32_t hunter_at, uint32_t prey_at)
   enum { ON_THE_HUNT = 255 };
   struct Fleet *hunter = FAR_AT(struct Fleet, hunter_at);
   const struct Fleet *prey = FAR_AT(struct Fleet, prey_at);
-  if (FAR_AT(struct WaypointListHdr, hunter->waypoints)->capacity <= (int16_t)(hunter->waypoint_count + 1))
+  if (FAR_AT(struct ListHeader, hunter->waypoints)->capacity <= (int16_t)(hunter->waypoint_count + 1))
     hunter->waypoints = CALL(typed_array_resize, ARG32(hunter->waypoints), hunter->waypoint_count + 2);
-  uint32_t second_at = further(hunter->waypoints, sizeof(struct WaypointListHdr) + sizeof(struct Waypoint)), third_at = further(second_at, sizeof(struct Waypoint));
+  uint32_t second_at = further(hunter->waypoints, sizeof(struct ListHeader) + sizeof(struct Waypoint)), third_at = further(second_at, sizeof(struct Waypoint));
   if ((int16_t)hunter->waypoint_count > 1) CALL(crt_far_memmove, ARG32(third_at), ARG32(second_at), (hunter->waypoint_count - 1) * sizeof(struct Waypoint));
   struct Waypoint *here = FLEET_WAYPOINT(hunter->waypoints, 0), *second = FAR_AT(struct Waypoint, second_at), *third = FAR_AT(struct Waypoint, third_at);
   bool is_alone = hunter->waypoint_count == 1;
@@ -2347,13 +2345,13 @@ static void add_chase(uint16_t player, uint32_t hunter_at, uint32_t prey_at)
     warp = CALL16(fleet_best_warp, ARG32(hunter_at), 0);
     set_waypoint_bits(third, WAYPOINT_WARP_MASK, (uint16_t)(warp << WAYPOINT_WARP_SHIFT));
     hunter->waypoint_count++;
-    FAR_AT(struct WaypointListHdr, hunter->waypoints)->count++;
+    FAR_AT(struct ListHeader, hunter->waypoints)->count++;
   }
   second->x = prey->x;
   second->y = prey->y;
   aim_waypoint(second, WAYPOINT_TARGET_FLEET, prey->id);
   hunter->waypoint_count++;
-  FAR_AT(struct WaypointListHdr, hunter->waypoints)->count++;
+  FAR_AT(struct ListHeader, hunter->waypoints)->count++;
   CALL(add_message, player, ON_THE_HUNT, hunter->id | FLEET_IN_MESSAGE, hunter->id, prey->id, 0, 0, 0, 0, 0);
 }
 
@@ -2485,8 +2483,8 @@ static void write_one_planet(uint32_t planet_at)
   if (planet->info_level == FORM_WITH_ALL) {
     CALL(write_planet, ARG32(planet_at), BLK_PLANET_13, 0);
     if (planet->queue == 0) return;
-    CALL(write_block, BLK_PROD_QUEUE, FAR_AT(struct ProdQueueHdr, planet->queue)->count * sizeof(struct ProdItem),
-         ARG32(further(planet->queue, sizeof(struct ProdQueueHdr))));
+    CALL(write_block, BLK_PROD_QUEUE, FAR_AT(struct ListHeader, planet->queue)->count * sizeof(struct ProdItem),
+         ARG32(further(planet->queue, sizeof(struct ListHeader))));
     return;
   }
   struct Planet known = *planet;
@@ -2909,7 +2907,7 @@ static uint16_t what_visitor_learns(uint32_t fleet_at, const struct Planet *plan
 {
   enum { NO_SCANNER_LEVEL = 1, SCANNER_LEVEL = 3, CARGO_LEVEL = 4, SEES_CARGO_OF_PLANETS = 2, FLEET_AT_PLANET = 32 };
   const struct Fleet *fleet = FAR_AT(struct Fleet, fleet_at);
-  uint16_t level = CALLS(fleet_ratings_maybe, ARG32(fleet_at), 0, 0, bp_near(powers_at)) < 0 ? NO_SCANNER_LEVEL : SCANNER_LEVEL;
+  uint16_t level = CALLS(fleet_scanner_ranges, ARG32(fleet_at), 0, 0, bp_near(powers_at)) < 0 ? NO_SCANNER_LEVEL : SCANNER_LEVEL;
   if (BP_LOCAL(int16_t, powers_at) >= SEES_CARGO_OF_PLANETS) level = CARGO_LEVEL;
   if ((fleet->flags & FLEET_AT_PLANET) == 0 || planet->owner != OWNER_NONE) return level;
   if ((FLEET_WAYPOINT(fleet->waypoints, 0)->flags & WAYPOINT_TASK_MASK) != WAYPOINT_TASK_REMOTE_MINING) return level;
@@ -3122,7 +3120,7 @@ void mark_what_fleets_see(uint16_t player)
     }
     bool in_orbit = fleet->planet_id != FLEET_IN_DEEP_SPACE;
     if ((fleet->flags & FLEET_FOUGHT) != 0 && in_orbit) CALL(show_planet_to_player, ARG32(planet_far(fleet->planet_id)), player, PLANET_SEEN);
-    int16_t range = CALLS(fleet_ratings_maybe, ARG32(fleet_at), bp_near(INNER_AT), bp_near(CLOAK_LEFT_AT), bp_near(POWERS_AT));
+    int16_t range = CALLS(fleet_scanner_ranges, ARG32(fleet_at), bp_near(INNER_AT), bp_near(CLOAK_LEFT_AT), bp_near(POWERS_AT));
     int16_t inner = BP_LOCAL(int16_t, INNER_AT);
     uint16_t powers = BP_LOCAL(uint16_t, POWERS_AT);
     struct Sight sight = new_sight(player, fleet->xy, range < 0 ? 0 : range, inner);

@@ -67,7 +67,7 @@ static bool note_planet_worth(uint32_t at)
 /* Is a ship, or (starbase) a starbase, in the queue that is being edited? The starbase of design 0 is not noticed. */
 static bool builds_already(bool starbase)
 {
-  uint8_t entries = FAR_AT(struct ProdQueueHdr, g_production_list)->count;
+  uint8_t entries = FAR_AT(struct ListHeader, g_production_list)->count;
   for (uint8_t n = 0; n < entries; n++) {
     uint32_t entry = PROD_QUEUE_ENTRY(g_production_list, n);
     if (prod_entry_class(entry) != PROD_CLASS_STARBASE) continue;
@@ -86,7 +86,7 @@ static void stop_fleet(uint32_t at)
 {
   select_fleet(FAR_AT(struct Fleet, at));
   g_waypoint_count_maybe = 1;
-  FAR_REC(struct WaypointListHdr, g_waypoint_table_segment_maybe, g_waypoint_table)->count = 1;
+  FAR_REC(struct ListHeader, g_waypoint_table_segment_maybe, g_waypoint_table)->count = 1;
   selected_fleet_io(STORE_SELECTED);
   CALL(clear_fleet_task, ARG32(at), 0);
 }
@@ -189,7 +189,8 @@ static void send_scout(uint32_t at, const struct FleetChains *chains, int16_t wo
 
 /* ai7_turn: the turn of a computer player of kind 7.
  * Tag: 19:0x0000 FUN_1090_0000, FAR CDECL (choices: near buffer for the list of items a planet can build); no result.
- * Scouts go to unexplored planets (or into a wormhole), colony ships to planets to settle. What has no fuel and is not at home is scrapped. */
+ * Scouts go to unexplored planets (or into a wormhole), colony ships to planets to settle. A scout without fuel that is not at home is scrapped; a colony
+ * ship tries to refuel first. */
 DECOMP(19, 0x0000, ai7_turn, FAR_CDECL)
 void ai7_turn(uint16_t choices)
 {
@@ -371,7 +372,7 @@ static uint16_t queue_affordable(uint32_t planet, uint16_t design, uint16_t enou
   for (uint16_t kind = 0; kind < AMOUNTS; kind++)
     if (left[kind] < 0) return CANNOT_PAY;
   for (uint16_t n = 0; n < AT_ONCE; n++) {
-    CALL(design_cost_words_maybe, g_current_player, DS_DEFAULT_SHIP_DESIGNS + design * sizeof(struct ShipDesign), MEM_SEL_DGROUP, (uint16_t)(rt_bp + AI2_PRICE_AT));
+    CALL(copy_design_cost, g_current_player, DS_DEFAULT_SHIP_DESIGNS + design * sizeof(struct ShipDesign), MEM_SEL_DGROUP, (uint16_t)(rt_bp + AI2_PRICE_AT));
     for (uint16_t kind = 0; kind < AMOUNTS; kind++) {
       left[kind] = sub32(left[kind], BP_LOCAL(uint16_ua, AI2_PRICE_AT + kind * 2));
       if (left[kind] < 0) return CANNOT_PAY;

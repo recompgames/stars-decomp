@@ -1,33 +1,8 @@
-/* Decompiled code segment 22 (NE segment 22, selector 0x00B0).
- * Original: stars26i.exe. Oracle: the original machine code, diffed by
- * tests/scenarios/test_seg22.c; Ghidra's pseudo-C in re/decomp/seg22 is only a reading aid.
+/* Decompiled code segment 22 (NE segment 22, selector 0x00B0): the making of a turn (generate_turn): the orders of the players are read, everything moves, the
+ * fleets carry out the orders at their waypoints, and the new files are written. The production, the battles and so on are in the segments 23 and 30.
+ * Original: stars26i.exe. Oracle: the original machine code, diffed by tests/scenarios/test_seg22.c.
  *
- * Segment 22 is the turn generation: the host runs 22:0x0000 once per turn; the functions around it move the
- * fleets and the map objects, carry out the waypoint orders, refuel and detect minefield hits:
- *   22:0x0000  generate_turn: load the game, read the orders, run the turn phases, write the files
- *   22:0x0e92  run_fleet_order_phases: sync the planet flags, then the fleet order passes of 22:0x3ec6
- *   22:0x0f6e  move_map_objects: mineral packets, wormholes and the mystery trader move
- *   22:0x1cfa  regenerate_fleet_fuel: refuel the fleets at friendly starbases or with fuel generators
- *   22:0x1f18  move_fleets: the fleets move along their courses
- *   22:0x30b6  fleet_hits_minefield: does a fleet's course cross an enemy minefield, and what the mines destroy
- *   22:0x3ec6  execute_waypoint_orders: the order of every fleet's first waypoint (transport, colonize, ...)
- * The segment is 24566 bytes (0x5ff6); 22:0x3ec6 runs to 0x5ff5 (its row says 8496 bytes: the jump tables at
- * 0x4312 and 0x4422 are inside it) and there is a table of 18 words at 0x0e6e that 22:0x30b6 reads through CS.
- *
- * Names: Ghidra's are all generic (FUN_10a8_<off>), no function has an export name, so the C names describe what
- * each function does (CONVENTIONS rule f); they are descriptive, not the game's. The old FUN_10a8_<off> names are kept
- * in the comment above each function.
- *
- * All seven functions are written as readable C (helpers with game names, structs, if/for/switch; no goto, no register
- * emulation). They keep the original's reads, writes, widths, order of calls and messages; where the original reads a stack slot
- * before it writes it (a value left by an earlier fleet or call) or hands a callee the address of a slot, the slot stays a BP_LOCAL
- * at the original offset (WP_COPY, PLANET_HERE, LOCATION_A, LAST_REMOVED ...). Quirks of the original are kept and commented, for
- * example that 22:0x3ec6 keeps the mine-laying message id of an earlier mine type. The DIFF tests prove the equivalence.
- *
- * The functions mirror their original frames (CONVENTIONS rule d): FRAME_ENTER_REGS(n, pushes) with n the ENTER size and
- * one push for each PUSH SI / PUSH DI. Callees that are decompiled are reached through rt_call_far (far_call), the others with
- * CALL_ORIG; Win16 APIs by name (MulDiv, SetCursor, LoadCursor, _wsprintf) and the C runtime's sqrt and ftol (34:0x0d68,
- * 34:0x0de6) through the stand-ins of src/crt34.h. 22:0x30b6 and 22:0x0f6e still use the x87 stack helpers below. */
+ * A helper without a DECOMP line has no frame: it works in the frame of the function that calls it. */
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,1292 +11,853 @@
 #include "runtime/fp80.h"
 #include "src/crt34.h"
 #include "src/stars.h"
+#include "src/pane.h"
+#include "src/ui.h"
 
+/* Flags. */
+enum {
+  REPEATABLE_TURN = 8,          /* g_ui_flags_b_maybe: a fixed seed, and the first player needs no orders file */
+  GENERATING = 2,               /* in both bytes of UI flags */
+  OUT_OF_THE_GAME = 1, NO_ORDERS_EXPECTED = 2, KEY_PROBLEM = 4, /* Player.turn_flags; the last: a bad serial number, or one that another player has too */
+  FOLLOWS_FLEET = 128,          /* Fleet.flags: its only waypoint is another fleet */
+  HOME_PLANET = 4, WAS_OWNED = 32, /* Planet.flags; the second: it had an owner at the start of this phase of the orders */
+  OLD_TECHNOLOGY = 128          /* ShipDesign.flags: a design that its owner cannot build; as scrap it is worth a quarter */
+};
+enum { RADIATING_ENGINES = 64 /* g_ui_flags_a_maybe: set by fleet_range */ };
+typedef double f64_ua __attribute__((aligned(1)));
+typedef float f32_ua __attribute__((aligned(1)));
 
-static inline uint8_t rd8(uint16_t seg, uint16_t off) { return *(uint8_t *)LIN(MK_FP(seg, off)); }
-static inline void wr8(uint16_t seg, uint16_t off, uint8_t v) { *(uint8_t *)LIN(MK_FP(seg, off)) = v; }
-static inline uint16_t rd16(uint16_t seg, uint16_t off) {
-  uint16_t v;
-  memcpy(&v, LIN(MK_FP(seg, off)), 2);
-  return v;
-}
-static inline void wr16(uint16_t seg, uint16_t off, uint16_t v) { memcpy(LIN(MK_FP(seg, off)), &v, 2); }
-static inline uint32_t rd32(uint16_t seg, uint16_t off) {
-  uint32_t v;
-  memcpy(&v, LIN(MK_FP(seg, off)), 4);
-  return v;
-}
-__attribute__((unused)) static inline void wr32(uint16_t seg, uint16_t off, uint32_t v) { memcpy(LIN(MK_FP(seg, off)), &v, 4); }
-/* DGROUP (DS) bytes, words and dwords. */
-static inline uint8_t drd8(uint16_t off) { return rd8(MEM_SEL_DGROUP, off); }
-__attribute__((unused)) static inline void dwr8(uint16_t off, uint8_t v) { wr8(MEM_SEL_DGROUP, off, v); }
-__attribute__((unused)) static inline uint16_t drd16(uint16_t off) { return rd16(MEM_SEL_DGROUP, off); }
-static inline uint32_t drd32(uint16_t off) { return rd32(MEM_SEL_DGROUP, off); }
-
-/* Records of src/stars.h at a far address. */
-#define FLEET(seg, off) FAR_REC(struct Fleet, (seg), (off))
-#define PLANET(seg, off) FAR_REC(struct Planet, (seg), (off))
-/* The offset of a field of a record of src/stars.h (checked against the original's offset by STATIC_OFFSET there). */
-#define FLD(type, f) ((uint16_t)offsetof(type, f))
-/* A far pointer global (offset word first) as its two words. */
-#define FAR_WORDS(g) (*(struct FarPtrWords *)&(g))
-/* Stack locals of the current frame, at the original BP offsets. */
-#define L8(o) BP_LOCAL(uint8_t, (o))
-#define L16(o) BP_LOCAL(uint16_ua, (o))
-#define L32(o) BP_LOCAL(uint32_ua, (o))
-
-/* Call a far CDECL function of the game with word arguments (rt_call_far: a callee that mirrors a
- * frame is never called by name, rule e). */
-static uint32_t far_call(uint16_t seg, uint16_t off, const uint16_t *args, int16_t n)
-{
-  return rt_call_far(MK_FP(SEG_SEL(seg), off), FAR_CDECL, args, n);
-}
-
-/* The far pointer to entry `at / 4` of the fleet pointer array (DS:0xBA): the offset word first. */
-static uint32_t fleet_ptr_at(uint16_t at)
-{
-  return rd32(FAR_WORDS(g_fleet_table).seg, (uint16_t)(FAR_WORDS(g_fleet_table).off + at));
-}
-
-/* The relation byte DS:0x5ad4 + 0xc0 * row + other: byte `other` of Player.relations of the player `row`
- * (the index is not range checked in the original). */
-static inline uint8_t player_relation(uint16_t row, uint16_t other)
-{
-  return drd8((uint16_t)(DS_PLAYERS + FLD(struct Player, relations) + (uint16_t)(row * sizeof(struct Player)) + other));
-}
-
-/* ---- stack slots and arithmetic ---- */
-#define L8(o) BP_LOCAL(uint8_t, (o))
-#define L16(o) BP_LOCAL(uint16_ua, (o))
-#define L32(o) BP_LOCAL(uint32_ua, (o))
-/* x87 stack of the translated functions: fst[fn - 1] is ST(0). */
-#define ST(i) fst[fn - 1 - (i)]
-#define FPUSH(v) (fst[fn++] = (v))
-static inline double rdf64(uint16_t seg, uint16_t off) {
-  double d;
-  memcpy(&d, LIN(MK_FP(seg, off)), 8);
-  return d;
-}
-__attribute__((unused)) static inline void wrf64(uint16_t seg, uint16_t off, double d) { memcpy(LIN(MK_FP(seg, off)), &d, 8); }
-__attribute__((unused)) static inline float rdf32(uint16_t seg, uint16_t off) {
-  float f;
-  memcpy(&f, LIN(MK_FP(seg, off)), 4);
-  return f;
-}
-/* FCOM: the condition bits C0 (less), C2 (unordered) and C3 (equal) of the x87 status word. */
-static void fp_cmp(Fp80 a, Fp80 b, uint32_t *c0, uint32_t *c2, uint32_t *c3)
-{
-  if (extF80_eq(a, b)) {
-    *c0 = 0, *c2 = 0, *c3 = 1;
-  } else if (extF80_lt(a, b)) {
-    *c0 = 1, *c2 = 0, *c3 = 0;
-  } else if (extF80_lt(b, a)) {
-    *c0 = 0, *c2 = 0, *c3 = 0;
-  } else {
-    *c0 = 1, *c2 = 1, *c3 = 1;
-  }
-}
-
-/* ---- callees and records used by several functions of this segment ---- */
-/* A random number below n from the game's generator, 8:0x8730(n). */
+static uint16_t player_bit(uint16_t player) { return (uint16_t)(1u << player % 32); }
+static uint16_t player_row_address(uint16_t player) { return (uint16_t)(DS_PLAYERS + player * sizeof(struct Player)); }
 static uint16_t rand_below(uint16_t n) { return CALL16(random_below, n); }
-/* The race value (Player.attrs[14]) of a player: 28:0x21ee(player row, 14). */
-static uint16_t player_race(uint16_t player)
+static uint16_t player_race(uint16_t player) { return CALL16(race_attribute, player_row_address(player), RACE_ATTR_PRIMARY_TRAIT); }
+static uint8_t relation_to(uint16_t player, uint16_t other) { return *(player_row(player)->relations + other); }
+/* Is a player a friend of another one? (The first can be no player at all.) */
+static bool is_friend(uint16_t player, uint16_t other)
 {
-  return CALL16(race_attribute, (uint16_t)(DS_PLAYERS + (uint16_t)(player * sizeof(struct Player))), PLAYER_ATTR_RACE);
+  enum { FRIEND = 1 };
+  return relation_to(player, other) == FRIEND;
 }
-/* A message for a player: 6:0x7344(player, id, subject, seven values). */
+/* A message for a player; the subject is a planet id, a fleet id with FLEET_SUBJECT_FLAG, or a MSG_SUBJECT_ value. */
+enum { FLEET_SUBJECT_FLAG = 32768, MSG_SUBJECT_MAP_OBJECT = 0xfffa, MSG_SUBJECT_PLAYERS = 0xfffb, MSG_SUBJECT_NONE = 0xffff };
 static void send_message(uint16_t player, uint16_t id, uint16_t subject, uint16_t v0, uint16_t v1, uint16_t v2, uint16_t v3,
                          uint16_t v4, uint16_t v5, uint16_t v6)
 {
-  const uint16_t a[10] = {player, id, subject, v0, v1, v2, v3, v4, v5, v6};
-  (void)far_call(6, 0x7344, a, 10);
+  CALL(add_message, player, id, subject, v0, v1, v2, v3, v4, v5, v6);
 }
-/* A message with two values: 6:0x7328(player, id, subject, v0, v1). */
 static void send_message2(uint16_t player, uint16_t id, uint16_t subject, uint16_t v0, uint16_t v1)
 {
-  const uint16_t a[5] = {player, id, subject, v0, v1};
-  (void)far_call(6, 0x7328, a, 5);
+  CALL(add_message_two_values, player, id, subject, v0, v1);
 }
-/* The end of the map object array (a 16-bit offset, as the original computes it from DS:0x188e and the count DS:0x1892). */
-static inline uint16_t map_objects_end(void)
+/* A message to the owner of a fleet about it. */
+static void fleet_message2(uint16_t owner, uint16_t id, uint16_t fleet_id, uint16_t v0, uint16_t v1)
 {
-  return (uint16_t)(g_map_objects + (uint16_t)((int16_t)g_map_object_count * (int16_t)sizeof(struct MapObject)));
+  send_message2(owner, id, (uint16_t)(fleet_id | FLEET_SUBJECT_FLAG), v0, v1);
 }
-/* The far pointer to the ship designs of a player (DS:0xBE, 16 designs of 0x8D bytes), and design `slot` of it. */
-static inline uint32_t player_designs(uint16_t player) { return drd32((uint16_t)(DS_SHIP_DESIGNS + (uint16_t)(player << 2))); }
-static inline struct ShipDesign *design_of(uint32_t designs, uint16_t slot)
+
+static uint32_t player_designs(uint16_t player) { return player_ship_design(player, 0); }
+static struct ShipDesign *design_of(uint32_t designs, uint16_t slot)
 {
   return FAR_REC(struct ShipDesign, FP_SEG(designs), (uint16_t)(FP_OFF(designs) + (uint16_t)(slot * sizeof(struct ShipDesign))));
 }
-/* A design's mask of the players who have seen it (ShipDesign.seen_by_players, zeroed when the game is loaded). */
-static inline void design_seen_by(struct ShipDesign *design, uint16_t players) { design->seen_by_players |= players; }
-/* Byte +7 of a map object (the high byte of MapObject.packet_target; for a packet bits 2 to 5 are its warp). */
-static inline uint8_t map_object_byte7(uint16_t seg, uint16_t off) { return (uint8_t)(FAR_REC(struct MapObject, seg, off)->packet_target >> 8); }
-/* A double constant of the data segment. */
-static inline double ds_double(uint16_t off) { return rdf64(MEM_SEL_DGROUP, off); }
+static void design_seen_by(struct ShipDesign *design, uint16_t players) { design->seen_by_players |= players; }
+static struct ShipDesign *starbase_of(const struct Planet *planet)
+{
+  return FAR_AT(struct ShipDesign, player_starbase_design(planet->owner, planet->starbase & PLANET_STARBASE_DESIGN_MASK));
+}
 
-/* regenerate_fleet_fuel: 22:0x1cfa (Ghidra FUN_10a8_1cfa), 542 bytes. ENTER 0x30,0; PUSH DI; PUSH SI.
- * FAR CDECL, no arguments, no result.
- * Walks the fleet pointer array (up to the first null entry) and refuels every fleet that is not empty
- * (flags bit 2 clear):
- *  - a fleet in orbit of a planet that has a starbase (planet flags bit 1) of its own or of a player whose
- *    relation byte for the fleet's owner is 1 is refuelled to its maximum (10:0x292a(fleet, 1)) when
- *    the starbase design's hull record (2:0x507c) has a non-zero word at +0x34;
- *  - every other fleet gains fuel from its fuel generators: for each of its 16 ship designs with ships, 50
- *    times (ships * count) for every slot of category 0x800 and item 0x10 (provisionally the antimatter
- *    generator, "_maybe"), plus 200 per ship of hull 0x19 or 0x1a (the fuel transports). The fuel is
- *    capped at the maximum, 10:0x292a(fleet, 1). */
+/* Entry n of the fleets, of the map objects and of all planets; 0 = there are no more. */
+static uint32_t fleet_at(uint16_t n) { return (int16_t)n < (int16_t)g_fleet_count ? fleet_table_entry(n) : 0; }
+static uint32_t map_object_at(uint16_t n)
+{
+  return n < g_map_object_count ? MK_FP(g_map_objects_segment_maybe, (uint16_t)(g_map_objects + n * sizeof(struct MapObject))) : 0;
+}
+static uint32_t planet_at(uint16_t n) { return MK_FP(g_planet_table_segment_maybe, (uint16_t)(g_planet_table + n * sizeof(struct Planet))); }
+
+static uint16_t waypoint_warp(const struct Waypoint *w) { return (w->flags & WAYPOINT_WARP_MASK) >> WAYPOINT_WARP_SHIFT; }
+static uint16_t waypoint_task(const struct Waypoint *w) { return w->flags & WAYPOINT_TASK_MASK; }
+static uint16_t waypoint_target_kind(const struct Waypoint *w) { return w->flags >> 8 & 15; } /* OBJECT_* */
+static uint32_t waypoint_xy(const struct Waypoint *w) { return *(const uint32_ua *)&w->x; }
+static void set_waypoint_xy(struct Waypoint *w, uint32_t xy) { *(uint32_ua *)&w->x = xy; }
+
+static bool player_trait(uint16_t player, uint16_t n) { return CALL16(race_has_trait, player_row_address(player), n) != 0; }
+static uint32_t planet_by_id(uint16_t id) { return CALL(planet_by_id, id); }
+static uint32_t map_object_by_id(uint16_t id) { return CALL(map_object_by_id, id); }
+static uint32_t fleet_by_id(uint16_t id) { return CALL(fleet_by_id, id); }
+static double points_distance(uint32_t from, uint32_t to) { return NEAR_AT(f64_ua, CALL16(distance_between_places, ARG32(from), ARG32(to))); }
+static int16_t to_int(Fp80 value) { return (int16_t)fp80_to_i32_ftol(value); }
+static int32_t squared_length(int16_t dx, int16_t dy) { return add32(mul32(dx, dx), mul32(dy, dy)); }
+/* What fleet_range answers: how far the fleet can go with its fuel, or how much fuel it needs for a distance; at a warp, or at that of its next waypoint. */
+enum { ITS_WARP = 0xffff, FUEL_NEEDED = 0, RANGE_WITH_FUEL = 1, ANY_DISTANCE = -1 };
+static int32_t fleet_fuel_figure(uint32_t fleet, uint16_t warp, int32_t distance, uint16_t which)
+{
+  return (int32_t)CALL(fleet_range, ARG32(fleet), 0, warp, ARG32((uint32_t)distance), which);
+}
+static uint32_t fleet_max_fuel(uint32_t fleet) { enum { FUEL_TANKS = 1 }; return CALL(fleet_capacity, ARG32(fleet), FUEL_TANKS); }
+
+/* Packets: MapObject.packet_target is the planet they fly to, and their warp. Salvage has no warp. */
+enum { PACKET_TARGET_MASK = 1023, PACKET_WARP_MASK = 15360 };
+static int16_t packet_speed(const struct MapObject *packet) { return (int16_t)MAPOBJ_PACKET_WARP(packet->packet_target >> 8); }
+static uint16_t fleet_id_owner(uint16_t id) { return id >> 9 & 15; }
+/* The fleets of a player with a bad serial number do not move every eighth year. */
+static bool fleets_on_strike(uint16_t player)
+{
+  enum { YEARS = 8 };
+  return g_current_turn > 10 && player % YEARS == g_current_turn % YEARS;
+}
+
+/* ---- fuel ---- */
+
+/* Is a fleet at a starbase with a dock, of its owner or of a friend? */
+static bool can_refuel(const struct Fleet *fleet)
+{
+  if (fleet->planet_id == PLANET_NONE) return false;
+  const struct Planet *planet = FAR_AT(struct Planet, planet_at(fleet->planet_id));
+  if ((planet->flags & PLANET_FLAG_HAS_STARBASE) == 0 || planet->owner == OWNER_NONE) return false;
+  if (planet->owner != fleet->owner && !is_friend(planet->owner, fleet->owner)) return false;
+  return FAR_AT(struct ShipDesign, CALL(hull_by_number, starbase_of(planet)->hull))->dock_capacity != 0;
+}
+/* The fuel that the ships of a fleet make in a year. */
+static uint32_t generated_fuel(const struct Fleet *fleet)
+{
+  enum { HULL_FUEL_TRANSPORT = 25, HULL_SUPER_FUEL_XPORT = 26, ITEM_ANTI_MATTER_GENERATOR = 16, MADE_BY_TRANSPORT = 200, MADE_BY_GENERATOR = 50 };
+  uint32_t made = 0;
+  for (uint16_t slot = 0; slot < FLEET_DESIGN_SLOTS; slot++) {
+    const int32_t ships = fleet_ships(fleet, slot);
+    if (ships == 0) continue;
+    const struct ShipDesign *design = design_of(player_designs(fleet->owner), slot);
+    for (uint16_t part = 0; part < design->slot_count; part++) {
+      const struct DesignSlot *s = &design->slots[part];
+      if (s->category == PARTS_ELECTRICAL && s->item == ITEM_ANTI_MATTER_GENERATOR) made += (uint32_t)mul32(ships, s->count) * MADE_BY_GENERATOR;
+    }
+    if (design->hull == HULL_FUEL_TRANSPORT || design->hull == HULL_SUPER_FUEL_XPORT) made += (uint32_t)(ships * MADE_BY_TRANSPORT);
+  }
+  return made;
+}
+
+/* regenerate_fleet_fuel: fill the tanks of the fleets at friendly starbases; the others get what their ships make.
+ * Tag: 22:0x1cfa FUN_10a8_1cfa, FAR CDECL (); no result. */
 DECOMP(22, 0x1cfa, regenerate_fleet_fuel, FAR_CDECL)
 void regenerate_fleet_fuel(void)
 {
-  FRAME_ENTER_REGS(0x30, 2);
-  uint16_t at = 0;
-  for (int16_t i = 0; (int16_t)g_fleet_count > i; i++, at = (uint16_t)(at + sizeof(FARPTR))) {
-    const uint32_t fleet = fleet_ptr_at(at);
-    const uint16_t fseg = FP_SEG(fleet), foff = FP_OFF(fleet);
-    bool full_refuel = false;
-    if (fleet == 0) break;
-    if ((FLEET(fseg, foff)->flags & 4) != 0) continue;
-    if (FLEET(fseg, foff)->planet_id != 0xffff) {
-      const uint16_t pseg = g_planet_table_segment_maybe;
-      const uint16_t poff = (uint16_t)((uint16_t)(FLEET(fseg, foff)->planet_id * sizeof(struct Planet)) + g_planet_table);
-      if ((PLANET(pseg, poff)->flags & 2) != 0 && PLANET(pseg, poff)->owner != 0xffff &&
-          (PLANET(pseg, poff)->owner == FLEET(fseg, foff)->owner ||
-           player_relation(PLANET(pseg, poff)->owner, FLEET(fseg, foff)->owner) == 1)) {
-        /* the starbase design: design number = low nibble of the planet's starbase dword */
-        const uint16_t design = (uint16_t)((uint8_t)(rd8(pseg, (uint16_t)(poff + FLD(struct Planet, starbase))) & 0xf) * 0x8d);
-        const uint32_t sb_designs = drd32((uint16_t)(DS_SB_DESIGNS + (uint16_t)(PLANET(pseg, poff)->owner << 2)));
-        const uint16_t hull = rd16(FP_SEG(sb_designs), (uint16_t)(FP_OFF(sb_designs) + design));
-        const uint16_t a_hull[1] = {hull};
-        const uint32_t rec = far_call(2, 0x507c, a_hull, 1);
-        full_refuel = rd16(FP_SEG(rec), (uint16_t)(FP_OFF(rec) + 0x34)) != 0;
-      }
+  enum { FRAME = 48 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  uint32_t at;
+  for (uint16_t n = 0; (at = fleet_at(n)) != 0; n++) {
+    struct Fleet *fleet = FAR_AT(struct Fleet, at);
+    if ((fleet->flags & FLEET_FLAG_EMPTY) != 0) continue;
+    bool fill = can_refuel(fleet);
+    const uint32_t made = fill ? 0 : generated_fuel(fleet);
+    if (made != 0) {
+      fill = (int32_t)fleet_max_fuel(at) < (int32_t)(fleet->fuel + made);
+      if (!fill) fleet->fuel += made;
     }
-    if (!full_refuel) {
-      /* fuel generated by the fleet's ships */
-      uint32_t slot_gen = 0, hull_gen = 0;
-      uint32_t design = drd32((uint16_t)(DS_SHIP_DESIGNS + (uint16_t)(FLEET(fseg, foff)->owner << 2)));
-      uint16_t count_at = (uint16_t)(foff + FLD(struct Fleet, ship_count));
-      for (int16_t k = 0x10; k != 0; k--) {
-        const int16_t ships = (int16_t)rd16(fseg, count_at);
-        if (ships != 0) {
-          const uint16_t dseg = FP_SEG(design);
-          const uint16_t doff = FP_OFF(design);
-          for (int16_t s = (int16_t)(uint8_t)rd8(dseg, (uint16_t)(doff + FLD(struct ShipDesign, slot_count))) - 1; s >= 0; s--) {
-            const uint16_t slot = (uint16_t)(doff + FLD(struct ShipDesign, slots) + (uint16_t)(s * sizeof(struct DesignSlot)));
-            if (rd16(dseg, slot) == 0x800) {
-              const uint16_t item = rd16(dseg, (uint16_t)(slot + 2));
-              if ((uint8_t)item == 0x10) slot_gen = slot_gen + (uint32_t)(int32_t)ships * (uint32_t)(item >> 8);
-            }
-          }
-          if (rd16(dseg, doff) == 0x19 || rd16(dseg, doff) == 0x1a)
-            hull_gen = hull_gen + (uint32_t)(int32_t)((int32_t)ships * 200);
-        }
-        design = MK_FP(FP_SEG(design), (uint16_t)(FP_OFF(design) + sizeof(struct ShipDesign)));
-        count_at = (uint16_t)(count_at + 2);
-      }
-      if (hull_gen != 0 || slot_gen != 0) {
-        const uint32_t gain = (uint32_t)(slot_gen * 0x32);
-        const uint16_t a_fuel[3] = {foff, fseg, 1};
-        const uint32_t max_fuel = far_call(10, 0x292a, a_fuel, 3);
-        const uint32_t sum = (uint32_t)(FLEET(fseg, foff)->fuel + gain + hull_gen);
-        if ((int32_t)max_fuel < (int32_t)sum) full_refuel = true;
-        else FLEET(fseg, foff)->fuel = (uint32_t)(FLEET(fseg, foff)->fuel + (uint32_t)(gain + hull_gen));
-      }
-    }
-    if (full_refuel) {
-      const uint16_t a_fuel[3] = {foff, fseg, 1};
-      const uint32_t max_fuel = far_call(10, 0x292a, a_fuel, 3);
-      wr16(fseg, (uint16_t)(foff + FLD(struct Fleet, fuel)), (uint16_t)max_fuel);
-      wr16(fseg, (uint16_t)(foff + FLD(struct Fleet, fuel) + 2), (uint16_t)(max_fuel >> 16));
-    }
+    if (fill) fleet->fuel = fleet_max_fuel(at);
   }
   FRAME_LEAVE();
 }
 
-/* run_fleet_order_phases: 22:0x0e92 (Ghidra FUN_10a8_0e92), 219 bytes. ENTER 8,0; PUSH DI. FAR CDECL
- * (flag [BP+6], a word), no result.
- * Makes the turn's fleet phases run: first sets bit 5 of every planet's flags byte to "has an owner"
- * (owner word not 0xffff), a word xor on the word at +4. With the flag set it stores (turn & 0xf) << 8 | 1
- * in DS:0xdcc and calls 30:0x24aa(flag); then 33:0x0784(flag); with the flag set it also clears the
- * word at +0x32 of every planet. Then runs the fleet pass 22:0x3ec6 with 1 (flag 0) or 3 (flag set), calls
- * 23:0x1e82 and 23:0x4c50(0), runs 22:0x3ec6 with 2 (flag 0) or 4 (flag set) and, with the flag clear, calls
- * 23:0x1c2c. */
+/* run_fleet_order_phases: carry out the orders at the waypoints, before or after the fleets move; after it there are also battles and the mystery trader.
+ * Tag: 22:0x0e92 FUN_10a8_0e92, FAR CDECL (after the movement: 0 or 1); no result. */
 DECOMP(22, 0x0e92, run_fleet_order_phases, FAR_CDECL)
-void run_fleet_order_phases(uint16_t flag)
+void run_fleet_order_phases(uint16_t after)
 {
-  FRAME_ENTER_DI(8);
-  uint16_t pseg = g_planet_table_segment_maybe;
-  uint16_t end = (uint16_t)(g_planet_table + (uint16_t)(g_planet_count * sizeof(struct Planet)));
-  for (uint16_t p = g_planet_table; p < end; p = (uint16_t)(p + sizeof(struct Planet))) {
-    const uint16_t owned = PLANET(pseg, p)->owner != 0xffff ? 1 : 0;
-    /* bit 5 of the flags byte (bit 13 of the word at +4) is made equal to "has an owner" */
-    const uint16_t x = (uint16_t)((uint16_t)(((owned << 5) ^ PLANET(pseg, p)->flags) & 0x20) << 8);
-    wr16(pseg, (uint16_t)(p + FLD(struct Planet, info_level)), (uint16_t)(rd16(pseg, (uint16_t)(p + FLD(struct Planet, info_level))) ^ x));
+  enum { FRAME = 8, FIRST_BATTLE = 1, BATTLE_TURN_SHIFT = 8, BATTLE_TURN_MASK = 15 };
+  FRAME_ENTER_DI(FRAME);
+  for (uint16_t n = 0; n < g_planet_count; n++) {
+    struct Planet *planet = FAR_AT(struct Planet, planet_at(n));
+    planet->flags = (uint8_t)((planet->flags & ~WAS_OWNED) | (planet->owner != OWNER_NONE ? WAS_OWNED : 0));
   }
-  if (flag != 0) {
-    /* DS:0xdcc: low byte 1, high byte = the current turn's low nibble */
-    g_next_battle_id = (uint16_t)(((uint16_t)(g_current_turn & 0xf) << 8) | 1);
-    CALL(fight_all_battles, flag);
+  if (after != 0) {
+    g_next_battle_id = (uint16_t)((g_current_turn & BATTLE_TURN_MASK) << BATTLE_TURN_SHIFT | FIRST_BATTLE);
+    CALL(fight_all_battles, after);
   }
-  {
-    const uint16_t a[1] = {flag};
-    (void)far_call(33, 0x0784, a, 1);
-  }
-  if (flag != 0) {
-    pseg = g_planet_table_segment_maybe;
-    end = (uint16_t)(g_planet_table + (uint16_t)(g_planet_count * sizeof(struct Planet)));
-    for (uint16_t p = g_planet_table; p < end; p = (uint16_t)(p + sizeof(struct Planet))) PLANET(pseg, p)->turn = 0;
-  }
-  {
-    const uint16_t a[1] = {(uint16_t)(flag == 0 ? 1 : 3)};
-    (void)far_call(22, 0x3ec6, a, 1);
-  }
+  CALL(meet_mystery_traders, after);
+  for (uint16_t n = 0; after != 0 && n < g_planet_count; n++) FAR_AT(struct Planet, planet_at(n))->turn = 0;
+  CALL(execute_waypoint_orders, after == 0 ? 1 : 3);
   CALL(resolve_landings);
   CALL(do_research, 0);
-  {
-    const uint16_t a[1] = {(uint16_t)(flag == 0 ? 2 : 4)};
-    (void)far_call(22, 0x3ec6, a, 1);
-  }
-  if (flag == 0) CALL(deliver_gifts);
+  CALL(execute_waypoint_orders, after == 0 ? 2 : 4);
+  if (after == 0) CALL(deliver_gifts);
   FRAME_LEAVE();
 }
+
 /* ---- 22:0x0f6e move_map_objects: what happens to a map object in one phase ---- */
 
-/* The kind bits of the first word of a map object (MapObject.id_kind & 0xe000): the packet is evidenced by stars.h (kind
- * 0x20 in the owner_kind_bits byte); the wormhole and the mystery trader are named after what 22:0x0f6e does with them. */
-enum {
-  OBJECT_KIND_WORD_MASK = 0xe000,
-  OBJECT_KIND_WORD_PACKET = 0x2000,
-  OBJECT_KIND_WORD_WORMHOLE_maybe = 0x4000,
-  OBJECT_KIND_WORD_TRADER_maybe = 0x6000
-};
 /* What the walk over the map objects does with the object it just handled. */
 enum ObjectOutcome {
-  OBJECT_KEEPS,  /* stays, the walk goes on with the next one */
-  OBJECT_DELETE, /* is deleted (33:0x015a) and the walk goes on with the one that took its place */
-  OBJECT_GONE    /* a callee already deleted it: the walk goes on with the one that took its place */
+  OBJECT_KEEPS,  /* it stays */
+  OBJECT_DELETE, /* it is to be deleted */
+  OBJECT_GONE    /* a callee already deleted it */
+};
+/* The map: it starts at 1000 in both directions and is a multiple of 400 light years wide. */
+enum { MAP_START = 1000 };
+static uint16_t map_width(void) { return (uint16_t)((g_universe_size_index + 1) * UNIVERSE_SIZE_UNIT); }
+
+/* Stack slots of move_map_objects. The first two are read before they are written: the first read sees what the stack held. */
+enum {
+  LAST_CROWDING_AT = -86,   /* what map_place_crowding said about the last place tried for a wormhole */
+  LAST_MESSAGE_AT = -58,    /* the id of the last message about a trader or a packet that hit */
+  LIMIT_COSTS_AT = -84, HIGHEST_AT = -66, LOWEST_AT = -72, /* three words each: what terraform_limits answers */
+  LEAKS_AT = -40,           /* a float: the part of an attack that the defenses let through */
+  TWO_DRIVERS_AT = -26
 };
 
-/* Fields of a moving map object that struct MapObject does not name (they are the target of a trader at +6/+8, the mineral
- * amounts of a packet at +8, +0xa, +0xc, the counter nibble of a trader at +0xa, the byte at +7 of a packet). */
-static inline uint32_t object_target_xy(uint16_t seg, uint16_t off) { return rd32(seg, (uint16_t)(off + 6)); }
-static inline void set_object_target(uint16_t seg, uint16_t off, uint16_t x, uint16_t y)
+/* A wormhole gets older and drifts a little; an unstable one may jump to a place far away. */
+static void move_wormhole(uint32_t at)
 {
-  wr16(seg, (uint16_t)(off + 6), x);
-  wr16(seg, (uint16_t)(off + 8), y);
-}
-static inline uint16_t object_word_at(uint16_t seg, uint16_t off, uint16_t d) { return rd16(seg, (uint16_t)(off + d)); }
-static inline void set_object_word_at(uint16_t seg, uint16_t off, uint16_t d, uint16_t v) { wr16(seg, (uint16_t)(off + d), v); }
-/* The low nibble of the byte at +0xa of a trader (how many times it has been announced) and of a packet (its warp). */
-static inline uint16_t object_counter_nibble(uint16_t seg, uint16_t off) { return (uint16_t)(rd8(seg, (uint16_t)(off + 0xa)) & 0xf); }
-/* Planet record fields that struct Planet does not name: the word at +0x18 (low 12 bits: a count of installations that
- * the packet destroys), +0x2c (starbase design in the low nibble), the colonists dword at +0x28 (surface_cargo[3]). */
-static inline uint16_t planet_installations_maybe(uint16_t seg, uint16_t off) { return (uint16_t)(rd16(seg, (uint16_t)(off + 0x18)) & 0xfff); }
-
-/* Wormhole (phase 1): its level (33:0x0742, 0 to 6) against a roll of 100 decides whether it jumps; otherwise its age counter (bits 2 to
- * 11 of the word at +6) grows. A jump tries up to 100 random places (a place of the universe for a jump, a place within 12 of the
- * old one otherwise); 33:0x0456 grades each place (0 = fine); the first fine place is kept, else the best one.
- * LAST_CONFLICT is the grade of the last place tried (a stack slot of the original, kept across objects). */
-/* Stack slots of move_map_objects that are read before they are written (the first read sees what the stack held). */
-#define LAST_CONFLICT L16(-0x56)    /* the grade of the last wormhole place tried, kept across objects */
-#define SCRATCH_MESSAGE L16(-0x3a)  /* the id of the last trader announcement or packet message, kept across objects */
-static void wormhole_step(uint16_t seg, uint16_t off)
-{
-  const uint32_t old_xy = FAR_REC(struct MapObject, seg, off)->xy;
-  const uint16_t args[2] = {off, seg};
-  const int16_t level = (int16_t)far_call(33, 0x0742, args, 2);
-  const bool jumps = level > (int16_t)rand_below(100);
-  uint16_t universe = 0;
+  enum { TRIES = 100, WORST = 16, DRIFT = 12, START_MASK = 3, AGE_ONE = 1 << 2, AGE_MASK = 1023 << 2 };
+  struct MapObject *hole = FAR_AT(struct MapObject, at);
+  const uint32_t old_xy = hole->xy, old_x = hole->x, old_y = hole->y;
+  const bool jumps = CALLS(wormhole_instability, ARG32(at)) > (int16_t)rand_below(100);
   if (jumps) {
-    set_object_word_at(seg, off, 8, 0);
-    universe = (uint16_t)((int16_t)(g_universe_size_index + 1) * 0x190);
-    set_object_word_at(seg, off, 6, (uint16_t)(object_word_at(seg, off, 6) & 0xf003));
+    hole->seen_mask = 0;
+    hole->wormhole_state &= (uint16_t)~AGE_MASK;
   } else {
-    const uint16_t w = object_word_at(seg, off, 6);
-    set_object_word_at(seg, off, 6, (uint16_t)(w ^ (uint16_t)(((uint16_t)(w + 4) ^ w) & 0xffc)));
+    hole->wormhole_state = (uint16_t)((hole->wormhole_state & ~AGE_MASK) | ((hole->wormhole_state + AGE_ONE) & AGE_MASK));
   }
-  int16_t best = 0x10;
+  int16_t best = WORST;
   uint32_t best_xy = 0;
-  uint16_t conflict = LAST_CONFLICT;
-  for (uint16_t tries = 0; (int16_t)tries < 100; tries++) {
-    if (jumps) {
-      wr16(seg, (uint16_t)(off + 2), (uint16_t)(rand_below(universe) + 1000));
-      wr16(seg, (uint16_t)(off + 4), (uint16_t)(rand_below(universe) + 1000));
-    } else {
-      wr16(seg, (uint16_t)(off + 2), (uint16_t)(rand_below(25) + (uint16_t)old_xy - 12));
-      wr16(seg, (uint16_t)(off + 4), (uint16_t)(rand_below(25) + (uint16_t)(old_xy >> 16) - 12));
-    }
-    if (FAR_REC(struct MapObject, seg, off)->xy == old_xy) continue;
-    conflict = (uint16_t)far_call(33, 0x0456, args, 2);
-    if (conflict == 0) break;
-    if (best > (int16_t)conflict) {
-      best = (int16_t)conflict;
-      best_xy = FAR_REC(struct MapObject, seg, off)->xy;
+  uint16_t crowding = BP_LOCAL(uint16_ua, LAST_CROWDING_AT);
+  for (uint16_t i = 0; i < TRIES; i++) {
+    hole->x = (uint16_t)(jumps ? rand_below(map_width()) + MAP_START : rand_below(2 * DRIFT + 1) + old_x - DRIFT);
+    hole->y = (uint16_t)(jumps ? rand_below(map_width()) + MAP_START : rand_below(2 * DRIFT + 1) + old_y - DRIFT);
+    if (hole->xy == old_xy) continue;
+    crowding = CALL16(map_place_crowding, ARG32(at));
+    if (crowding == 0) break;
+    if (best > (int16_t)crowding) {
+      best = (int16_t)crowding;
+      best_xy = hole->xy;
     }
   }
-  LAST_CONFLICT = conflict;
-  if (conflict != 0) FAR_REC(struct MapObject, seg, off)->xy = best_xy;
+  BP_LOCAL(uint16_ua, LAST_CROWDING_AT) = crowding;
+  if (crowding != 0) hole->xy = best_xy;
 }
 
-
-/* One step of a packet or a trader towards `target`: `speed` units along the straight line (7:0x28ea gives the distance as a
- * double), each coordinate rounded away from zero. True when the object arrives: its distance is at most `speed`, or the step
- * ends exactly on the target. *distance is the distance before the step, in whole units. A course of no length does not move. */
-static bool object_step_toward(uint16_t seg, uint16_t off, uint32_t target, int16_t speed, int16_t *distance)
+/* One step on a straight line from `from`, each coordinate rounded away from zero. */
+static uint32_t step_toward(uint32_t from, uint32_t target, Fp80 ratio)
 {
-  const uint32_t from = FAR_REC(struct MapObject, seg, off)->xy;
-  const uint16_t from_x = (uint16_t)from, from_y = (uint16_t)(from >> 16);
-  const uint16_t target_x = (uint16_t)target, target_y = (uint16_t)(target >> 16);
-  const uint16_t dargs[4] = {from_x, from_y, target_x, target_y};
-  const uint16_t dist_at = (uint16_t)far_call(7, 0x28ea, dargs, 4);
-  const double dist = ds_double(dist_at);
-  const int16_t whole = (int16_t)(uint16_t)fp80_to_i32_ftol(fp80_from_f64(dist));
-  *distance = whole;
-  if (whole <= speed) return true;
-  const Fp80 bias_x = fp80_from_f64(ds_double((int16_t)target_x <= (int16_t)from_x ? 0x1fa0 : 0x1f98));
-  const Fp80 bias_y = fp80_from_f64(ds_double((int16_t)target_y <= (int16_t)from_y ? 0x1fa0 : 0x1f98));
-  if (!(ds_double(0x1fa8) < dist) && ds_double(0x1fb0) <= dist) return false; /* the course has no length */
-  const Fp80 ratio = fp80_div(fp80_from_i16(speed), fp80_from_f64(dist));
-  const uint16_t new_x = (uint16_t)(from_x + (uint16_t)fp80_to_i32_ftol(fp80_add(fp80_imul_i16(ratio, (int16_t)(target_x - from_x)), bias_x)));
-  const uint16_t new_y =
-      (uint16_t)(from_y + (uint16_t)fp80_to_i32_ftol(fp80_add(fp80_mul(fp80_from_i16((int16_t)(target_y - from_y)), ratio), bias_y)));
-  if (target == (((uint32_t)new_y << 16) | new_x)) return true;
-  wr16(seg, (uint16_t)(off + 2), new_x);
-  wr16(seg, (uint16_t)(off + 4), new_y);
+  const uint16_t x = (uint16_t)from, y = (uint16_t)(from >> 16);
+  const int16_t dx = diff16((uint16_t)target, x), dy = diff16((uint16_t)(target >> 16), y);
+  const uint16_t new_x = (uint16_t)(x + to_int(fp80_add(fp80_mul(ratio, fp80_from_i16(dx)), fp80_from_f64((int16_t)(uint16_t)target <= (int16_t)x ? -0.5 : 0.5))));
+  const uint16_t new_y = (uint16_t)(y + to_int(fp80_add(fp80_mul(ratio, fp80_from_i16(dy)), fp80_from_f64((int16_t)(target >> 16) <= (int16_t)y ? -0.5 : 0.5))));
+  return (uint32_t)new_y << 16 | new_x;
+}
+/* Move a packet or a trader `speed` light years towards its target; true = it gets there. *distance becomes the distance before the step. */
+static bool object_step_toward(struct MapObject *object, uint32_t target, int16_t speed, int16_t *distance)
+{
+  const double exact = points_distance(object->xy, target);
+  *distance = to_int(fp80_from_f64(exact));
+  if (*distance <= speed) return true;
+  const uint32_t place = step_toward(object->xy, target, fp80_div(fp80_from_i16(speed), fp80_from_f64(exact)));
+  if (place == target) return true;
+  object->xy = place;
   return false;
 }
 
-/* The mystery trader picks a new target on the border of the universe: one coordinate on the low or the high edge, the other
- * random along it. */
-static void trader_pick_target(uint16_t seg, uint16_t off)
+/* The mystery trader picks a new target near the border of the map: one coordinate at the low or the high edge, the other anywhere along it. */
+static void trader_pick_target(struct MapObject *trader)
 {
-  const uint16_t size = g_universe_size_index;
-  const uint16_t edge = rand_below(2) != 0 ? 0x3fc : (uint16_t)((int16_t)size * 0x190 + 0x564);
-  const uint16_t along = (uint16_t)(rand_below((uint16_t)((int16_t)size * 0x190 + 0x169)) + 0x3fc);
-  if (rand_below(2) == 0) set_object_target(seg, off, edge, along);
-  else set_object_target(seg, off, along, edge);
+  enum { MARGIN = 20 };
+  const uint16_t edge = rand_below(2) != 0 ? MAP_START + MARGIN : (uint16_t)(MAP_START + map_width() - MARGIN);
+  const uint16_t along = (uint16_t)(rand_below((uint16_t)(map_width() - 2 * MARGIN + 1)) + MAP_START + MARGIN);
+  const bool swap = rand_below(2) != 0;
+  trader->trader_target_x = swap ? along : edge;
+  trader->trader_target_y = swap ? edge : along;
 }
-
-/* Is there a mystery trader other than the one at `off`? */
-static bool other_trader_exists(uint16_t seg, uint16_t off)
+static bool other_trader_exists(uint32_t trader)
 {
-  const uint16_t end = map_objects_end();
-  for (uint16_t cur = g_map_objects; cur < end; cur = (uint16_t)(cur + sizeof(struct MapObject)))
-    if (map_object_kind(FAR_REC(struct MapObject, seg, cur)->owner_kind_bits) == 0x60 && cur != off) return true;
+  uint32_t at;
+  for (uint16_t n = 0; (at = map_object_at(n)) != 0; n++)
+    if (at != trader && map_object_kind(FAR_AT(struct MapObject, at)->owner_kind_bits) == MAPOBJ_KIND_TRADER) return true;
   return false;
 }
-
-/* Mystery trader (phase 0). Now and then (1 in 25, while its counter nibble is below 13) it is announced to every player, in a third of
- * those cases at a new target on the border of the universe; it then moves towards its target by counter * counter units. One that
- * arrives disappears when another trader exists or by a coin flip, else it jumps to its target, slows down (counter - 2, at
- * least 6), gets a new target and is announced (message 0xc0: the move is skipped that phase).
- * SCRATCH_MESSAGE is the message id of the last announcement (a stack slot of the original, kept across objects). */
-static enum ObjectOutcome trader_step(uint16_t seg, uint16_t off, bool *moved_any)
+/* The mystery trader now and then goes faster, and perhaps to another place. At its target it leaves, or turns back a bit slower. */
+static enum ObjectOutcome move_trader(uint32_t at, bool *moved_any)
 {
-  int16_t steps = (int16_t)object_counter_nibble(seg, off);
-  bool new_target = false, announce = false;
-  if (steps < 13 && rand_below(25) == 0) {
-    SCRATCH_MESSAGE = 0x130;
-    announce = true;
+  enum { WARP_MASK = 15, FASTEST = 13, SLOWEST = 6, CHANGED_COURSE = 304, ANOTHER_PASS = 192 };
+  uint16_ua *message = &BP_LOCAL(uint16_ua, LAST_MESSAGE_AT);
+  struct MapObject *trader = FAR_AT(struct MapObject, at);
+  int16_t warp = trader->trader_motion & WARP_MASK;
+  bool new_target = false, changes = false;
+  if (warp < FASTEST && rand_below(25) == 0) {
+    *message = CHANGED_COURSE;
+    changes = true;
     new_target = rand_below(3) == 0;
   }
   for (;;) {
-    if (new_target) trader_pick_target(seg, off);
-    if (announce) {
-      set_object_word_at(seg, off, 0xa,
-                         (uint16_t)(object_word_at(seg, off, 0xa) ^ (uint16_t)(((uint8_t)object_word_at(seg, off, 0xa) ^ (uint16_t)(steps + 1)) & 0xf)));
-      for (uint16_t player = 0; (int16_t)player < (int16_t)g_player_count; player++)
-        send_message2(player, SCRATCH_MESSAGE, 0xfffa, FAR_REC(struct MapObject, seg, off)->id_kind, 0);
+    if (new_target) trader_pick_target(trader);
+    if (changes) {
+      trader->trader_motion = (uint16_t)((trader->trader_motion & ~WARP_MASK) | ((warp + 1) & WARP_MASK));
+      for (uint16_t player = 0; (int16_t)player < (int16_t)g_player_count; player++) send_message2(player, *message, MSG_SUBJECT_MAP_OBJECT, trader->id_kind, 0);
     }
-    const uint16_t counter = object_counter_nibble(seg, off);
-    const int16_t speed = (int16_t)(counter * counter);
-    const uint32_t target = object_target_xy(seg, off);
+    warp = trader->trader_motion & WARP_MASK;
+    const uint32_t target = (uint32_t)trader->trader_target_y << 16 | trader->trader_target_x;
     *moved_any = true;
-    if (SCRATCH_MESSAGE == 0xc0) return OBJECT_KEEPS;
+    if (*message == ANOTHER_PASS) return OBJECT_KEEPS;
     int16_t distance;
-    if (!object_step_toward(seg, off, target, speed, &distance)) return OBJECT_KEEPS;
-    /* it has arrived */
-    if (other_trader_exists(seg, off) || rand_below(2) == 0) return OBJECT_DELETE;
-    FAR_REC(struct MapObject, seg, off)->xy = object_target_xy(seg, off);
-    steps = (int16_t)(object_counter_nibble(seg, off) - 2);
-    if (steps < 6) steps = 6;
-    SCRATCH_MESSAGE = 0xc0;
+    if (!object_step_toward(trader, target, (int16_t)(warp * warp), &distance)) return OBJECT_KEEPS;
+    if (other_trader_exists(at) || rand_below(2) == 0) return OBJECT_DELETE;
+    trader->xy = target;
+    warp = (int16_t)(warp - 2 < SLOWEST ? SLOWEST : warp - 2);
+    *message = ANOTHER_PASS;
     new_target = true;
-    announce = true;
+    changes = true;
   }
 }
 
-/* Stack slots of 22:0x0f6e whose address a callee gets (the others are C locals). */
-#define CATCHER_TIE L16(-0x1a)               /* 9:0x4f76 out: two mass drivers of the best warp */
-#define PLANET_HABITABILITY_F32 BP_LOCAL(float, -0x28) /* 7:0x0262 out */
-#define SHIFT_C(k) L16(-0x54 + 2 * (k))       /* 9:0x5220 out (three words) */
-#define PACKET_LEAK(k) L16(-0x4e + 2 * (k))   /* the minerals of the packet that were not caught, per mineral */
-#define SHIFT_A(k) L16(-0x48 + 2 * (k))       /* 9:0x5220 out (three words) */
-#define SHIFT_B(k) L16(-0x42 + 2 * (k))       /* 9:0x5220 out (three words) */
+/* ---- mineral packets ---- */
 
-/* Player bytes that 22:0x0f6e reads for a race 6 packet (struct Player lists them as padding): Player + 0x10 + axis (a value of the
- * environment axis, here called the ideal) and Player + 0x13 + axis (negative: the shift goes the other way). */
-static inline int8_t player_axis_ideal_maybe(uint16_t player, uint16_t axis)
+enum { ENVIRONMENT_AXES = 3, ENVIRONMENT_MIDDLE = 50, ENVIRONMENT_HIGHEST = 99, NO_LIMIT = -1 };
+static bool is_immune(uint16_t player, uint16_t axis) { return player_row(player)->env_low[axis] < 0; }
+/* A race that is immune wants an extreme value: at most `steps` away from the middle, on the side where the default is. */
+static int16_t shift_to_extreme(int8_t original, int8_t value, int16_t steps)
 {
-  return (int8_t)drd8((uint16_t)(DS_PLAYERS + (uint16_t)(player * sizeof(struct Player)) + 0x10 + axis));
+  const int16_t room = (int16_t)(original < ENVIRONMENT_MIDDLE ? value - 1 : ENVIRONMENT_HIGHEST - value);
+  const int16_t shift = room > steps ? steps : room;
+  return (int16_t)(original < ENVIRONMENT_MIDDLE ? -shift : shift);
 }
-static inline int8_t player_axis_flag_maybe(uint16_t player, uint16_t axis)
+/* A message to the owner of a packet about the planet it changed. The id after it is that for the owner of the planet, but a bug of the original sends that one
+ * to the owner of the packet too. */
+static void environment_message(uint16_t id, uint16_t packet_owner, const struct Planet *planet, uint16_t rises, uint16_t axis, uint16_t value)
 {
-  return (int8_t)drd8((uint16_t)(DS_PLAYERS + (uint16_t)(player * sizeof(struct Player)) + 0x13 + axis));
+  send_message(packet_owner, id, planet->id, rises, axis, planet->id, value, 0, 0, 0);
+  if (planet->owner != OWNER_NONE && planet->owner != packet_owner) send_message(packet_owner, (uint16_t)(id + 1), planet->id, rises, axis, planet->id, value, 0, 0, 0);
 }
-/* The planet's three environment values: the original ones at +0xf and the current ones at +0xc (Planet.env_original / env_current). */
-static inline int8_t planet_env_original(uint16_t seg, uint16_t off, uint16_t axis) { return (int8_t)PLANET(seg, off)->env_original[axis]; }
-static inline int8_t planet_env_current(uint16_t seg, uint16_t off, uint16_t axis) { return (int8_t)PLANET(seg, off)->env_current[axis]; }
-
-/* The shift of an environment value that a race 6 packet makes, `step` units towards ... (see the callers). */
-static int16_t shift_towards_limit(int8_t value, int16_t step)
+/* A packet of a packet physics race terraforms: `permanent` steps of the default value of an environment axis, and `steps` of the value now. */
+static void packet_terraforms(uint32_t planet_far, uint16_t packet_owner, uint16_t axis, int16_t steps, int16_t permanent)
 {
-  /* the original value is below 50: it can go down by value - 1 at most; else up by 99 - value at most */
-  if (value < 0x32) {
-    int16_t v = (int16_t)(value - 1);
-    if (v > step) v = step;
-    return (int16_t)-v;
-  }
-  const int16_t v = (int16_t)-(value - 0x63);
-  return v <= step ? v : step;
-}
-
-/* The environment shifts of a race 6 packet on one axis: first the original value (by the chance gains), then the current value (by the
- * 100-mineral chunks); messages 0x131 / 0x132 and 0x133 / 0x134 go to the packet's owner (the original sends both to the same player). */
-static void packet_shifts_environment(uint16_t planet_seg, uint16_t planet_off, uint16_t pkt_owner, uint16_t axis, int16_t chunks,
-                                      int16_t gains, uint16_t axis_tag)
-{
-  const uint16_t pid = PLANET(planet_seg, planet_off)->id;
-  const uint16_t planet_owner = PLANET(planet_seg, planet_off)->owner;
-  if (gains > 0) {
-    int16_t gain = gains;
-    const int8_t original = planet_env_original(planet_seg, planet_off, axis);
-    if (player_axis_flag_maybe(pkt_owner, axis) < 0) {
-      gain = shift_towards_limit(original, gain);
-    } else {
-      const int8_t ideal = player_axis_ideal_maybe(pkt_owner, axis);
-      if (original < ideal) {
-        if (original + gain > ideal) gain = (int16_t)(ideal - original);
-      } else if (original <= ideal) {
-        gain = 0;
-      } else if (original - gain < ideal) {
-        gain = (int16_t)(ideal - original);
-      } else {
-        gain = (int16_t)-gain;
-      }
-    }
-    if (gain != 0) {
-      const uint16_t magnitude = (uint16_t)(gain < 0 ? -gain : gain), grows = gain > 0 ? 1 : 0;
-      send_message(pkt_owner, 0x131, pid, grows, axis, pid, magnitude, 0, 0, 0);
-      if (planet_owner != 0xffff && planet_owner != pkt_owner) send_message(pkt_owner, 0x132, pid, grows, axis, pid, magnitude, 0, 0, 0);
-      PLANET(planet_seg, planet_off)->env_original[axis] = (uint8_t)(PLANET(planet_seg, planet_off)->env_original[axis] + (uint8_t)gain);
+  enum { DEFAULT_CHANGED = 305, VALUE_CHANGED = 307, VALUE_AXIS_SHIFT = 8, THIS_YEAR = 1 };
+  struct Planet *planet = FAR_AT(struct Planet, planet_far);
+  if (permanent > 0) {
+    const int8_t original = (int8_t)planet->env_original[axis], ideal = player_row(packet_owner)->env_center[axis];
+    int16_t shift;
+    if (is_immune(packet_owner, axis)) shift = shift_to_extreme(original, original, permanent);
+    else if (original < ideal) shift = (int16_t)(original + permanent > ideal ? ideal - original : permanent);
+    else shift = (int16_t)(original - permanent < ideal ? ideal - original : -permanent);
+    if (shift != 0) {
+      environment_message(DEFAULT_CHANGED, packet_owner, planet, shift > 0, axis, (uint16_t)(shift < 0 ? -shift : shift));
+      planet->env_original[axis] = (uint8_t)(planet->env_original[axis] + shift);
     }
   }
-  if (chunks <= 0) return;
-  g_current_player = pkt_owner;
-  const uint16_t args[6] = {planet_off, planet_seg, (uint16_t)(rt_bp - 0x48), (uint16_t)(rt_bp - 0x42), (uint16_t)(rt_bp - 0x54), 1};
-  const bool ok = (uint16_t)far_call(9, 0x5220, args, 6) != 0;
-  g_current_player = 0xffff;
-  if (!ok) return;
-  const int8_t current = planet_env_current(planet_seg, planet_off, axis);
-  if (player_axis_flag_maybe(pkt_owner, axis) < 0) {
-    chunks = (int16_t)(chunks / 2);
-    if (planet_env_original(planet_seg, planet_off, axis) < 0x32) {
-      int16_t v = (int16_t)(current - 1);
-      if (v > chunks) v = chunks;
-      chunks = (int16_t)-v;
-    } else {
-      const int16_t v = (int16_t)-(current - 0x63);
-      if (v <= chunks) chunks = v;
-    }
-  } else if ((int16_t)SHIFT_A(axis) != -1) {
-    const int16_t low = (int16_t)SHIFT_A(axis);
-    if ((int16_t)(current - low) >= chunks) chunks = (int16_t)-chunks;
-    else chunks = (int16_t)-(current - low);
-  } else if ((int16_t)SHIFT_B(axis) != -1) {
-    const int16_t high = (int16_t)SHIFT_B(axis);
-    if ((int16_t)(high - current) < chunks) chunks = (int16_t)(high - current);
-  } else {
-    chunks = 0;
-  }
-  if (chunks == 0) return;
-  PLANET(planet_seg, planet_off)->env_current[axis] = (uint8_t)(PLANET(planet_seg, planet_off)->env_current[axis] + (uint8_t)chunks);
-  const uint16_t value = (uint16_t)((uint16_t)(int16_t)planet_env_current(planet_seg, planet_off, axis) | axis_tag);
-  const uint16_t grows = chunks > 0 ? 1 : 0;
-  send_message(pkt_owner, 0x133, pid, grows, axis, pid, value, 0, 0, 0);
-  if (planet_owner != 0xffff && planet_owner != pkt_owner) send_message(pkt_owner, 0x134, pid, grows, axis, pid, value, 0, 0, 0);
+  if (steps <= 0) return;
+  g_current_player = packet_owner;
+  const bool possible = CALL16(terraform_limits, ARG32(planet_far), bp_near(LOWEST_AT), bp_near(HIGHEST_AT), bp_near(LIMIT_COSTS_AT), THIS_YEAR) != 0;
+  g_current_player = NO_PLAYER;
+  if (!possible) return;
+  const int8_t value = (int8_t)planet->env_current[axis];
+  const int16_t lowest = (&BP_LOCAL(int16_ua, LOWEST_AT))[axis], highest = (&BP_LOCAL(int16_ua, HIGHEST_AT))[axis];
+  int16_t shift = 0;
+  if (is_immune(packet_owner, axis)) shift = shift_to_extreme((int8_t)planet->env_original[axis], value, (int16_t)(steps / 2));
+  else if (lowest != NO_LIMIT) shift = (int16_t)((int16_t)(value - lowest) >= steps ? -steps : -(value - lowest));
+  else if (highest != NO_LIMIT) shift = (int16_t)(highest - value) < steps ? (int16_t)(highest - value) : steps;
+  if (shift == 0) return;
+  planet->env_current[axis] = (uint8_t)(planet->env_current[axis] + shift);
+  environment_message(VALUE_CHANGED, packet_owner, planet, shift > 0, axis, (uint16_t)((int8_t)planet->env_current[axis] | axis << VALUE_AXIS_SHIFT));
 }
 
-/* The part of a packet that lands: every mineral amount of the packet goes to the planet in proportion to `landing`; what the mass
- * drivers do not catch kills colonists and installations, in proportion to the planet's habitability (messages 0xd5 to 0xda). */
-static enum ObjectOutcome packet_hits_planet(uint16_t seg, uint16_t off)
+/* A packet arrives at its planet. Mass drivers catch as much as the square of their warp is of the square of its warp (in thousandths); a ninth of the rest lands
+ * too, but it does damage. */
+static enum ObjectOutcome packet_arrives(uint32_t at)
 {
-  const uint16_t planet_off = (uint16_t)(g_planet_table + (uint16_t)((int16_t)(object_word_at(seg, off, 6) & 0x3ff) * (int16_t)sizeof(struct Planet)));
-  const uint16_t planet_seg = g_planet_table_segment_maybe;
-  const uint16_t packet_warp = (uint16_t)(((object_word_at(seg, off, 6) & 0x3c00) >> 10) + 4);
-  const uint16_t pkt_owner = map_object_owner(FAR_REC(struct MapObject, seg, off)->owner_kind_bits);
-  const uint16_t packet_id = FAR_REC(struct MapObject, seg, off)->id_kind;
-  int16_t catcher_warp; /* the warp of the planet's mass drivers (9:0x4f76), one more when two share the best */
-  {
-    const uint16_t a[3] = {planet_off, planet_seg, (uint16_t)(rt_bp - 0x1a)};
-    catcher_warp = (int16_t)far_call(9, 0x4f76, a, 3);
-    if (CATCHER_TIE != 0) catcher_warp++;
-  }
-  if (catcher_warp > 0 && player_race(pkt_owner) == 6) {
-    /* the race 6 owner of the packet learns the starbase design that catches it */
-    const uint16_t seen = (uint16_t)(1u << ((packet_id >> 9) & 0xf));
-    const uint32_t sb_designs = drd32((uint16_t)(DS_SB_DESIGNS + (uint16_t)(PLANET(planet_seg, planet_off)->owner << 2)));
-    design_seen_by(FAR_REC(struct ShipDesign, FP_SEG(sb_designs),
-                           (uint16_t)(FP_OFF(sb_designs) +
-                                      (uint16_t)((PLANET(planet_seg, planet_off)->starbase & PLANET_STARBASE_DESIGN_MASK) * sizeof(struct ShipDesign)))),
-                   seen);
-  }
-  const bool race6 = player_race(pkt_owner) == 6;
-  int16_t catch_power = (int16_t)(catcher_warp * catcher_warp);
+  enum { ALL = 1000, KT_PER_DAMAGE = 160, DAMAGE_PER_DEFENSE = 20, DEFENSES_MASK = 4095, KT_PER_ROLL = 100 };
+  enum { CAUGHT = 213, HARMLESS = 326, ANNIHILATED = 218, KILLED = 216, KILLED_PARTLY_CAUGHT = 214, KILLED_WITH_DEFENSES = 217, KILLED_WITH_DEFENSES_PARTLY_CAUGHT = 215 };
+  struct MapObject *packet = FAR_AT(struct MapObject, at);
+  const uint32_t planet_far = planet_at(packet->packet_target & PACKET_TARGET_MASK);
+  struct Planet *planet = FAR_AT(struct Planet, planet_far);
+  const uint16_t packet_owner = map_object_owner(packet->owner_kind_bits);
+  const int16_t packet_warp = packet_speed(packet);
+  int16_t catcher_warp = CALLS(planet_mass_driver_warp, ARG32(planet_far), bp_near(TWO_DRIVERS_AT));
+  if (BP_LOCAL(uint16_ua, TWO_DRIVERS_AT) != 0) catcher_warp++;
+  if (catcher_warp > 0 && player_race(packet_owner) == PRIMARY_TRAIT_PACKET_PHYSICS) design_seen_by(starbase_of(planet), player_bit(packet_owner));
+  const bool terraforms = player_race(packet_owner) == PRIMARY_TRAIT_PACKET_PHYSICS;
+  int16_t catcher_power = (int16_t)(catcher_warp * catcher_warp);
   const int16_t packet_power = (int16_t)(packet_warp * packet_warp);
-  if (player_race(PLANET(planet_seg, planet_off)->owner) == 7) catch_power = (int16_t)(catch_power / 2);
-  int16_t reference; /* the catcher's warp, or its power when the packet is stronger */
-  int16_t caught;    /* the part caught, in thousandths */
-  if (packet_power <= catch_power) {
-    reference = catcher_warp;
-    caught = 1000;
+  if (player_race(planet->owner) == PRIMARY_TRAIT_INTERSTELLAR_TRAVELER) catcher_power /= 2;
+  int16_t caught = 0, resistance = catcher_warp; /* a quirk: the warp, but the power when only a part is caught */
+  if (packet_power <= catcher_power) {
+    caught = ALL;
   } else if (catcher_warp > 0) {
-    reference = catch_power;
-    caught = (int16_t)(((int32_t)catch_power * 1000) / packet_power);
-  } else {
-    reference = catcher_warp;
-    caught = 0;
+    resistance = catcher_power;
+    caught = (int16_t)((int32_t)catcher_power * ALL / packet_power);
   }
-  const int16_t uncaught = (int16_t)(1000 - caught);
-  for (uint16_t k = 0; k < 3; k++)
-    PACKET_LEAK(k) = (uint16_t)((int32_t)((int32_t)(int16_t)object_word_at(seg, off, (uint16_t)(8 + 2 * k)) * (int32_t)uncaught) / 1000);
-  const int16_t landing = (int16_t)((int16_t)((1000 - caught) / 9) + caught); /* what is caught and a ninth of the rest land */
-  int32_t delivered = 0;
-  for (uint16_t k = 0; k < 3; k++) {
-    if ((int16_t)object_word_at(seg, off, (uint16_t)(8 + 2 * k)) < 0) set_object_word_at(seg, off, (uint16_t)(8 + 2 * k), 0);
-    const int16_t amount = (int16_t)object_word_at(seg, off, (uint16_t)(8 + 2 * k));
-    delivered += amount;
-    PLANET(planet_seg, planet_off)->surface_cargo[k] += (uint32_t)(((int32_t)amount * (int32_t)landing) / 1000);
+  int16_t missed[MINERAL_COUNT];
+  for (uint16_t i = 0; i < MINERAL_COUNT; i++) missed[i] = (int16_t)((int32_t)packet->minerals[i] * (ALL - caught) / ALL);
+  const int16_t landing = (int16_t)((ALL - caught) / 9 + caught);
+  int32_t size = 0;
+  for (uint16_t i = 0; i < MINERAL_COUNT; i++) {
+    if (packet->minerals[i] < 0) packet->minerals[i] = 0;
+    size += packet->minerals[i];
+    planet->surface_cargo[i] += (uint32_t)((int32_t)packet->minerals[i] * landing / ALL);
   }
-  const uint16_t pid = PLANET(planet_seg, planet_off)->id;
-  if (caught != 1000) {
-    const int32_t damage = (int32_t)((uint32_t)(int32_t)(int16_t)(packet_power - reference) * (uint32_t)delivered) / 160;
-    if (race6) {
-      uint16_t axis_tag = 0; /* the axis in the high byte of the value in the messages */
-      for (uint16_t axis = 0; axis < 3; axis++, axis_tag = (uint16_t)(axis_tag + 0x100)) {
-        int16_t chunks = 0, gains = 0; /* 100-mineral chunks of the part not caught, and the ones of them that also gain */
-        if ((int16_t)PACKET_LEAK(axis) > 0) {
-          do {
-            const int16_t roll = (int16_t)rand_below(200);
-            int16_t share = (int16_t)PACKET_LEAK(axis);
-            if (share > 100) share = 100;
-            if (share > roll) {
-              chunks++;
-              if (rand_below(10) == 0) gains++;
-            }
-            PACKET_LEAK(axis) = (uint16_t)(PACKET_LEAK(axis) - 100);
-          } while ((int16_t)PACKET_LEAK(axis) > 0);
-        }
-        packet_shifts_environment(planet_seg, planet_off, pkt_owner, axis, chunks, gains, axis_tag);
+  if (caught != ALL) {
+    const int32_t damage = mul32((int16_t)(packet_power - resistance), size) / KT_PER_DAMAGE;
+    for (uint16_t axis = 0; terraforms && axis < ENVIRONMENT_AXES; axis++) {
+      int16_t steps = 0, permanent = 0;
+      for (int16_t left = missed[axis]; left > 0; left = (int16_t)(left - KT_PER_ROLL)) {
+        if ((left > KT_PER_ROLL ? KT_PER_ROLL : left) <= (int16_t)rand_below(200)) continue;
+        steps++;
+        if (rand_below(10) == 0) permanent++;
       }
+      packet_terraforms(planet_far, packet_owner, axis, steps, permanent);
     }
-    /* the attack on the planet */
-    if (PLANET(planet_seg, planet_off)->owner == 0xffff) return OBJECT_DELETE;
-    {
-      const uint16_t a[4] = {planet_off, planet_seg, (uint16_t)(rt_bp - 0x28), 0};
-      (void)far_call(7, 0x0262, a, 4);
-    }
-    const int32_t kills = fp80_to_i32_ftol(fp80_imul_i32(fp80_from_f32(PLANET_HABITABILITY_F32), damage));
-    if (kills != 0 && player_race(PLANET(planet_seg, planet_off)->owner) != 8) {
-      const uint32_t pop = PLANET(planet_seg, planet_off)->surface_cargo[3];
-      int32_t pop_killed = (int32_t)(pop * (uint32_t)kills) / 1000;
-      if (pop_killed < kills) pop_killed = kills;
-      if ((int32_t)pop <= pop_killed || pop_killed < 0) { /* nobody is left */
-        send_message2(PLANET(planet_seg, planet_off)->owner, 0xda, pid, pid, pkt_owner);
-        const uint16_t a[2] = {planet_off, planet_seg};
-        (void)far_call(9, 0x553a, a, 2);
+    if (planet->owner == OWNER_NONE) return OBJECT_DELETE;
+    CALL(planet_defense_leaks, ARG32(planet_far), bp_near(LEAKS_AT), 0);
+    const int32_t kills = fp80_to_i32_ftol(fp80_imul_i32(fp80_from_f32(BP_LOCAL(f32_ua, LEAKS_AT)), damage)); /* thousandths of what is there */
+    if (kills != 0 && player_race(planet->owner) != PRIMARY_TRAIT_ALTERNATE_REALITY) {
+      const uint16_t id = planet->id;
+      const int32_t colonists = (int32_t)planet->surface_cargo[CARGO_COLONISTS];
+      int32_t dead = mul32(colonists, kills) / ALL;
+      if (dead < kills) dead = kills;
+      if (colonists <= dead || dead < 0) {
+        send_message2(planet->owner, ANNIHILATED, id, id, packet_owner);
+        CALL(abandon_planet, ARG32(planet_far));
         return OBJECT_DELETE;
       }
-      const uint16_t installations = planet_installations_maybe(planet_seg, planet_off);
-      int32_t destroyed = (int32_t)((uint32_t)installations * (uint32_t)kills) / 1000;
-      if (destroyed == 0 && installations != 0) destroyed = (int32_t)rand_below(20) < kills ? 1 : 0;
-      if (kills / 20 > destroyed) destroyed = kills / 20;
-      if ((int32_t)installations < destroyed) destroyed = installations;
-      if (destroyed == 0) {
-        SCRATCH_MESSAGE = reference == 0 ? 0xd8 : 0xd6;
-        send_message(PLANET(planet_seg, planet_off)->owner, SCRATCH_MESSAGE, pid, pid, (uint16_t)delivered, (uint16_t)((uint32_t)delivered >> 16),
-                     pkt_owner, (uint16_t)pop_killed, 0, 0);
-      } else {
-        SCRATCH_MESSAGE = reference == 0 ? 0xd9 : 0xd7;
-        send_message(PLANET(planet_seg, planet_off)->owner, SCRATCH_MESSAGE, pid, pid, (uint16_t)delivered, (uint16_t)((uint32_t)delivered >> 16),
-                     pkt_owner, (uint16_t)pop_killed, (uint16_t)destroyed, 0);
-        const uint16_t word = object_word_at(planet_seg, planet_off, 0x18);
-        set_object_word_at(planet_seg, planet_off, 0x18, (uint16_t)(word ^ (uint16_t)(((uint16_t)(word - (uint16_t)destroyed) ^ word) & 0xfff)));
-      }
-      PLANET(planet_seg, planet_off)->surface_cargo[3] -= (uint32_t)pop_killed;
+      const int32_t defenses = (int32_t)(planet->installations_2 & DEFENSES_MASK);
+      int32_t destroyed = mul32(defenses, kills) / ALL;
+      if (destroyed == 0 && defenses != 0) destroyed = rand_below(DAMAGE_PER_DEFENSE) < kills;
+      if (kills / DAMAGE_PER_DEFENSE > destroyed) destroyed = kills / DAMAGE_PER_DEFENSE;
+      if (defenses < destroyed) destroyed = defenses;
+      const uint16_t message = destroyed == 0 ? (resistance == 0 ? KILLED : KILLED_PARTLY_CAUGHT) : resistance == 0 ? KILLED_WITH_DEFENSES : KILLED_WITH_DEFENSES_PARTLY_CAUGHT;
+      BP_LOCAL(uint16_ua, LAST_MESSAGE_AT) = message;
+      send_message(planet->owner, message, id, id, ARG32((uint32_t)size), packet_owner, (uint16_t)dead, (uint16_t)destroyed, 0);
+      planet->installations_2 = (planet->installations_2 & ~(uint32_t)DEFENSES_MASK) | (uint32_t)(defenses - destroyed);
+      planet->surface_cargo[CARGO_COLONISTS] -= (uint32_t)dead;
       return OBJECT_DELETE;
     }
   }
-  /* everything landed (or no damage): the owner of the planet is told */
-  send_message(PLANET(planet_seg, planet_off)->owner, reference > 0 ? 0xd5 : 0x146, pid, pid, pkt_owner, (uint16_t)delivered,
-               (uint16_t)((uint32_t)delivered >> 16), 0, 0, 0);
+  send_message(planet->owner, resistance > 0 ? CAUGHT : HARMLESS, planet->id, planet->id, packet_owner, ARG32((uint32_t)size), 0, 0, 0);
   return OBJECT_DELETE;
 }
 
-/* Mineral packet: it moves towards its planet (warp * warp units, half of that in each of the two phases) and, when it gets there,
- * may be caught by 23:0x4166 (which can delete it) or lands (packet_hits_planet). An empty packet is deleted. */
-static enum ObjectOutcome packet_step(uint16_t seg, uint16_t off, uint16_t phase, bool *moved_any)
+/* A mineral packet moves on. A new one goes half as far in the second phase; one that moved in the first phase does not move again. */
+static enum ObjectOutcome move_packet(uint32_t at, uint16_t phase, bool *moved_any)
 {
-  const uint8_t flags7 = map_object_byte7(seg, off);
-  if ((flags7 & MAPOBJ_PACKET_WARP_MASK) == 0) return OBJECT_KEEPS;
-  if (phase != 0 && (flags7 & 0x40) != 0) return OBJECT_KEEPS; /* it already moved in the first phase */
-  if (object_word_at(seg, off, 8) == 0 && object_word_at(seg, off, 0xa) == 0 && object_word_at(seg, off, 0xc) == 0) return OBJECT_DELETE;
-  set_object_word_at(seg, off, 6, (uint16_t)(object_word_at(seg, off, 6) | 0x4000));
+  enum { HAS_MOVED = 16384, HALF_A_YEAR = 50 };
+  struct MapObject *packet = FAR_AT(struct MapObject, at);
+  if ((packet->packet_target & PACKET_WARP_MASK) == 0 || (phase != 0 && (packet->packet_target & HAS_MOVED) != 0)) return OBJECT_KEEPS;
+  if (packet->minerals[0] == 0 && packet->minerals[1] == 0 && packet->minerals[2] == 0) return OBJECT_DELETE;
+  packet->packet_target |= HAS_MOVED;
   *moved_any = true;
-  const uint16_t warp = (uint16_t)(((map_object_byte7(seg, off) & MAPOBJ_PACKET_WARP_MASK) >> 2) + 4);
-  int16_t speed = (int16_t)(warp * warp);
-  if (phase != 0) speed = (int16_t)(speed >> 1);
-  const uint32_t target = drd32((uint16_t)(DS_PLANET_XY + (uint16_t)((object_word_at(seg, off, 6) & 0x3ff) << 2)));
+  const int16_t warp = packet_speed(packet), speed = (int16_t)(phase != 0 ? warp * warp / 2 : warp * warp);
   int16_t distance;
-  if (!object_step_toward(seg, off, target, speed, &distance)) {
+  if (!object_step_toward(packet, planet_position(packet->packet_target & PACKET_TARGET_MASK), speed, &distance)) {
     if (phase == 0) return OBJECT_KEEPS;
-    if (map_object_kind(FAR_REC(struct MapObject, seg, off)->owner_kind_bits) != MAPOBJ_KIND_PACKET) return OBJECT_KEEPS;
-    const uint16_t a[3] = {off, seg, 0x32};
-    return far_call(23, 0x4166, a, 3) != 0 ? OBJECT_GONE : OBJECT_KEEPS; /* a catcher or a pirate along the way */
+    return CALL(wear_down_packet, ARG32(at), HALF_A_YEAR) != 0 ? OBJECT_GONE : OBJECT_KEEPS;
   }
-  /* it has arrived: how much of the last step it needed, in percent (half that in the second phase), for the catcher */
-  const int16_t needed = MulDiv(distance, 100, speed);
-  int16_t percent = needed < 0 ? 0 : needed;
+  int16_t percent = MulDiv(distance, 100, speed); /* of a year */
+  if (percent < 0) percent = 0;
   if (percent > 100) percent = 100;
-  if (phase != 0) percent = (int16_t)(percent >> 1);
-  {
-    const uint16_t a[3] = {off, seg, (uint16_t)percent};
-    if (far_call(23, 0x4166, a, 3) != 0) return OBJECT_GONE;
-  }
-  return packet_hits_planet(seg, off);
+  if (phase != 0) percent /= 2;
+  return CALL(wear_down_packet, ARG32(at), percent) != 0 ? OBJECT_GONE : packet_arrives(at);
 }
 
-/* move_map_objects: the turn's movement of the map objects that move (mineral packets, wormholes, the mystery trader).
- * 22:0x0f6e FUN_10a8_0f6e, FAR CDECL (phase [BP+6]: 0 or 1), 3467 bytes (ENTER 0x70,0; PUSH DI; PUSH SI), x87.
- * Walks the map objects (DS:0x188E, g_map_object_count records of 0x12 bytes; the kind is the top three bits of the
- * id word):
- *   0x4000 wormhole (phase 1)     its level (33:0x0742) against a roll 8:0x8730(100) decides whether it jumps to a new place
- *                                 (up to 100 tries, 33:0x0456 grades the spot) or only ages
- *   0x6000 mystery trader (phase 0) is announced and relocated now and then (6:0x7328 to every player) and moves towards a
- *                                 target on the border of the universe; there is only one
- *   0x2000 mineral packet         moves towards its target planet (id and warp in the word at +6, positions from the
- *                                 table at DS:0x31BA) by warp * warp units; one that arrives is caught by the planet's mass
- *                                 drivers or hits the planet: damage to the planet's colonists and installations, the minerals
- *                                 added to the planet, messages 0xd5 / 0x146 / 0xda ... (see packet_hits_planet)
- * A deleted object (33:0x015a) or one a callee deleted lets the walk go on with the object that moved into its place; at the end
- * 7:0x42c8 runs once when anything moved. */
+/* move_map_objects: the packets move in both phases of the turn, the mystery trader in the first and the wormholes in the second.
+ * Tag: 22:0x0f6e FUN_10a8_0f6e, FAR CDECL (phase: 0 or 1); no result. */
 DECOMP(22, 0x0f6e, move_map_objects, FAR_CDECL)
 void move_map_objects(uint16_t phase)
 {
-  FRAME_ENTER_REGS(0x70, 2);
+  enum { FRAME = 112 };
+  FRAME_ENTER_REGS(FRAME, 2);
   bool moved_any = false;
-  const uint16_t seg = g_map_objects_segment_maybe;
-  uint16_t cur = g_map_objects;
-  uint16_t end = (uint16_t)(cur + (uint16_t)((int16_t)g_map_object_count * (int16_t)sizeof(struct MapObject)));
-  while (cur < end) {
-    const uint16_t kind = (uint16_t)(FAR_REC(struct MapObject, seg, cur)->id_kind & OBJECT_KIND_WORD_MASK);
+  uint16_t n = 0;
+  uint32_t at;
+  while ((at = map_object_at(n)) != 0) {
+    const uint8_t kind = map_object_kind(FAR_AT(struct MapObject, at)->owner_kind_bits);
     enum ObjectOutcome outcome = OBJECT_KEEPS;
-    if (kind == OBJECT_KIND_WORD_WORMHOLE_maybe && phase != 0) wormhole_step(seg, cur);
-    else if (kind == OBJECT_KIND_WORD_TRADER_maybe && phase == 0) outcome = trader_step(seg, cur, &moved_any);
-    else if (kind == OBJECT_KIND_WORD_PACKET) outcome = packet_step(seg, cur, phase, &moved_any);
-    if (outcome == OBJECT_DELETE) {
-      const uint16_t a[2] = {cur, seg};
-      (void)far_call(33, 0x015a, a, 2);
-    }
-    if (outcome != OBJECT_KEEPS) {
-      cur = (uint16_t)(cur - sizeof(struct MapObject));
-      end = (uint16_t)(end - sizeof(struct MapObject));
-    }
-    cur = (uint16_t)(cur + sizeof(struct MapObject));
+    if (kind == MAPOBJ_KIND_WORMHOLE && phase != 0) move_wormhole(at);
+    else if (kind == MAPOBJ_KIND_TRADER && phase == 0) outcome = move_trader(at, &moved_any);
+    else if (kind == MAPOBJ_KIND_PACKET) outcome = move_packet(at, phase, &moved_any);
+    if (outcome == OBJECT_DELETE) CALL(remove_map_object, ARG32(at));
+    if (outcome == OBJECT_KEEPS) n++;
   }
-  if (moved_any) (void)CALL(fix_fleet_waypoints_maybe);
+  if (moved_any) CALL(retarget_all_waypoints);
   FRAME_LEAVE();
 }
+
 /* ---- 22:0x1f18 move_fleets ---- */
 
-/* The bookkeeping fields at the end of a fleet record that 22:0x1f18 uses (struct Fleet has them as padding, state_flags and the far
- * pointer next): a far pointer to the fleet that this one follows (found by 7:0x14a8, +0x68), the distance it may still move
- * in the passes (+0x6c), the distance already moved (+0x6e), the fuel used so far (+0x70), the heading vector (two bytes at +0x74,
- * the direction of the move plus 0x7f) and the byte at +0x76 (low nibble: the warp, bit 4: moved this turn). */
-static inline uint32_t fleet_followed_maybe(uint16_t seg, uint16_t off) { return rd32(seg, (uint16_t)(off + 0x68)); }
-static inline void set_fleet_followed_maybe(uint16_t seg, uint16_t off, uint32_t v) { wr32(seg, (uint16_t)(off + 0x68), v); }
-static inline uint16_t fleet_step_left(uint16_t seg, uint16_t off) { return rd16(seg, (uint16_t)(off + 0x6c)); }
-static inline void set_fleet_step_left(uint16_t seg, uint16_t off, uint16_t v) { wr16(seg, (uint16_t)(off + 0x6c), v); }
-static inline uint16_t fleet_step_done(uint16_t seg, uint16_t off) { return rd16(seg, (uint16_t)(off + 0x6e)); }
-static inline void set_fleet_step_done(uint16_t seg, uint16_t off, uint16_t v) { wr16(seg, (uint16_t)(off + 0x6e), v); }
-static inline uint32_t fleet_fuel_used_maybe(uint16_t seg, uint16_t off) { return rd32(seg, (uint16_t)(off + 0x70)); }
-static inline void set_fleet_fuel_used_maybe(uint16_t seg, uint16_t off, uint32_t v) { wr32(seg, (uint16_t)(off + 0x70), v); }
-/* The byte at +0x76: low nibble the warp of the last move, bit 4 set when the fleet moved. */
-static inline uint8_t fleet_move_state(uint16_t seg, uint16_t off) { return rd8(seg, (uint16_t)(off + 0x76)); }
-static inline void set_fleet_move_state(uint16_t seg, uint16_t off, uint8_t v) { wr8(seg, (uint16_t)(off + 0x76), v); }
-/* The colonists of the fleet: the fourth cargo dword (Fleet.cargo[3], +0x58). */
-static inline uint32_t fleet_colonists(uint16_t seg, uint16_t off) { return FLEET(seg, off)->cargo[3]; }
-
-/* Bits of Fleet.flags that 22:0x1f18 uses (struct Fleet names bit 2, empty): 0x08 the fleet was handled in this pass, 0x20 it still has
- * to move this turn, 0x04 empty, 0x40 hit a minefield (set by 22:0x30b6). */
-enum { FLEET_FLAG_HANDLED_maybe = 0x08, FLEET_FLAG_TO_MOVE_maybe = 0x20 };
-/* The warp, task and target kind of a waypoint (Waypoint.flags: task in bits 0 to 3, warp in bits 4 to 7, target kind in bits 8 to 11). */
-static inline uint16_t waypoint_warp(const struct Waypoint *w) { return (uint16_t)((w->flags >> 4) & 0xf); }
-static inline uint16_t waypoint_task(const struct Waypoint *w) { return (uint16_t)(w->flags & 0xf); }
-static inline uint16_t waypoint_target_kind(const struct Waypoint *w) { return (uint16_t)((w->flags >> 8) & 0xf); }
-/* Waypoint n of a fleet: the list is a WaypointListHdr followed by the waypoints. */
-static inline struct Waypoint *fleet_waypoint(uint16_t fseg, uint16_t foff, uint16_t n)
-{
-  const uint32_t list = FLEET(fseg, foff)->waypoints;
-  return FAR_REC(struct Waypoint, FP_SEG(list), (uint16_t)(FP_OFF(list) + sizeof(struct WaypointListHdr) + n * sizeof(struct Waypoint)));
-}
-/* Is the player's trait n set (28:0x2230(player row, n))? */
-static bool player_trait(uint16_t player, uint16_t n)
-{
-  return CALL16(race_has_trait, (uint16_t)(DS_PLAYERS + (uint16_t)(player * sizeof(struct Player))), n) != 0;
-}
-/* The planet record of a planet id (7:0x01e4), the map object of an object id (7:0x01a0), the fleet of a fleet id (7:0x14a8). */
-static uint32_t planet_by_id(uint16_t id) { return (uint32_t)CALL(planet_by_id, id); }
-static uint32_t map_object_by_id(uint16_t id) { return (uint32_t)CALL(map_object_by_id, id); }
-static uint32_t fleet_by_id(uint16_t id) { return (uint32_t)CALL(fleet_by_id, id); }
-/* The distance of two points as the game computes it (7:0x28ea gives a double at a DGROUP address). */
-static double points_distance(uint32_t from, uint32_t to)
-{
-  const uint16_t at = CALL16(distance_between_places, (uint16_t)from, (uint16_t)(from >> 16), (uint16_t)to, (uint16_t)(to >> 16));
-  return ds_double(at);
-}
-/* The fuel figure 10:0x6312 computes for a fleet: (fleet, 0, warp, distance dword, flag), the result in DX:AX. With the warp 0xffff it takes the
- * warp of the fleet's next waypoint; the distance 0xffffffff means any distance. */
-static uint32_t fleet_fuel_figure(uint32_t fleet, uint16_t warp, uint32_t distance, uint16_t flag)
-{
-  return (uint32_t)CALL(fleet_range, FP_OFF(fleet), FP_SEG(fleet), 0, warp, (uint16_t)distance, (uint16_t)(distance >> 16), flag);
-}
-/* The fleet's maximum fuel: 10:0x292a(fleet, 1). */
-static uint32_t fleet_max_fuel(uint32_t fleet) { return (uint32_t)CALL(fleet_capacity, FP_OFF(fleet), FP_SEG(fleet), 1); }
-
-/* The message ids that 22:0x1f18 sends (6:0x7328 and 6:0x7344). The wording is in the game's string table, which was not read here:
- * the names say what the branch means. */
+enum { STARGATE_WARP = 11, WARP_WITH_DANGER = 10, MADE_BY_VERSION = 7 /* Fleet.version */ };
+/* Stack slots of move_fleets that a callee gets the address of, and one that is kept from fleet to fleet. */
 enum {
-  MSG_FLEET_IDLE_maybe = 0x102,           /* an AI player's fleet does not move this turn (1 in 4) */
-  MSG_ENGINES_FAIL_maybe = 0xf2,          /* a fast fleet's engines fail (trait 8, 1 in 10) */
-  MSG_GATE_NO_SOURCE_maybe = 0xde,        /* the fleet is not at a planet with a gate */
-  MSG_GATE_NOT_YOURS_maybe = 0xe6,        /* the gate at the fleet's planet belongs to somebody else */
-  MSG_GATE_NO_DEST_PLANET_maybe = 0x147,  /* no planet at the gate destination */
-  MSG_GATE_NO_DEST_GATE_maybe = 0xe2,     /* the destination planet has no gate */
-  MSG_GATE_DEST_NOT_YOURS_maybe = 0xe5,   /* the gate at the destination belongs to somebody else */
-  MSG_GATE_COLONISTS_BLOCKED_maybe = 0x15e,
-  MSG_CARGO_LEFT_AT_GATE_maybe = 0xec,    /* minerals left at the planet (0xed colonists, 0xee both) */
-  MSG_COLONISTS_DECAY_maybe = 0xc1,
-  MSG_HYPER_ALL_LOST_maybe = 0xe1,
-  MSG_HYPER_ONE_LOST_maybe = 0xdf,
-  MSG_HYPER_SOME_LOST_maybe = 0xe0,
-  MSG_OUT_OF_FUEL_SLOWED_maybe = 0x8b,
-  MSG_OUT_OF_FUEL_STOPPED_maybe = 0x27,
-  MSG_COLONISTS_LOST_TRAVELLING_maybe = 0x74,
-  MSG_FUEL_USE_maybe = 0xf3
+  DISTANCE_AT = -42,                     /* fleet_hits_minefield: how far the fleet goes */
+  FOUND_AT = -20, FOUND_PLANET_AT = -12, /* what find_nearest_object finds */
+  JUMPING_FLEET_AT = -364, LOST_SHIPS_AT = -240,
+  ENOUGH_FUEL_AT = -86                   /* had the fleet enough fuel? A fleet that takes a stargate finds the answer of the one before it here. */
 };
 
-/* Stack slots of 22:0x1f18 that a callee gets the address of. */
-#define RANGE_OUT_WORD L16(-0x2a)                      /* 22:0x30b6 gets it as the word with the distance the fleet moves */
-#define PLANET_SEARCH_OUT L16(-0x14)                   /* 7:0x294e fills a record here; the planet id is the word at BP-0xc */
-#define PLANET_SEARCH_PLANET L16(-0xc)
-#define FLEET_COPY2 BP_LOCAL(struct Fleet, -0x16c)     /* the fleet that jumps at warp 10; 10:0x6c1c gets its address */
-#define FLEET_LOST2 BP_LOCAL(struct Fleet, -0xf0)      /* the ships it loses */
-
-/* A message with two values to a fleet's owner about the fleet: (owner, id, fleet id | 0x8000, v0, v1) through 6:0x7328. */
-static void fleet_message2(uint16_t owner, uint16_t id, uint16_t fleet_id, uint16_t v0, uint16_t v1)
+/* Move the cargo of a fleet to the planet, because it cannot go through a stargate. */
+static void unload_at_stargate(struct Fleet *fleet, struct Planet *planet)
 {
-  send_message2(owner, id, (uint16_t)(fleet_id | 0x8000), v0, v1);
+  enum { MINERALS_UNLOADED = 236, COLONISTS_UNLOADED = 237, BOTH_UNLOADED = 238 };
+  const uint32_t colonists = fleet->cargo[CARGO_COLONISTS], minerals = fleet->cargo[CARGO_IRONIUM] + fleet->cargo[CARGO_BORANIUM] + fleet->cargo[CARGO_GERMANIUM];
+  for (uint16_t cargo = CARGO_IRONIUM; cargo <= CARGO_COLONISTS; cargo++) {
+    planet->surface_cargo[cargo] += fleet->cargo[cargo];
+    fleet->cargo[cargo] = 0;
+  }
+  for (uint16_t i = 0; i < 2; i++) { /* the owner of the fleet, and that of the planet */
+    const uint16_t player = i == 0 ? fleet->owner : planet->owner, subject = i == 0 ? (uint16_t)(fleet->id | FLEET_SUBJECT_FLAG) : planet->id;
+    if (i == 1 && player == fleet->owner) break;
+    if (colonists != 0 && minerals != 0) send_message(player, BOTH_UNLOADED, subject, fleet->id, ARG32(colonists), ARG32(minerals), planet->id, 0);
+    else if (colonists != 0) send_message(player, COLONISTS_UNLOADED, subject, fleet->id, ARG32(colonists), planet->id, 0, 0, 0);
+    else if (minerals != 0) send_message(player, MINERALS_UNLOADED, subject, fleet->id, ARG32(minerals), planet->id, 0, 0, 0);
+  }
 }
-/* The relation byte of the owner of a planet towards a fleet's owner is 1: the planet's owner is at peace with the fleet's owner. */
-static bool at_peace_with(uint16_t planet_owner, uint16_t fleet_owner) { return player_relation(planet_owner, fleet_owner) == 1; }
-/* The planet whose position is (x, y): its index in the planet position table (DS:0x31ba), or the planet count. */
+/* The id of the planet at a place, or the number of planets. */
 static uint16_t planet_index_at(uint32_t xy)
 {
-  uint16_t i = 0;
-  for (; (int16_t)i < (int16_t)g_planet_count_in_game; i++)
-    if (drd16((uint16_t)(DS_PLANET_XY + (uint16_t)(i << 2))) == (uint16_t)xy && drd16((uint16_t)(DS_PLANET_XY + 2 + (uint16_t)(i << 2))) == (uint16_t)(xy >> 16)) break;
-  return i;
+  uint16_t planet = 0;
+  while ((int16_t)planet < (int16_t)g_planet_count_in_game && planet_position(planet) != xy) planet++;
+  return planet;
 }
-
-/* A fleet that goes through a stargate (the second waypoint has warp 11 or more): the gate of the planet it is at (or its own gate
- * item, 7:0x4bde) and the gate at the destination planet must be usable; cargo that the fleet carries is left at the planet; the jump
- * itself is 16:0x0962 (apply_stargate_losses). Returns false when the fleet does not go (a message says why). */
-static bool fleet_enters_stargate(uint16_t fseg, uint16_t foff, const struct Waypoint *wp0, const struct Waypoint *wp1)
+/* A fleet goes through a stargate, from the one of the planet where it is, or with jump gates of its own; false = it cannot (a message says why). */
+static bool fleet_enters_stargate(uint32_t at, const struct Waypoint *here, const struct Waypoint *goal)
 {
-  const uint16_t owner = FLEET(fseg, foff)->owner;
-  const uint16_t fleet_id = FLEET(fseg, foff)->id;
-  bool own_gate = false;
-  g_ui_flags_a_maybe = (uint8_t)(g_ui_flags_a_maybe & 0xbf);
-  uint32_t where = wp0->x | ((uint32_t)wp0->y << 16); /* the place named in the messages: the position, or (0xffff, planet id) */
-  uint32_t src_planet = 0;
-  uint16_t src_gate = 0xffff; /* the gate item of the planet the fleet is at (7:0x0af8) */
-  if (waypoint_target_kind(wp0) == 1) {
-    where = 0xffffu | ((uint32_t)wp0->target_id << 16);
-    src_planet = planet_by_id(wp0->target_id);
-    {
-      const uint16_t a[2] = {FP_OFF(src_planet), FP_SEG(src_planet)};
-      src_gate = (uint16_t)far_call(7, 0x0af8, a, 2);
-    }
+  enum { NO_GATE = 0xffff, NAMES_PLANET = 0xffff /* in a place for a message: the other word is a planet id */ };
+  enum { NO_GATE_HERE = 222, GATE_HERE_IS_FOREIGN = 230, NO_PLANET_THERE = 327, NO_GATE_THERE = 226, GATE_THERE_IS_FOREIGN = 229, HAS_COLONISTS = 350 };
+  struct Fleet *fleet = FAR_AT(struct Fleet, at);
+  const uint16_t owner = fleet->owner, id = fleet->id, subject = (uint16_t)(id | FLEET_SUBJECT_FLAG);
+  g_ui_flags_a_maybe &= (uint8_t)~RADIATING_ENGINES;
+  uint32_t place = waypoint_xy(here);
+  struct Planet *start = NULL;
+  uint16_t gate_here = NO_GATE;
+  if (waypoint_target_kind(here) == OBJECT_PLANET) {
+    place = (uint32_t)here->target_id << 16 | NAMES_PLANET;
+    const uint32_t start_at = planet_by_id(here->target_id);
+    start = FAR_AT(struct Planet, start_at);
+    gate_here = CALL16(planet_stargate, ARG32(start_at));
   }
-  if (src_gate == 0xffff) {
-    const uint16_t a[2] = {foff, fseg};
-    if ((uint16_t)far_call(7, 0x4bde, a, 2) == 0) {
-      send_message(owner, MSG_GATE_NO_SOURCE_maybe, (uint16_t)(fleet_id | 0x8000), fleet_id, (uint16_t)where, (uint16_t)(where >> 16), 0, 0, 0, 0);
-      return false;
-    }
-  } else if (PLANET(FP_SEG(src_planet), FP_OFF(src_planet))->owner != owner &&
-             !at_peace_with(PLANET(FP_SEG(src_planet), FP_OFF(src_planet))->owner, owner)) {
-    const uint16_t pid = PLANET(FP_SEG(src_planet), FP_OFF(src_planet))->id;
-    send_message(owner, MSG_GATE_NOT_YOURS_maybe, (uint16_t)(fleet_id | 0x8000), fleet_id, pid, pid, 0, 0, 0, 0);
+  const bool own_gates = gate_here == NO_GATE;
+  if (own_gates && CALL16(fleet_has_jump_gates, ARG32(at)) == 0) {
+    send_message(owner, NO_GATE_HERE, subject, id, ARG32(place), 0, 0, 0, 0);
     return false;
   }
-  /* the destination */
-  const uint32_t target = wp1->x | ((uint32_t)wp1->y << 16);
-  uint32_t dest_planet;
-  if (waypoint_target_kind(wp1) == 1) {
-    where = 0xffffu | ((uint32_t)wp1->target_id << 16);
-    dest_planet = planet_by_id(wp1->target_id);
-  } else {
-    const uint16_t index = planet_index_at(target);
-    if ((int16_t)index >= (int16_t)g_planet_count_in_game) {
-      send_message(owner, MSG_GATE_NO_DEST_PLANET_maybe, (uint16_t)(fleet_id | 0x8000), fleet_id, (uint16_t)target, (uint16_t)(target >> 16), 0, 0, 0, 0);
-      return false;
-    }
-    where = 0xffffu | ((uint32_t)index << 16);
-    dest_planet = planet_by_id(index);
-  }
-  uint16_t dest_gate;
-  {
-    const uint16_t a[2] = {FP_OFF(dest_planet), FP_SEG(dest_planet)};
-    dest_gate = (uint16_t)far_call(7, 0x0af8, a, 2);
-  }
-  const uint16_t dest_id = PLANET(FP_SEG(dest_planet), FP_OFF(dest_planet))->id;
-  const uint16_t dest_owner = PLANET(FP_SEG(dest_planet), FP_OFF(dest_planet))->owner;
-  if (dest_gate == 0xffff) {
-    send_message(owner, MSG_GATE_NO_DEST_GATE_maybe, (uint16_t)(fleet_id | 0x8000), fleet_id, dest_id, (uint16_t)where, (uint16_t)(where >> 16), 0, 0, 0);
+  if (!own_gates && start->owner != owner && !is_friend(start->owner, owner)) {
+    send_message(owner, GATE_HERE_IS_FOREIGN, subject, id, start->id, start->id, 0, 0, 0, 0);
     return false;
   }
-  if (dest_owner != owner && !at_peace_with(dest_owner, owner)) {
-    send_message(owner, MSG_GATE_DEST_NOT_YOURS_maybe, (uint16_t)(fleet_id | 0x8000), fleet_id, dest_id, dest_id, dest_id, 0, 0, 0);
+  const uint32_t target = waypoint_xy(goal);
+  const uint16_t goal_id = waypoint_target_kind(goal) == OBJECT_PLANET ? goal->target_id : planet_index_at(target);
+  if (waypoint_target_kind(goal) != OBJECT_PLANET && (int16_t)goal_id >= (int16_t)g_planet_count_in_game) {
+    send_message(owner, NO_PLANET_THERE, subject, id, ARG32(target), 0, 0, 0, 0);
     return false;
   }
-  if (src_gate == 0xffff) { /* the fleet carries the gate itself */
-    own_gate = true;
-    src_gate = dest_gate;
+  const uint32_t goal_at = planet_by_id(goal_id);
+  const struct Planet *planet = FAR_AT(struct Planet, goal_at);
+  const uint16_t gate_there = CALL16(planet_stargate, ARG32(goal_at));
+  if (gate_there == NO_GATE) {
+    send_message(owner, NO_GATE_THERE, subject, id, planet->id, NAMES_PLANET, goal_id, 0, 0, 0);
+    return false;
   }
-  if (!own_gate && player_race(owner) != 7) {
-    /* the cargo stays behind at the planet it leaves */
-    const uint16_t src_seg = FP_SEG(src_planet), src_off = FP_OFF(src_planet);
-    if ((int32_t)fleet_colonists(fseg, foff) > 0 && PLANET(src_seg, src_off)->owner != owner) {
-      fleet_message2(owner, MSG_GATE_COLONISTS_BLOCKED_maybe, fleet_id, fleet_id, PLANET(src_seg, src_off)->id);
+  if (planet->owner != owner && !is_friend(planet->owner, owner)) {
+    send_message(owner, GATE_THERE_IS_FOREIGN, subject, id, planet->id, planet->id, planet->id, 0, 0, 0);
+    return false;
+  }
+  if (!own_gates && player_race(owner) != PRIMARY_TRAIT_INTERSTELLAR_TRAVELER) {
+    if ((int32_t)fleet->cargo[CARGO_COLONISTS] > 0 && start->owner != owner) {
+      fleet_message2(owner, HAS_COLONISTS, id, id, start->id);
       return false;
     }
-    uint32_t minerals = 0;
-    for (uint16_t i = 0; (int16_t)i <= 2; i++) {
-      if (FLEET(fseg, foff)->cargo[i] != 0) {
-        minerals += FLEET(fseg, foff)->cargo[i];
-        PLANET(src_seg, src_off)->surface_cargo[i] += FLEET(fseg, foff)->cargo[i];
-        FLEET(fseg, foff)->cargo[i] = 0;
-      }
-    }
-    const uint32_t colonists = fleet_colonists(fseg, foff);
-    PLANET(src_seg, src_off)->surface_cargo[3] += FLEET(fseg, foff)->cargo[3];
-    FLEET(fseg, foff)->cargo[3] = 0;
-    const uint16_t src_id = PLANET(src_seg, src_off)->id, src_owner = PLANET(src_seg, src_off)->owner;
-    if (colonists != 0 && minerals != 0) {
-      send_message(owner, 0xee, (uint16_t)(fleet_id | 0x8000), fleet_id, (uint16_t)colonists, (uint16_t)(colonists >> 16), (uint16_t)minerals,
-                   (uint16_t)(minerals >> 16), src_id, 0);
-      if (src_owner != owner)
-        send_message(src_owner, 0xee, src_id, fleet_id, (uint16_t)colonists, (uint16_t)(colonists >> 16), (uint16_t)minerals, (uint16_t)(minerals >> 16), src_id, 0);
-    } else if (colonists != 0) {
-      send_message(owner, 0xed, (uint16_t)(fleet_id | 0x8000), fleet_id, (uint16_t)colonists, (uint16_t)(colonists >> 16), src_id, 0, 0, 0);
-      if (src_owner != owner)
-        send_message(src_owner, 0xed, src_id, fleet_id, (uint16_t)colonists, (uint16_t)(colonists >> 16), src_id, 0, 0, 0);
-    } else if (minerals != 0) {
-      send_message(owner, MSG_CARGO_LEFT_AT_GATE_maybe, (uint16_t)(fleet_id | 0x8000), fleet_id, (uint16_t)minerals, (uint16_t)(minerals >> 16), src_id, 0, 0, 0);
-      if (src_owner != owner)
-        send_message(src_owner, MSG_CARGO_LEFT_AT_GATE_maybe, src_id, fleet_id, (uint16_t)minerals, (uint16_t)(minerals >> 16), src_id, 0, 0, 0);
-    }
+    unload_at_stargate(fleet, start);
   }
-  /* the jump */
-  const uint16_t distance = (uint16_t)fp80_to_i32_ftol(fp80_from_f64(points_distance(wp0->x | ((uint32_t)wp0->y << 16), target)));
-  {
-    const uint16_t a[5] = {foff, fseg, src_gate, dest_gate, distance};
-    if ((uint16_t)far_call(16, 0x0962, a, 5) == 0) return false;
-  }
-  FLEET(fseg, foff)->flags = (uint8_t)(FLEET(fseg, foff)->flags & 0xdf);
-  {
-    const uint16_t a[2] = {foff, fseg};
-    (void)far_call(16, 0x133e, a, 2);
-  }
+  const uint16_t distance = (uint16_t)to_int(fp80_from_f64(points_distance(waypoint_xy(here), target)));
+  if (CALL16(apply_stargate_losses, ARG32(at), own_gates ? gate_there : gate_here, gate_there, distance) == 0) return false;
+  fleet->flags &= (uint8_t)~FLEET_FLAG_STAYED;
+  CALL(freeze_waypoints_aimed_at_fleet, ARG32(at));
   return true;
 }
 
-/* A fleet whose second waypoint has warp 10 risks its ships: every ship of a design whose engine is not one of the safe ones (items 7, 8, 9,
- * 14 and 15) is lost with a chance of 1 in 10. A fleet that loses them all is gone (flag 4), else the lost ships are removed (10:0x6c1c).
- * Returns false when the whole fleet is lost. */
-static bool fleet_jumps_at_warp_10(uint16_t fseg, uint16_t foff)
+/* At warp 10 one ship in ten is lost, but not those with an engine made for it. False = the whole fleet is lost. */
+static bool survives_warp_10(struct Fleet *fleet)
 {
-  const uint16_t owner = FLEET(fseg, foff)->owner;
-  const uint32_t designs = player_designs(owner);
-  memcpy(&FLEET_COPY2, FLEET(fseg, foff), sizeof(struct Fleet));
+  enum { ITEM_INTERSPACE_10 = 7, ITEM_TRANS_STAR_10 = 9, ITEM_MIZER_SCOOP = 14 };
+  enum { FLEET_DESTROYED = 225, ONE_SHIP_LOST = 223, SHIPS_LOST = 224 };
+  const uint32_t designs = player_designs(fleet->owner);
+  struct Fleet *left = &BP_LOCAL(struct Fleet, JUMPING_FLEET_AT), *lost = &BP_LOCAL(struct Fleet, LOST_SHIPS_AT);
+  *left = *fleet;
+  memset(lost, 0, sizeof *lost);
   bool all_lost = true;
-  int16_t lost_total = 0;
-  memset(&FLEET_LOST2, 0, sizeof(struct Fleet));
-  for (uint16_t slot = 0; (int16_t)slot < FLEET_DESIGN_SLOTS; slot++) {
-    if (FLEET_COPY2.ship_count[slot] != 0) {
+  int16_t lost_ships = 0;
+  for (uint16_t slot = 0; slot < FLEET_DESIGN_SLOTS; slot++) {
+    if (left->ship_count[slot] != 0) {
       const uint8_t engine = design_of(designs, slot)->slots[0].item;
-      if (engine != 7 && engine != 9 && engine != 0xe && engine != 0xf && engine != 8) {
-        int16_t lost = 0;
-        for (uint16_t n = FLEET_COPY2.ship_count[slot]; n != 0; n--)
-          if (rand_below(10) == 0) lost++;
-        if (lost > 0) {
-          lost_total = (int16_t)(lost_total + lost);
-          FLEET_COPY2.ship_count[slot] = (uint16_t)(FLEET_COPY2.ship_count[slot] - lost);
-          FLEET_LOST2.ship_count[slot] = (uint16_t)lost;
-        }
+      const bool is_safe = engine == ITEM_INTERSPACE_10 || engine == ITEM_ENIGMA_PULSAR || engine == ITEM_TRANS_STAR_10 || engine == ITEM_MIZER_SCOOP || engine == ITEM_GALAXY_SCOOP;
+      for (uint16_t n = is_safe ? 0 : fleet->ship_count[slot]; n != 0; n--) {
+        if (rand_below(10) != 0) continue;
+        lost_ships++;
+        left->ship_count[slot]--;
+        lost->ship_count[slot]++;
       }
     }
-    if ((int16_t)FLEET_COPY2.ship_count[slot] > 0) all_lost = false;
+    if (fleet_ships(left, slot) > 0) all_lost = false;
   }
   if (all_lost) {
-    FLEET(fseg, foff)->flags |= FLEET_FLAG_EMPTY;
-    fleet_message2(owner, MSG_HYPER_ALL_LOST_maybe, FLEET(fseg, foff)->id, FLEET(fseg, foff)->id, 0);
+    fleet->flags |= FLEET_FLAG_EMPTY;
+    fleet_message2(fleet->owner, FLEET_DESTROYED, fleet->id, fleet->id, 0);
     return false;
   }
-  if (lost_total > 0) {
-    FLEET_LOST2.owner = FLEET_COPY2.owner;
-    FLEET_LOST2.flags |= FLEET_FLAG_EMPTY;
-    FLEET_LOST2.version = 7;
-    (void)CALL(split_fleet_buffers_maybe, (uint16_t)(rt_bp - 0x16c), (uint16_t)(rt_bp - 0xf0));
-    memcpy(FLEET(fseg, foff), &FLEET_COPY2, sizeof(struct Fleet));
-    if (lost_total == 1) fleet_message2(owner, MSG_HYPER_ONE_LOST_maybe, FLEET(fseg, foff)->id, FLEET(fseg, foff)->id, 0);
-    else fleet_message2(owner, MSG_HYPER_SOME_LOST_maybe, FLEET(fseg, foff)->id, (uint16_t)lost_total, FLEET(fseg, foff)->id);
+  if (lost_ships > 0) {
+    lost->owner = left->owner;
+    lost->flags |= FLEET_FLAG_EMPTY;
+    lost->version = MADE_BY_VERSION;
+    CALL(split_fleet_buffers_maybe, bp_near(JUMPING_FLEET_AT), bp_near(LOST_SHIPS_AT));
+    *fleet = *left;
+    if (lost_ships == 1) fleet_message2(fleet->owner, ONE_SHIP_LOST, fleet->id, fleet->id, 0);
+    else fleet_message2(fleet->owner, SHIPS_LOST, fleet->id, (uint16_t)lost_ships, fleet->id);
   }
   return true;
 }
 
-
-/* The low byte of Player.turn_flags (DS:0x5ab8 + 0xc0 * player): bit 2 marks the computer players that 22:0x1f18 staggers. */
-static inline uint8_t player_flags_byte(uint16_t player)
+/* Engines that radiate kill colonists, unless the race likes radiation of 85 and more. */
+static void radiation_kills_colonists(struct Fleet *fleet)
 {
-  return (uint8_t)FAR_REC(struct Player, MEM_SEL_DGROUP, (uint16_t)(DS_PLAYERS + (uint16_t)(player * sizeof(struct Player))))->turn_flags;
+  enum { RADIATION = 2, TOLERABLE = 85, KILLED_BY_RADIATION = 116 };
+  const struct Player *race = player_row(fleet->owner);
+  const int16_t sum = (int16_t)(race->env_high[RADIATION] + race->env_low[RADIATION]);
+  if (sum >= 2 * TOLERABLE || race->env_high[RADIATION] == -1) return;
+  const int32_t percent = (TOLERABLE + 1 - sum / 2) >> 1, colonists = (int32_t)fleet->cargo[CARGO_COLONISTS];
+  int32_t dead = mul32(colonists, percent) / 100;
+  if (dead < 1) dead = 1;
+  if (colonists < dead) dead = colonists;
+  fleet_message2(fleet->owner, KILLED_BY_RADIATION, fleet->id, (uint16_t)dead, fleet->id);
+  fleet->cargo[CARGO_COLONISTS] -= (uint32_t)dead;
 }
-/* Signed bytes of a player record at +0x15 and +0x18 (struct Player lists them as padding): 22:0x1f18 sums them for the colonists that die
- * on a long trip. */
-static inline int8_t player_travel_byte_maybe(uint16_t player, uint16_t off)
+/* Colonists of an alternate reality race die in space: three percent a year. */
+static void travel_kills_colonists(struct Fleet *fleet)
 {
-  return (int8_t)drd8((uint16_t)(DS_PLAYERS + (uint16_t)(player * sizeof(struct Player)) + off));
-}
-
-/* The colonists that die on the trip (DS:0x790 bit 6 set, first two passes): the rate comes from two bytes of the player record, the loss
- * is that percent of the colonists, at least 1 and at most all of them. */
-static void colonists_die_travelling(uint16_t fseg, uint16_t foff)
-{
-  const uint16_t owner = FLEET(fseg, foff)->owner;
-  const int16_t sum = (int16_t)(player_travel_byte_maybe(owner, 0x18) + player_travel_byte_maybe(owner, 0x15));
-  if (sum >= 0xaa) return;
-  if ((uint8_t)player_travel_byte_maybe(owner, 0x18) == 0xff) return;
-  const int16_t average = (int16_t)(sum / 2);
-  const int16_t rate = (int16_t)((int16_t)(0x56 - average) >> 1);
-  const int32_t colonists = (int32_t)fleet_colonists(fseg, foff);
-  int32_t loss = (int32_t)((uint32_t)colonists * (uint32_t)(int32_t)rate) / 100;
-  if (loss < 1) loss = 1;
-  if (colonists < loss) loss = colonists;
-  fleet_message2(owner, MSG_COLONISTS_LOST_TRAVELLING_maybe, FLEET(fseg, foff)->id, (uint16_t)loss, FLEET(fseg, foff)->id);
-  FLEET(fseg, foff)->cargo[3] -= (uint32_t)loss;
+  enum { SAFE = 10, KILLED_BY_WARP = 193 };
+  const int32_t colonists = (int32_t)fleet->cargo[CARGO_COLONISTS];
+  if (colonists <= SAFE || player_race(fleet->owner) != PRIMARY_TRAIT_ALTERNATE_REALITY) return;
+  const int32_t dead = mul32(add32(colonists, SAFE + 1), 3) / 100;
+  if (dead <= 0) return;
+  fleet->cargo[CARGO_COLONISTS] -= (uint32_t)dead;
+  send_message(fleet->owner, KILLED_BY_WARP, (uint16_t)(fleet->id | FLEET_SUBJECT_FLAG), ARG32((uint32_t)dead), fleet->id, 0, 0, 0, 0);
 }
 
-/* One fleet in one pass of 22:0x1f18. */
-/* The stack slot BP-0x56 of move_fleets: whether the fleet before had enough fuel. It is read before it is written for a stargate
- * fleet or the first fleet, so it stays a frame slot and the first read sees what the stack held. */
-#define ENOUGH_FUEL_KEPT L16(-0x56)
-static void move_one_fleet(uint32_t fleet, uint16_t pass, bool *all_done)
+/* Can the fleet move at all this turn? The fleets of a player with a bad serial number refuse now and then; cheap engines may fail above warp 6. */
+static bool fleet_starts(const struct Fleet *fleet, const struct Waypoint *goal, uint16_t pass)
 {
-  const uint16_t fseg = FP_SEG(fleet), foff = FP_OFF(fleet);
-  const uint16_t owner = FLEET(fseg, foff)->owner;
-  const uint16_t fleet_id = FLEET(fseg, foff)->id;
-  if (pass == 0) {
-    wr32(fseg, (uint16_t)(foff + 0x74), 0);
-    FLEET(fseg, foff)->flags |= FLEET_FLAG_TO_MOVE_maybe;
-  }
-  if ((FLEET(fseg, foff)->flags & FLEET_FLAG_EMPTY) != 0) return;
-  if ((int16_t)pass > 0 && (FLEET(fseg, foff)->flags & FLEET_FLAG_HANDLED_maybe) != 0) return;
-  FLEET(fseg, foff)->flags |= FLEET_FLAG_HANDLED_maybe;
-  /* a fleet that is at a task of waypoint 0 (1 or 6) or has no second waypoint with a warp does not move */
-  struct Waypoint *wp0 = fleet_waypoint(fseg, foff, 0);
-  if (waypoint_task(wp0) == 1 || waypoint_task(wp0) == 6) return;
-  if ((int16_t)FLEET(fseg, foff)->waypoint_count <= 1) return;
-  struct Waypoint *wp1 = fleet_waypoint(fseg, foff, 1);
-  if ((wp1->flags & 0xf0) == 0) return;
-  /* computer players: staggered by turn, and now and then idle */
-  if ((player_flags_byte(owner) & 4) != 0) {
-    if (g_current_turn > 10 && (uint8_t)(owner & 7) == (uint8_t)(g_current_turn & 7)) return;
+  enum { REFUSES_TO_MOVE = 258, ENGINES_FAIL = 242 };
+  if ((player_row(fleet->owner)->turn_flags & KEY_PROBLEM) != 0) {
+    if (fleets_on_strike(fleet->owner)) return false;
     if (rand_below(4) == 0) {
-      send_message2(owner, MSG_FLEET_IDLE_maybe, 0xfffb, fleet_id, 0);
-      return;
+      send_message2(fleet->owner, REFUSES_TO_MOVE, MSG_SUBJECT_PLAYERS, fleet->id, 0);
+      return false;
     }
   }
-  /* the engines may fail at warp 7 and more */
-  if (pass == 0 && (wp1->flags & 0xf0) > 0x60 && (wp1->flags & 0xf0) != 0xb0 && player_trait(owner, 8) && rand_below(10) == 0) {
-    fleet_message2(owner, MSG_ENGINES_FAIL_maybe, fleet_id, fleet_id, 0);
-    return;
+  if (pass == 0 && waypoint_warp(goal) > 6 && waypoint_warp(goal) != STARGATE_WARP && player_trait(fleet->owner, RACE_TRAIT_CHEAP_ENGINES) && rand_below(10) == 0) {
+    fleet_message2(fleet->owner, ENGINES_FAIL, fleet->id, fleet->id, 0);
+    return false;
   }
-
-  uint32_t start;
-  uint32_t target;
-  int32_t move_left = 0;   /* the distance the fleet moves in this pass */
-  bool arrives;
-  bool out_of_fuel = false; /* the move was slowed down because the fuel is short */
-  if ((wp1->flags & 0xf0) >= 0xb0) { /* a stargate */
-    if (!fleet_enters_stargate(fseg, foff, wp0, wp1)) return;
-    target = wp1->x | ((uint32_t)wp1->y << 16);
-    arrives = true;
-    (void)start;
+  return true;
+}
+/* Note the direction of a move, and its warp. */
+static void note_heading(struct Fleet *fleet, int16_t dx, int16_t dy, uint16_t warp)
+{
+  enum { MIDDLE = 127, HAS_MOVED = 16 };
+  if (dx == 0 && dy == 0) return;
+  while (abs16(dx) > MIDDLE || abs16(dy) > MIDDLE) {
+    dx /= 2;
+    dy /= 2;
+  }
+  fleet->heading[0] = (uint8_t)(dx + MIDDLE);
+  fleet->heading[1] = (uint8_t)(dy + MIDDLE);
+  fleet->last_move = (uint8_t)((fleet->last_move & 0xe0) | HAS_MOVED | warp);
+}
+/* A fleet without fuel goes on at the fastest warp that takes none. */
+static void slow_down(uint32_t at, struct Waypoint *goal)
+{
+  enum { SLOWER = 139, NO_FUEL = 39 };
+  const struct Fleet *fleet = FAR_AT(struct Fleet, at);
+  uint16_t warp = 0;
+  do {
+    warp++;
+  } while (fleet_fuel_figure(at, warp, ANY_DISTANCE, FUEL_NEEDED) == 0 && warp < 10);
+  if (warp > 1) {
+    goal->flags = (uint16_t)((goal->flags & ~WAYPOINT_WARP_MASK) | (warp - 1) << WAYPOINT_WARP_SHIFT);
+    fleet_message2(fleet->owner, SLOWER, fleet->id, fleet->id, (uint16_t)(warp - 1));
   } else {
-    start = FLEET(fseg, foff)->xy;
-    if ((int16_t)pass > 0 && (wp1->flags & 0x2000) == 0) { /* it follows a fleet: its waypoint is that fleet's position */
-      const uint32_t followed = fleet_followed_maybe(fseg, foff);
-      wp1->x = FLEET(FP_SEG(followed), FP_OFF(followed))->x;
-      wp1->y = FLEET(FP_SEG(followed), FP_OFF(followed))->y;
-    }
-    target = wp1->x | ((uint32_t)wp1->y << 16);
-    int32_t fuel_cap = (int32_t)fleet_fuel_figure(fleet, 0xffff, 0xffffffffu, 1); /* the most it may move with its fuel */
-    const int32_t fuel_needed = (int32_t)fleet_fuel_figure(fleet, 0xffff, 0xffffffffu, 0);
-    const bool enough_fuel = (int32_t)FLEET(fseg, foff)->fuel >= fuel_needed;
-    ENOUGH_FUEL_KEPT = enough_fuel ? 1 : 0;
-    if (enough_fuel) {
-      const int32_t warp_range = (int32_t)(waypoint_warp(wp1) * waypoint_warp(wp1));
-      if (warp_range >= fuel_cap) fuel_cap = warp_range;
-    }
-    if (pass == 0) {
-      /* race 8: colonists die off */
-      if ((int32_t)fleet_colonists(fseg, foff) > 10 && player_race(owner) == 8) {
-        const int32_t decay = (int32_t)((uint32_t)((int32_t)fleet_colonists(fseg, foff) + 11) * 3u) / 100;
-        if (decay > 0) {
-          FLEET(fseg, foff)->cargo[3] -= (uint32_t)decay;
-          send_message(owner, MSG_COLONISTS_DECAY_maybe, (uint16_t)(fleet_id | 0x8000), (uint16_t)decay, (uint16_t)((uint32_t)decay >> 16), fleet_id, 0, 0, 0, 0);
-        }
-      }
-      if ((wp1->flags & 0xf0) == 0xa0 && !fleet_jumps_at_warp_10(fseg, foff)) return;
-      move_left = (int32_t)(waypoint_warp(wp1) * waypoint_warp(wp1));
-      if (waypoint_target_kind(wp1) == 2) { /* it follows a fleet: wait for it to move first */
-        const uint32_t followed = fleet_by_id(wp1->target_id);
-        set_fleet_followed_maybe(fseg, foff, followed);
-        if (followed != 0) {
-          *all_done = false;
-          FLEET(fseg, foff)->flags = (uint8_t)(FLEET(fseg, foff)->flags & 0xf7);
-          set_fleet_step_left(fseg, foff, (uint16_t)move_left);
-          set_fleet_step_done(fseg, foff, 0);
-          set_fleet_fuel_used_maybe(fseg, foff, 0);
-          return;
-        }
-      }
-    } else {
-      const uint32_t followed = fleet_followed_maybe(fseg, foff);
-      int16_t share;
-      if ((FLEET(FP_SEG(followed), FP_OFF(followed))->flags & FLEET_FLAG_HANDLED_maybe) != 0) {
-        share = (int16_t)fleet_step_left(fseg, foff);
-      } else {
-        share = (int16_t)((int16_t)(fleet_step_left(fseg, foff) + fleet_step_done(fseg, foff) + 4) / 5);
-        if (share > (int16_t)fleet_step_left(fseg, foff)) share = (int16_t)fleet_step_left(fseg, foff);
-      }
-      move_left = share;
-      fuel_cap -= (int16_t)fleet_step_done(fseg, foff);
-      if ((int16_t)((uint32_t)fuel_cap >> 16) < 0) fuel_cap = 0;
-    }
-    const double distance = points_distance(start, target);
-    {
-      const int32_t whole = (int32_t)(int16_t)(uint16_t)fp80_to_i32_ftol(fp80_add(fp80_from_f64(ds_double(0x1fb8)), fp80_from_f64(distance)));
-      if (whole <= move_left) move_left = whole;
-    }
-    int32_t fuel_used;
-    if (move_left > fuel_cap) { /* not enough fuel for the whole move */
-      FLEET(fseg, foff)->fuel = 0;
-      fuel_used = 1;
-      move_left = fuel_cap;
-    } else {
-      if ((int16_t)pass > 0) {
-        FLEET(fseg, foff)->fuel += fleet_fuel_used_maybe(fseg, foff);
-        move_left += (int16_t)fleet_step_done(fseg, foff);
-      }
-      fuel_used = (int32_t)fleet_fuel_figure(fleet, 0xffff, (uint32_t)move_left, 0);
-      if ((int16_t)pass > 0) {
-        set_fleet_fuel_used_maybe(fseg, foff, (uint32_t)fuel_used);
-        move_left -= (int16_t)fleet_step_done(fseg, foff);
-      }
-      FLEET(fseg, foff)->fuel = (uint32_t)(FLEET(fseg, foff)->fuel - (uint32_t)fuel_used);
-      if ((int16_t)(FLEET(fseg, foff)->fuel >> 16) < 0) FLEET(fseg, foff)->fuel = 0;
-    }
-    if (FLEET(fseg, foff)->fuel == 0 && fuel_used > 0) {
-      /* out of fuel: unless it is still before the end of the waypoint and has some range, slow down to the warp that needs none */
-      uint32_t c0, c2, c3;
-      fp_cmp(fp80_sub(fp80_from_i32(move_left), fp80_from_f64(ds_double(0x1fc0))), fp80_from_f64(distance), &c0, &c2, &c3);
-      const bool beyond = !(c0 != 0 || c3 != 0);
-      if (!(beyond && fuel_cap != 0) && !enough_fuel) {
-        uint16_t warp = 0;
-        do {
-          warp++;
-        } while (fleet_fuel_figure(fleet, warp, 0xffffffffu, 0) == 0 && (int16_t)warp < 10);
-        if ((int16_t)warp > 1) {
-          wp1->flags = (uint16_t)(wp1->flags ^ ((wp1->flags ^ (uint16_t)((warp - 1) << 4)) & 0xf0));
-          fleet_message2(owner, MSG_OUT_OF_FUEL_SLOWED_maybe, fleet_id, fleet_id, (uint16_t)(warp - 1));
-        } else {
-          fleet_message2(owner, MSG_OUT_OF_FUEL_STOPPED_maybe, fleet_id, fleet_id, 0);
-        }
-        out_of_fuel = true;
-      }
-    }
-    if (fuel_cap == 0) return;
-    FLEET(fseg, foff)->flags = (uint8_t)(FLEET(fseg, foff)->flags & 0xdf);
-    int16_t dx = (int16_t)((uint16_t)target - (uint16_t)start), dy = (int16_t)((uint16_t)(target >> 16) - (uint16_t)(start >> 16));
-    if (dx != 0 || dy != 0) { /* the heading of the move */
-      set_fleet_move_state(fseg, foff, (uint8_t)(fleet_move_state(fseg, foff) | 0x10));
-      for (;;) {
-        const int16_t adx = (int16_t)(dx < 0 ? -dx : dx), ady = (int16_t)(dy < 0 ? -dy : dy);
-        if (adx <= 0x7f && ady <= 0x7f) break;
-        dx = (int16_t)(dx / 2);
-        dy = (int16_t)(dy / 2);
-      }
-      wr16(fseg, (uint16_t)(foff + 0x74), (uint16_t)(((uint8_t)(dy + 0x7f) << 8) | (uint8_t)(dx + 0x7f)));
-      set_fleet_move_state(fseg, foff, (uint8_t)((fleet_move_state(fseg, foff) & 0xf0) | ((wp1->flags >> 4) & 0xf)));
-    }
-    const int32_t reach = fp80_to_i32_ftol(fp80_sub(fp80_from_f64(distance), fp80_from_f64(ds_double(0x1fc8)))); /* the distance, less one */
-    RANGE_OUT_WORD = reach <= move_left ? (uint16_t)reach : (uint16_t)move_left;
-    bool skip_scoop = false;
-    if ((wp1->flags & 0xf0) < 0xb0) {
-      const uint16_t a[5] = {foff, fseg, (uint16_t)(rt_bp - 0x2a), 0, 0};
-      if ((uint16_t)far_call(22, 0x30b6, a, 5) == 0) { /* hit by a minefield */
-        set_fleet_step_left(fseg, foff, 0);
-        if ((FLEET(fseg, foff)->flags & FLEET_FLAG_EMPTY) != 0) return;
-        if ((int32_t)(int16_t)RANGE_OUT_WORD < reach) move_left = (int32_t)(int16_t)RANGE_OUT_WORD;
-        skip_scoop = true;
-      }
-    }
-    if (!skip_scoop && !out_of_fuel) {
-      /* a ram scoop makes fuel on the way */
-      if ((int32_t)CALL(fleet_fuel_room, foff, fseg) > 0) {
-        const int32_t length = reach > move_left ? move_left : reach;
-        const uint32_t made = (uint32_t)CALL(fleet_hull_term_total_maybe, foff, fseg, waypoint_warp(wp1), (uint16_t)length, (uint16_t)((uint32_t)length >> 16));
-        if ((int32_t)made > 0) {
-          (void)CALL(change_cargo, 2, fleet_id, 4, (uint16_t)made, (uint16_t)(made >> 16), 0);
-          const uint16_t shown = (int32_t)made > 0x7ef4 ? 0x7ef4 : (uint16_t)made;
-          fleet_message2(owner, MSG_FUEL_USE_maybe, fleet_id, fleet_id, shown);
-        }
-      }
-    }
-    arrives = !(reach >= move_left && reach > 0);
-    if (!arrives) { /* a partial move along the course */
-      const double bias_x = ds_double((int16_t)(uint16_t)target <= (int16_t)(uint16_t)start ? 0x1fa0 : 0x1f98);
-      const double bias_y = ds_double((int16_t)(uint16_t)(target >> 16) <= (int16_t)(uint16_t)(start >> 16) ? 0x1fa0 : 0x1f98);
-      if (ds_double(0x1fa8) < distance || !(ds_double(0x1fb0) <= distance)) {
-        const double ratio = fp80_to_f64(fp80_div(fp80_from_i32(move_left), fp80_from_f64(distance)));
-        const int16_t move_x = (int16_t)((uint16_t)target - (uint16_t)start), move_y = (int16_t)((uint16_t)(target >> 16) - (uint16_t)(start >> 16));
-        FLEET(fseg, foff)->x = (uint16_t)((uint16_t)fp80_to_i32_ftol(fp80_add(fp80_mul(fp80_from_i16(move_x), fp80_from_f64(ratio)), fp80_from_f64(bias_x))) + (uint16_t)start);
-        FLEET(fseg, foff)->y = (uint16_t)((uint16_t)fp80_to_i32_ftol(fp80_add(fp80_mul(fp80_from_i16(move_y), fp80_from_f64(ratio)), fp80_from_f64(bias_y))) + (uint16_t)(start >> 16));
-        FLEET(fseg, foff)->planet_id = 0xffff;
-      }
-      if ((int16_t)pass > 0 && (int16_t)fleet_step_left(fseg, foff) > 0) {
-        set_fleet_step_done(fseg, foff, (uint16_t)(fleet_step_done(fseg, foff) + (uint16_t)move_left));
-        set_fleet_step_left(fseg, foff, (uint16_t)(fleet_step_left(fseg, foff) - (uint16_t)move_left));
-        if ((int16_t)fleet_step_left(fseg, foff) > 0 && !out_of_fuel) {
-          *all_done = false;
-          FLEET(fseg, foff)->flags = (uint8_t)(FLEET(fseg, foff)->flags & 0xf7);
-        }
-      }
-    }
+    fleet_message2(fleet->owner, NO_FUEL, fleet->id, fleet->id, 0);
   }
-  if (arrives) { /* at the waypoint */
-    FLEET(fseg, foff)->xy = target;
-    FLEET(fseg, foff)->planet_id = waypoint_target_kind(wp1) == 1 ? wp1->target_id : 0xffff;
-    if ((int16_t)pass > 0) {
-      const uint32_t followed = fleet_followed_maybe(fseg, foff);
-      FLEET(FP_SEG(followed), FP_OFF(followed))->flags |= FLEET_FLAG_HANDLED_maybe;
-    }
-  }
-  /* colonists die on long trips */
-  if ((g_ui_flags_a_maybe & 0x40) != 0 && (int32_t)fleet_colonists(fseg, foff) > 0 && (int16_t)pass <= 1) colonists_die_travelling(fseg, foff);
-  /* a fleet that gets to the mouth of a wormhole comes out at its other end */
-  if (FLEET(fseg, foff)->xy == (wp1->x | ((uint32_t)wp1->y << 16)) && waypoint_target_kind(wp1) == 8) {
-    const uint32_t hole = map_object_by_id(wp1->target_id);
-    if (hole != 0 && map_object_kind(FAR_REC(struct MapObject, FP_SEG(hole), FP_OFF(hole))->owner_kind_bits) == 0x40) {
-      const uint16_t seen = (uint16_t)(1u << (owner & 0x1f));
-      const uint32_t other = map_object_by_id(object_word_at(FP_SEG(hole), FP_OFF(hole), 0xc));
-      {
-        const uint16_t a[2] = {foff, fseg};
-        (void)far_call(16, 0x133e, a, 2);
-      }
-      set_object_word_at(FP_SEG(hole), FP_OFF(hole), 0xa, (uint16_t)(object_word_at(FP_SEG(hole), FP_OFF(hole), 0xa) | seen));
-      set_object_word_at(FP_SEG(other), FP_OFF(other), 0xa, (uint16_t)(object_word_at(FP_SEG(other), FP_OFF(other), 0xa) | seen));
-      set_object_word_at(FP_SEG(other), FP_OFF(other), 8, (uint16_t)(object_word_at(FP_SEG(other), FP_OFF(other), 8) | seen));
-      FLEET(fseg, foff)->xy = FAR_REC(struct MapObject, FP_SEG(other), FP_OFF(other))->xy;
-      wp1->x = (uint16_t)FAR_REC(struct MapObject, FP_SEG(other), FP_OFF(other))->xy;
-      wp1->y = (uint16_t)(FAR_REC(struct MapObject, FP_SEG(other), FP_OFF(other))->xy >> 16);
-    }
-  }
-  /* a fleet in deep space may be at a planet */
-  if (FLEET(fseg, foff)->planet_id == 0xffff) {
-    const uint16_t a[4] = {(uint16_t)FLEET(fseg, foff)->xy, (uint16_t)(FLEET(fseg, foff)->xy >> 16), 0x81, (uint16_t)(rt_bp - 0x14)};
-    if ((uint16_t)far_call(7, 0x294e, a, 4) != 0) FLEET(fseg, foff)->planet_id = PLANET_SEARCH_PLANET;
-  }
-  /* waypoint 0 is now the fleet's place */
-  wp0->x = (uint16_t)FLEET(fseg, foff)->xy;
-  wp0->y = (uint16_t)(FLEET(fseg, foff)->xy >> 16);
-  wp0->target_id = FLEET(fseg, foff)->planet_id;
-  wp0->flags = (uint16_t)((wp0->flags & 0xf0ff) | ((FLEET(fseg, foff)->planet_id == 0xffff ? 4 : 1) << 8));
-  if (ENOUGH_FUEL_KEPT == 0) return;
-  /* a fleet that has less fuel than the trip needs is refuelled up to that (at most its tanks) */
-  const int32_t needed = (int32_t)fleet_fuel_figure(fleet, 0xffff, 0xffffffffu, 0);
-  if ((int32_t)FLEET(fseg, foff)->fuel >= needed) return;
-  const int32_t tank = (int32_t)fleet_max_fuel(fleet);
-  FLEET(fseg, foff)->fuel = tank > needed ? (uint32_t)needed : (uint32_t)fleet_max_fuel(fleet);
+}
+static void scoop_fuel(uint32_t at, uint16_t warp, int32_t distance)
+{
+  enum { MOST_SHOWN = 32500, SCOOPS_MADE_FUEL = 243 };
+  const struct Fleet *fleet = FAR_AT(struct Fleet, at);
+  if ((int32_t)CALL(fleet_fuel_room, ARG32(at)) <= 0) return;
+  const int32_t made = (int32_t)CALL(fleet_fuel_made, ARG32(at), warp, ARG32((uint32_t)distance));
+  if (made <= 0) return;
+  CALL(change_cargo, OBJECT_FLEET, fleet->id, CARGO_FUEL, ARG32((uint32_t)made), 0);
+  fleet_message2(fleet->owner, SCOOPS_MADE_FUEL, fleet->id, fleet->id, (uint16_t)(made > MOST_SHOWN ? MOST_SHOWN : made));
 }
 
-/* move_fleets: move every fleet along its course for the turn.
- * 22:0x1f18 FUN_10a8_1f18, FAR CDECL (no argument), 4510 bytes (ENTER 0x16c,0; PUSH DI; PUSH SI), x87.
- * Walks the fleet pointer array in passes (a fleet that has more distance to cover than one step is revisited, up to 11 passes).
- * A fleet with at least two waypoints whose second waypoint has a warp speed gets: the engine-failure and stargate
- * checks (10:0x6312 fuel use, 7:0x0af8 / 7:0x4bde stargate lookups, rolls of 8:0x8730), the distance it can cover at
- * its warp (squares of the warp, ftol 34:0x0de6, sqrt 34:0x0d68), the new position written to the fleet (x, y at +8,
- * +0xA), its fuel at +0x5C reduced, the mines on the way (22:0x30b6 fleet_hits_minefield), the arrival at the
- * waypoint, and the messages 6:0x7344 / 6:0x7328 (ids 0xf2, 0x102, 0xc1, ...). At the end the waypoint lists are updated (16:0x1060). */
+/* What became of a fleet on its way through space. */
+enum Travel { TRAVEL_STOPS /* nothing more to do for it */, TRAVEL_GOES_ON, TRAVEL_ARRIVES };
+/* One fleet moves through space. One that follows another fleet waits for it: it moves in the later passes, a fifth of its way at a time until the other one has
+ * done its move. */
+static enum Travel travel(uint32_t at, uint16_t pass, struct Waypoint *goal, bool *all_done)
+{
+  struct Fleet *fleet = FAR_AT(struct Fleet, at);
+  const struct Fleet *followed = pass > 0 ? FAR_AT(struct Fleet, fleet->next) : NULL; /* in the first pass there is something else in it */
+  const uint32_t start = fleet->xy;
+  if (pass > 0 && (goal->flags & WAYPOINT_KEEPS_PLACE) == 0) set_waypoint_xy(goal, followed->xy);
+  const uint32_t target = waypoint_xy(goal);
+  const int16_t warp = (int16_t)waypoint_warp(goal), year = (int16_t)(warp * warp);
+  int32_t range = fleet_fuel_figure(at, ITS_WARP, ANY_DISTANCE, RANGE_WITH_FUEL);
+  const bool enough_fuel = (int32_t)fleet->fuel >= fleet_fuel_figure(at, ITS_WARP, ANY_DISTANCE, FUEL_NEEDED);
+  BP_LOCAL(uint16_ua, ENOUGH_FUEL_AT) = enough_fuel;
+  if (enough_fuel && year >= range) range = year;
+  int32_t move = year;
+  if (pass == 0) {
+    travel_kills_colonists(fleet);
+    if (warp == WARP_WITH_DANGER && !survives_warp_10(fleet)) return TRAVEL_STOPS;
+    if (waypoint_target_kind(goal) == OBJECT_FLEET) {
+      fleet->next = fleet_by_id(goal->target_id);
+      if (fleet->next != 0) {
+        *all_done = false;
+        fleet->flags &= (uint8_t)~FLEET_FLAG_HANDLED;
+        fleet->chase_left = (uint16_t)year;
+        fleet->chase_done = 0;
+        fleet->chase_fuel = 0;
+        return TRAVEL_STOPS;
+      }
+    }
+  } else {
+    const int16_t left = (int16_t)fleet->chase_left, fifth = (int16_t)((int16_t)(left + fleet->chase_done + 4) / 5);
+    move = (followed->flags & FLEET_FLAG_HANDLED) != 0 || fifth > left ? left : fifth;
+    range -= (int16_t)fleet->chase_done;
+    if (range < 0) range = 0;
+  }
+  const double distance = points_distance(start, target);
+  const int32_t whole_distance = to_int(fp80_add(fp80_from_f64(0.9999), fp80_from_f64(distance)));
+  if (whole_distance <= move) move = whole_distance;
+  int32_t fuel_used = 1;
+  if (move > range) {
+    fleet->fuel = 0;
+    move = range;
+  } else {
+    if (pass > 0) fleet->fuel += fleet->chase_fuel; /* the fuel is worked out for the whole way again */
+    const int32_t before = pass > 0 ? (int16_t)fleet->chase_done : 0;
+    fuel_used = fleet_fuel_figure(at, ITS_WARP, move + before, FUEL_NEEDED);
+    if (pass > 0) fleet->chase_fuel = (uint32_t)fuel_used;
+    fleet->fuel -= (uint32_t)fuel_used;
+    if ((int32_t)fleet->fuel < 0) fleet->fuel = 0;
+  }
+  bool out_of_fuel = false;
+  if (fleet->fuel == 0 && fuel_used > 0 && !enough_fuel) {
+    const bool gets_there = extF80_lt(fp80_from_f64(distance), fp80_sub(fp80_from_i32(move), fp80_from_f64(-0.99999)));
+    if (!gets_there || range == 0) {
+      slow_down(at, goal);
+      out_of_fuel = true;
+    }
+  }
+  if (range == 0) return TRAVEL_STOPS;
+  fleet->flags &= (uint8_t)~FLEET_FLAG_STAYED;
+  const int16_t dx = diff16((uint16_t)target, (uint16_t)start), dy = diff16((uint16_t)(target >> 16), (uint16_t)(start >> 16));
+  note_heading(fleet, dx, dy, waypoint_warp(goal));
+  const int32_t to_go = fp80_to_i32_ftol(fp80_sub(fp80_from_f64(distance), fp80_from_f64(0.99999)));
+  BP_LOCAL(int16_ua, DISTANCE_AT) = (int16_t)(to_go <= move ? to_go : move);
+  if (CALL16(fleet_hits_minefield, ARG32(at), bp_near(DISTANCE_AT), 0, 0) == 0) {
+    fleet->chase_left = 0;
+    if ((fleet->flags & FLEET_FLAG_EMPTY) != 0) return TRAVEL_STOPS;
+    if (BP_LOCAL(int16_ua, DISTANCE_AT) < to_go) move = BP_LOCAL(int16_ua, DISTANCE_AT);
+  } else if (!out_of_fuel) {
+    scoop_fuel(at, waypoint_warp(goal), to_go > move ? move : to_go);
+  }
+  if (to_go < move || to_go <= 0) return TRAVEL_ARRIVES;
+  fleet->xy = step_toward(start, target, fp80_from_f64(fp80_to_f64(fp80_div(fp80_from_i32(move), fp80_from_f64(distance)))));
+  fleet->planet_id = PLANET_NONE;
+  if (pass > 0 && (int16_t)fleet->chase_left > 0) {
+    fleet->chase_done = (uint16_t)(fleet->chase_done + move);
+    fleet->chase_left = (uint16_t)(fleet->chase_left - move);
+    if ((int16_t)fleet->chase_left > 0 && !out_of_fuel) {
+      *all_done = false;
+      fleet->flags &= (uint8_t)~FLEET_FLAG_HANDLED;
+    }
+  }
+  return TRAVEL_GOES_ON;
+}
+/* A fleet that is at the wormhole it was sent to comes out at the other end. */
+static void go_through_wormhole(uint32_t at, struct Waypoint *goal)
+{
+  struct Fleet *fleet = FAR_AT(struct Fleet, at);
+  if (fleet->xy != waypoint_xy(goal) || waypoint_target_kind(goal) != OBJECT_MAP_OBJECT) return;
+  const uint32_t hole_at = map_object_by_id(goal->target_id);
+  if (hole_at == 0) return;
+  struct MapObject *hole = FAR_AT(struct MapObject, hole_at);
+  if (map_object_kind(hole->owner_kind_bits) != MAPOBJ_KIND_WORMHOLE) return;
+  struct MapObject *other = FAR_AT(struct MapObject, map_object_by_id(hole->wormhole_partner));
+  CALL(freeze_waypoints_aimed_at_fleet, ARG32(at));
+  hole->traversed_mask |= player_bit(fleet->owner);
+  other->traversed_mask |= player_bit(fleet->owner);
+  other->seen_mask |= player_bit(fleet->owner);
+  fleet->xy = other->xy;
+  set_waypoint_xy(goal, other->xy);
+}
+
+/* One fleet in one pass. */
+static void move_one_fleet(uint32_t at, uint16_t pass, bool *all_done)
+{
+  enum { FIND_PLANETS_HERE = 129, COLONISTS_AT_RISK = 1 };
+  struct Fleet *fleet = FAR_AT(struct Fleet, at);
+  if (pass == 0) {
+    fleet->state_flags = 0;
+    fleet->flags |= FLEET_FLAG_STAYED;
+  }
+  if ((fleet->flags & FLEET_FLAG_EMPTY) != 0 || (pass > 0 && (fleet->flags & FLEET_FLAG_HANDLED) != 0)) return;
+  fleet->flags |= FLEET_FLAG_HANDLED;
+  struct Waypoint *here = FLEET_WAYPOINT(fleet->waypoints, 0), *goal = FLEET_WAYPOINT(fleet->waypoints, 1);
+  if (waypoint_task(here) == WAYPOINT_TASK_TRANSPORT || waypoint_task(here) == WAYPOINT_TASK_LAY_MINES) return; /* it is not done with that */
+  if ((int16_t)fleet->waypoint_count <= 1 || waypoint_warp(goal) == 0 || !fleet_starts(fleet, goal, pass)) return;
+  enum Travel result = TRAVEL_ARRIVES;
+  if (waypoint_warp(goal) < STARGATE_WARP) result = travel(at, pass, goal, all_done);
+  else if (!fleet_enters_stargate(at, here, goal)) return;
+  if (result == TRAVEL_STOPS) return;
+  if (result == TRAVEL_ARRIVES) {
+    fleet->xy = waypoint_xy(goal);
+    fleet->planet_id = waypoint_target_kind(goal) == OBJECT_PLANET ? goal->target_id : PLANET_NONE;
+    if (pass > 0) FAR_AT(struct Fleet, fleet->next)->flags |= FLEET_FLAG_HANDLED;
+  }
+  if ((g_ui_flags_a_maybe & RADIATING_ENGINES) != 0 && (int32_t)fleet->cargo[CARGO_COLONISTS] > 0 && pass <= COLONISTS_AT_RISK) radiation_kills_colonists(fleet);
+  go_through_wormhole(at, goal);
+  if (fleet->planet_id == PLANET_NONE && CALL16(find_nearest_object, ARG32(fleet->xy), FIND_PLANETS_HERE, bp_near(FOUND_AT)) != 0)
+    fleet->planet_id = BP_LOCAL(uint16_ua, FOUND_PLANET_AT);
+  set_waypoint_xy(here, fleet->xy);
+  here->target_id = fleet->planet_id;
+  here->flags = (uint16_t)((here->flags & ~WAYPOINT_TARGET_MASK) | (fleet->planet_id == PLANET_NONE ? WAYPOINT_TARGET_SPACE : WAYPOINT_TARGET_PLANET));
+  if (BP_LOCAL(uint16_ua, ENOUGH_FUEL_AT) == 0) return;
+  /* It had enough for the whole way; rounding must not leave it without. */
+  const int32_t needed = fleet_fuel_figure(at, ITS_WARP, ANY_DISTANCE, FUEL_NEEDED);
+  if ((int32_t)fleet->fuel >= needed) return;
+  fleet->fuel = (int32_t)fleet_max_fuel(at) > needed ? (uint32_t)needed : fleet_max_fuel(at);
+}
+
+/* move_fleets: every fleet moves a year on its way. Fleets that follow others need more passes, at most 11.
+ * Tag: 22:0x1f18 FUN_10a8_1f18, FAR CDECL (); no result. */
 DECOMP(22, 0x1f18, move_fleets, FAR_CDECL)
 void move_fleets(void)
 {
-  FRAME_ENTER_REGS(0x16c, 2);
-  uint16_t pass = 0;
-  if ((int16_t)g_fleet_count > 0) {
-    for (;;) {
-      bool all_done = true;
-      for (uint16_t index = 0; (int16_t)index < (int16_t)g_fleet_count; index++) {
-        const uint32_t fleet = fleet_ptr_at((uint16_t)(index << 2));
-        if (fleet == 0) break;
-        move_one_fleet(fleet, pass, &all_done);
-      }
-      if (all_done) break;
-      if (pass++ >= 10) break;
+  enum { FRAME = 364, PASSES = 11 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  bool all_done = (int16_t)g_fleet_count <= 0;
+  if (!all_done) {
+    for (uint16_t pass = 0; !all_done && pass < PASSES; pass++) {
+      all_done = true;
+      uint32_t at;
+      for (uint16_t n = 0; (at = fleet_at(n)) != 0; n++) move_one_fleet(at, pass, &all_done);
     }
-    (void)far_call(16, 0x1060, NULL, 0);
+    CALL(update_fleet_waypoints);
   }
   FRAME_LEAVE();
 }
-#undef RANGE_OUT_WORD
-#undef PLANET_SEARCH_OUT
-#undef PLANET_SEARCH_PLANET
-#undef FLEET_COPY2
-#undef FLEET_LOST2
-/* The data 22:0x30b6 reads through CS (22:0x0e6e to 0x0e91, 18 words), by mine field type (0, 1, 2). The hit chance and
- * the safe warp match the known Stars! mine fields (standard 0.3 percent and warp 4, heavy 1 percent and warp 6, speed
- * bump 3.5 percent and warp 5). A type outside 0 to 2 (a damaged world) reads on into the code segment, as the original. */
-static inline int16_t cs_word22(uint16_t off) { return (int16_t)rd16(SEG_SEL(22), off); }
-static inline int16_t mine_hit_chance_per_thousand(uint16_t type) { return cs_word22((uint16_t)(0x0e6e + 2 * type)); }
-/* The two damage words of a type (index `row` 0, or 1 when a design has the engine flag): 22:0x0e74 per fleet, 22:0x0e80 per ship. */
-static inline int16_t mine_fleet_damage_maybe(uint16_t type, uint16_t row) { return cs_word22((uint16_t)(0x0e74 + 2 * (2 * type + row))); }
-static inline int16_t mine_ship_damage_maybe(uint16_t type, uint16_t row) { return cs_word22((uint16_t)(0x0e80 + 2 * (2 * type + row))); }
-static inline int16_t mine_safe_warp(uint16_t type) { return cs_word22((uint16_t)(0x0e8c + 2 * type)); }
+
+/* ---- 22:0x30b6 fleet_hits_minefield ---- */
+
+/* Tables in the code segment, by mine type: the chance of a hit for each light year and warp too fast, in thousandths; the least damage for a fleet and the damage
+ * for each engine (each for ships without and with a ram scoop); and the warp that is safe. */
+enum { MINE_TABLES = 3694, HIT_CHANCE = 0, FLEET_DAMAGE = 3, SHIP_DAMAGE = 9, SAFE_WARP = 15 };
+static int16_t mine_table(uint16_t n) { return *FAR_REC(int16_ua, SEG_SEL(22), (uint16_t)(MINE_TABLES + n * sizeof(uint16_t))); }
 
 enum { MINE_TYPES = 3, MAX_CROSSINGS = 8 };
 
@@ -1383,603 +919,355 @@ static void mine_crossing_add(struct MineCrossings *c, uint16_t type, int16_t t_
   c->count[type] = (uint16_t)(c->count[type] + (uint16_t)((at + 1) - next));
 }
 
-/* The squared radius of a minefield: the dword at +6 of its map object (struct MapObject has no field for it). */
-static inline uint32_t minefield_radius_sq(uint16_t seg, uint16_t off) { return rd32(seg, (uint16_t)(off + 6)); }
-static inline void set_minefield_radius_sq(uint16_t seg, uint16_t off, uint32_t v) { wr32(seg, (uint16_t)(off + 6), v); }
-/* The mine type (0 to 2) of a minefield: the byte at +0xc of its map object (MapObject.mine_type). */
-static inline uint16_t minefield_type(uint16_t seg, uint16_t off) { return FAR_REC(struct MapObject, seg, off)->mine_type; }
-/* The two words of a minefield that name the players who saw it: MapObject.seen_by_mask at +0xe and the word at +0xa. */
-static inline void minefield_seen_by(uint16_t seg, uint16_t off, uint16_t bit)
+static bool has_ram_scoop(const struct ShipDesign *design)
 {
-  FAR_REC(struct MapObject, seg, off)->seen_by_mask |= bit;
-  wr16(seg, (uint16_t)(off + 0xa), (uint16_t)(rd16(seg, (uint16_t)(off + 0xa)) | bit));
+  enum { ENGINE_FUEL_AT_WARP_5 = 62 }; /* in the record of an engine: a scoop needs none */
+  return *FAR_AT(uint16_ua, CALL(engine_by_number, design->slots[0].item) + ENGINE_FUEL_AT_WARP_5) == 0;
 }
-/* The engine record (2:0x50a2) of an engine item has a zero word at +0x3e for the engines the engine flag is about. */
-static inline bool engine_record_has_zero_flag(uint16_t item)
+/* Map object n when it is a minefield that a player has to fear, else NULL. */
+static struct MapObject *hostile_minefield(uint16_t n, uint16_t player)
 {
-  const uint32_t record = far_call(2, 0x50a2, &item, 1);
-  return rd16(FP_SEG(record), (uint16_t)(FP_OFF(record) + 0x3e)) == 0;
+  struct MapObject *field = FAR_AT(struct MapObject, map_object_at(n));
+  const uint16_t owner = map_object_owner(field->owner_kind_bits);
+  return owner != player && map_object_kind(field->owner_kind_bits) == MAPOBJ_KIND_MINEFIELD && !is_friend(owner, player) ? field : NULL;
 }
 
-/* The message ids 22:0x30b6 sends with 6:0x7344. Each case sends the fleet's owner a message (when the field is not his own) and
- * the field's owner another; ids from 0x160 on are the ones for a field that was handed in (a hit by a field already known).
- * The wording is in the game's string table, which was not read here: the names say what the branch means. */
+/* Stack slots of fleet_hits_minefield whose address a callee gets. */
 enum {
-  MSG_FLEET_HIT_FIELD_UNHURT_maybe = 0xc5,         /* damage 0 */
-  MSG_FIELD_HIT_BY_FLEET_UNHURT_maybe = 0xc9,
-  MSG_FLEET_DAMAGED_maybe = 0xc6,                  /* damage, no ship lost */
-  MSG_FLEET_DAMAGED_GIVEN_FIELD_maybe = 0x160,
-  MSG_FIELD_DAMAGED_FLEET_maybe = 0xca,
-  MSG_FIELD_DAMAGED_FLEET_GIVEN_maybe = 0x163,
-  MSG_FLEET_LOST_SHIPS_maybe = 0xc7,               /* some ships lost */
-  MSG_FLEET_LOST_SHIPS_GIVEN_maybe = 0x161,
-  MSG_FIELD_KILLED_SHIPS_maybe = 0xcb,
-  MSG_FIELD_KILLED_SHIPS_GIVEN_maybe = 0x164,
-  MSG_FLEET_DESTROYED_SALVAGE_maybe = 0xc8,        /* every ship lost, with salvage */
-  MSG_FIELD_DESTROYED_FLEET_maybe = 0xcc,
-  MSG_FLEET_DESTROYED_maybe = 0x15f,               /* every ship lost, no salvage */
-  MSG_FLEET_DESTROYED_OWN_FIELD_maybe = 0x162,
-  MSG_SUBJECT_SALVAGE = 0xfffa,
-  MSG_SUBJECT_NONE = 0xffff
+  ENTRY_AT = -50, EXIT_AT = -48,        /* where the course enters and leaves a field */
+  HIT_PLACE_AT = -58,
+  SALVAGE_AT = -70,                     /* far pointer to the salvage of the lost ships */
+  DAMAGED_FLEET_AT = -336, LOSSES_AT = -460 /* the fleet, and a fleet of the ships it loses */
 };
 
-/* Stack slots of 22:0x30b6 whose address a callee gets. */
-#define ENTRY_DIST L16(-0x32)                       /* 8:0xae30 out: where the course enters a field */
-#define EXIT_DIST L16(-0x30)                        /* 8:0xae30 out: where it leaves it */
-#define HIT_XY L32(-0x3a)                           /* where the fleet was hit (x at -0x3a, y at -0x38); 30:0x183a gets its address */
-#define HIT_X L16(-0x3a)
-#define HIT_Y L16(-0x38)
-#define SALVAGE L32(-0x46)                          /* far pointer to the salvage object; 30:0x183a gets its address */
-#define FLEET_COPY BP_LOCAL(struct Fleet, -0x150)   /* the fleet being damaged; 10:0x6c1c gets its address */
-#define FLEET_LOSSES BP_LOCAL(struct Fleet, -0x1cc) /* a fleet record that holds the ships it loses */
-/* fleet_hits_minefield: does a fleet moving along its course run into an enemy minefield, and what is left of it.
- * 22:0x30b6 FUN_10a8_30b6, FAR CDECL (fleet [BP+6] far pointer, range_ptr [BP+0xA] a near pointer to the word with
- * the distance the fleet moves, minefield [BP+0xC] a far pointer to the minefield that was hit or 0), AX = 1 or 0,
- * 3599 bytes (ENTER 0x22e,0; PUSH DI; PUSH SI), x87, GDI.MulDiv.
- * With minefield 0 it looks for the minefields (map objects of kind 0, another owner, not at peace with the fleet's
- * owner: relations byte not 1) that the segment from the fleet's position to its second waypoint crosses
- * (8:0xae30 gives the entry and exit distance per field), keeps the sorted, merged crossings per mine type, and walks
- * them in order of distance: a crossing whose type is not safe at the fleet's warp (the warp that the move needs,
- * 3 to 10, against the type's safe warp plus 1 for race 1 or 2 for race 5) is rolled with 8:0x8730(1000) once per
- * distance unit against (warp excess * hit chance); the fleet stops at the first unit that is hit. With a minefield
- * given the hit is that field. The fleet's ships are then damaged or destroyed design by design (the damage per ship
- * from the mine type, the number of ships and the design's strength; 10:0x6c1c removes the lost ships); the lost
- * ships' cargo goes into a salvage object (30:0x183a); the mine owner may learn the designs; messages follow
- * (6:0x7344); the field that was hit shrinks or disappears (33:0x015a), and the fleet is flagged (bit 6). AX = 0
- * when the fleet was hit (or the given field did no damage), 1 when it got through. */
-DECOMP(22, 0x30b6, fleet_hits_minefield, FAR_CDECL)
-uint16_t fleet_hits_minefield(uint32_t fleet, uint16_t range_ptr, uint32_t minefield)
+/* Find where a fleet that goes too fast hits a mine: each light year inside the fields is rolled for, in order, each type for itself.
+ * The result is the distance, or NO_HIT; *type becomes the type of the mines. */
+enum { NO_HIT = -1 };
+static int16_t first_hit(const struct MineCrossings *crossings, uint16_t warp, uint16_t safe_bonus, uint16_t *type)
 {
-  FRAME_ENTER_REGS(0x22e, 2);
-  const uint16_t fseg = FP_SEG(fleet), foff = FP_OFF(fleet);
-  const uint16_t owner = FLEET(fseg, foff)->owner;
-  const uint16_t range = NEAR_AT(uint16_ua, range_ptr); /* the distance the fleet moves */
-  uint16_t warp = 0;                                   /* the warp that move needs (course only) */
-  uint16_t victim_designs[FLEET_DESIGN_SLOTS];         /* the design slots that suffer, in order */
-  uint16_t victims = 0;
+  uint16_t used[MINE_TYPES] = {0, 0, 0};
+  for (;;) {
+    int16_t start = 10000;
+    uint16_t next = MINE_TYPES;
+    for (uint16_t t = 0; t < MINE_TYPES; t++) {
+      if (used[t] >= crossings->count[t] || crossings->lo[t][used[t]] >= start) continue;
+      start = crossings->lo[t][used[t]];
+      next = t;
+    }
+    if (next == MINE_TYPES) return NO_HIT;
+    const int16_t length = diff16((uint16_t)crossings->hi[next][used[next]], (uint16_t)start);
+    const int16_t too_fast = (int16_t)(warp - mine_table((uint16_t)(SAFE_WARP + next)) - safe_bonus);
+    const int16_t chance = (int16_t)(too_fast * mine_table((uint16_t)(HIT_CHANCE + next)));
+    for (int16_t i = 0; too_fast > 0 && i < length; i++) {
+      if ((int16_t)rand_below(1000) >= chance) continue;
+      *type = next;
+      return (int16_t)(start + i);
+    }
+    used[next]++;
+  }
+}
+
+/* What the mines did. */
+struct MineDamage {
+  uint16_t victims[FLEET_DESIGN_SLOTS], victim_count; /* the design slots that were hit */
+  uint16_t killed;                                    /* ships */
+  uint32_t total;
+};
+/* The mines damage or destroy the ships of a fleet, design by design. False = nothing happened (only for a given field). */
+static bool damage_fleet(struct Fleet *fleet, const struct MapObject *given, uint16_t type, int32_t total_ships, bool scoops, struct MineDamage *result)
+{
+  enum { HULL_MINI_MINE_LAYER = 27, HULL_SUPER_MINE_LAYER = 28, SMALL_FLEET = 5, ALL_SHIPS = 100 /* percent */, FULL_DAMAGE = 500 };
+  const int16_t for_each_engine = mine_table((uint16_t)(SHIP_DAMAGE + type * 2 + scoops));
+  if (for_each_engine == 0) return true;
+  const uint32_t designs = player_designs(fleet->owner);
+  int16_t extra = (int16_t)(mine_table((uint16_t)(FLEET_DAMAGE + type * 2 + scoops)) - (int16_t)(for_each_engine * (int16_t)total_ships)); /* only for the first design */
+  if (total_ships >= SMALL_FLEET || extra < 0) extra = 0;
+  struct Fleet *left = &BP_LOCAL(struct Fleet, DAMAGED_FLEET_AT), *lost = &BP_LOCAL(struct Fleet, LOSSES_AT);
+  *left = *fleet;
+  memset(lost, 0, sizeof *lost);
+  lost->owner = left->owner;
+  lost->flags |= FLEET_FLAG_EMPTY;
+  lost->version = MADE_BY_VERSION;
+  for (uint16_t slot = 0; slot < FLEET_DESIGN_SLOTS; slot++) {
+    const int32_t ships = fleet_ships(fleet, slot);
+    if (ships <= 0) continue;
+    const struct ShipDesign *design = design_of(designs, slot);
+    if (given != NULL && map_object_owner(given->owner_kind_bits) == fleet->owner && (design->hull == HULL_MINI_MINE_LAYER || design->hull == HULL_SUPER_MINE_LAYER)) continue;
+    result->victims[result->victim_count++] = slot;
+    const int32_t shields = mul32((int32_t)CALL(design_shield_strength, ARG32(player_ship_design(fleet->owner, slot)), fleet->owner), ships);
+    const int32_t damage = mul32(add32(mul32(ships, for_each_engine), extra), design->slots[0].count);
+    result->total += (uint32_t)damage;
+    const int32_t hurt_ships = (int32_t)(fleet->damage[slot] & FLEET_DAMAGE_PCT_MASK) * ships / 100;
+    const int32_t before = mul32(mul32(hurt_ships, design->strength), fleet->damage[slot] >> FLEET_DAMAGE_SHIFT) / FULL_DAMAGE;
+    const int32_t absorbed = damage >> 1 <= shields ? damage >> 1 : shields; /* at most half of it */
+    const int32_t for_each_ship = add32(sub32(before, absorbed), damage) / ships;
+    extra = 0;
+    if (design->strength < for_each_ship) {
+      result->killed = (uint16_t)(result->killed + ships);
+      lost->ship_count[slot] = (uint16_t)ships;
+      left->ship_count[slot] = 0;
+    } else {
+      const uint16_t level = (uint16_t)((uint16_t)(mul32(for_each_ship, FULL_DAMAGE) / design->strength) << FLEET_DAMAGE_SHIFT);
+      left->damage[slot] = (uint16_t)((level == 0 ? 1 << FLEET_DAMAGE_SHIFT : level) | ALL_SHIPS);
+    }
+  }
+  if (given != NULL && result->total == 0) return false;
+  const bool destroyed = (int16_t)result->killed == total_ships;
+  if (!destroyed) CALL(split_fleet_buffers_maybe, bp_near(DAMAGED_FLEET_AT), bp_near(LOSSES_AT));
+  *fleet = *left;
+  if (destroyed) fleet->flags |= FLEET_FLAG_EMPTY;
+  return true;
+}
+/* The cargo of lost ships becomes salvage, added to what is at that place already. */
+static void leave_salvage(uint32_t at)
+{
+  uint32_t object, salvage = 0;
+  for (uint16_t n = 0; salvage == 0 && (object = map_object_at(n)) != 0; n++) {
+    const struct MapObject *o = FAR_AT(struct MapObject, object);
+    if (o->xy == BP_LOCAL(uint32_ua, HIT_PLACE_AT) && map_object_kind(o->owner_kind_bits) == MAPOBJ_KIND_PACKET && (o->packet_target & PACKET_WARP_MASK) == 0) salvage = object;
+  }
+  BP_LOCAL(uint32_ua, SALVAGE_AT) = salvage;
+  CALL(add_salvage, bp_near(SALVAGE_AT), ARG32(at + offsetof(struct Fleet, cargo)), fleet_id_owner(BP_LOCAL(struct Fleet, DAMAGED_FLEET_AT).id), bp_near(HIT_PLACE_AT));
+}
+/* The minefield of the right type whose edge is nearest to the hit. */
+static uint32_t field_that_hit(uint16_t player, uint16_t type)
+{
+  const uint32_t hit = BP_LOCAL(uint32_ua, HIT_PLACE_AT);
+  int32_t nearest = 100000000;
+  uint32_t found = 0;
+  for (uint16_t n = 0; n < g_map_object_count; n++) {
+    const struct MapObject *field = hostile_minefield(n, player);
+    if (field == NULL || field->mine_type != type) continue;
+    const int32_t edge = sub32(squared_length(diff16(field->x, (uint16_t)hit), diff16(field->y, (uint16_t)(hit >> 16))), field->mine_count);
+    if (edge >= nearest) continue;
+    nearest = edge;
+    found = map_object_at(n);
+  }
+  return found;
+}
+/* A space demolition race learns the designs that hit its mines. */
+static void field_owner_learns(const struct Fleet *fleet, uint16_t mine_owner, const struct MineDamage *damage)
+{
+  if (player_race(mine_owner) != PRIMARY_TRAIT_SPACE_DEMOLITION) return;
+  const uint32_t designs = player_designs(fleet->owner);
+  for (uint16_t slot = 0; damage->victim_count == 0 && slot < FLEET_DESIGN_SLOTS; slot++)
+    if (fleet_ships(fleet, slot) > 0) design_seen_by(design_of(designs, slot), player_bit(mine_owner));
+  for (uint16_t i = 0; i < damage->victim_count; i++) design_seen_by(design_of(designs, damage->victims[i]), player_bit(mine_owner));
+}
+/* Messages about the hit to the owner of the fleet (not when the field is his own) and to that of the field. */
+static void report_mine_hit(const struct Fleet *fleet, const struct MapObject *field, bool given, uint16_t type, uint16_t killed, uint16_t damage, int32_t total_ships)
+{
+  enum { STOPPED = 197, DAMAGED, SHIPS_LOST, DESTROYED_WITH_SALVAGE, FIELD_STOPPED, FIELD_DAMAGED, FIELD_KILLED, FIELD_DESTROYED };
+  enum { DESTROYED = 351, DAMAGED_BY_BLAST, SHIPS_LOST_BY_BLAST, DESTROYED_BY_OWN_BLAST, BLAST_DAMAGED, BLAST_KILLED };
+  const uint16_t owner = fleet->owner, mine_owner = map_object_owner(field->owner_kind_bits), id = (uint16_t)(fleet->id | FLEET_SUBJECT_FLAG);
+  const bool own_field = mine_owner == owner;
+  const uint32_t place = BP_LOCAL(uint32_ua, HIT_PLACE_AT), salvage = BP_LOCAL(uint32_ua, SALVAGE_AT);
+  if (damage == 0) {
+    if (!own_field) send_message(owner, STOPPED, id, id, mine_owner, type, ARG32(place), 0, 0);
+    send_message(mine_owner, FIELD_STOPPED, id, id, type, ARG32(place), 0, 0, 0);
+  } else if (killed == 0) {
+    if (!own_field) send_message(owner, given ? DAMAGED_BY_BLAST : DAMAGED, id, id, mine_owner, type, ARG32(place), damage, 0);
+    send_message(mine_owner, given ? BLAST_DAMAGED : FIELD_DAMAGED, id, id, type, ARG32(place), damage, 0, 0);
+  } else if ((int16_t)killed < total_ships) {
+    if (!own_field) send_message(owner, given ? SHIPS_LOST_BY_BLAST : SHIPS_LOST, id, id, mine_owner, type, ARG32(place), damage, killed);
+    send_message(mine_owner, given ? BLAST_KILLED : FIELD_KILLED, id, id, type, ARG32(place), damage, killed, 0);
+  } else {
+    const uint32_t lost = bp_far(LOSSES_AT);
+    FAR_AT(struct Fleet, lost)->id = fleet->id;
+    const uint16_t subject = salvage != 0 ? FAR_AT(struct MapObject, salvage)->id_kind : field->id_kind;
+    if (!own_field) {
+      const uint16_t name = CALL16(fleet_name_code, ARG32(lost));
+      if (salvage != 0) send_message(owner, DESTROYED_WITH_SALVAGE, MSG_SUBJECT_MAP_OBJECT, subject, name, mine_owner, type, ARG32(place), 0);
+      else send_message(owner, DESTROYED, MSG_SUBJECT_NONE, name, mine_owner, type, ARG32(place), 0, 0);
+    }
+    if (salvage == 0 && own_field) {
+      const uint16_t name = CALL16(fleet_name_code, ARG32(lost));
+      send_message(mine_owner, DESTROYED_BY_OWN_BLAST, MSG_SUBJECT_NONE, name, type, ARG32(place), 0, 0, 0);
+    } else {
+      send_message(mine_owner, FIELD_DESTROYED, MSG_SUBJECT_MAP_OBJECT, subject, fleet->id, type, ARG32(place), 0, 0);
+    }
+  }
+}
+/* The mines that blew up are gone: a twentieth of the field, at least 10, but of a big field a hundredth. */
+static void shrink_minefield(uint32_t at, uint16_t player)
+{
+  enum { BIG_LOSS = 50, LEAST_LOSS = 10 };
+  struct MapObject *field = FAR_AT(struct MapObject, at);
+  int32_t loss = field->mine_count / 20;
+  if (loss > BIG_LOSS) loss = field->mine_count / 100 < BIG_LOSS ? BIG_LOSS : field->mine_count / 100;
+  else if (loss < LEAST_LOSS) loss = LEAST_LOSS;
+  if (field->mine_count > loss) {
+    field->mine_count -= loss;
+    field->seen_by_mask |= player_bit(player);
+    field->known_to_mask |= player_bit(player);
+  } else {
+    CALL(remove_map_object, ARG32(at));
+  }
+}
+
+/* fleet_hits_minefield: does a fleet hit mines on its way to the next waypoint, and what is left of it? With a given field (one that its owner blows up) it
+ * is hit for certain.
+ * Tag: 22:0x30b6 FUN_10a8_30b6, FAR CDECL (fleet: far pointer, distance: near pointer, becomes the way up to the hit, field: far pointer or 0);
+ * AX = 1 when nothing happened, 0 when it was hit (or the given field did no damage). */
+DECOMP(22, 0x30b6, fleet_hits_minefield, FAR_CDECL)
+uint16_t fleet_hits_minefield(uint32_t fleet_at, uint16_t distance_at, uint32_t given_at)
+{
+  enum { FRAME = 558, LEAST_SAFE_WARP = 3, FASTEST = 10, MOST_SHOWN = 32760 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  struct Fleet *fleet = FAR_AT(struct Fleet, fleet_at);
+  const struct MapObject *given = given_at != 0 ? FAR_AT(struct MapObject, given_at) : NULL;
+  const uint16_t owner = fleet->owner, race = player_race(owner);
+  const uint16_t safe_bonus = race == PRIMARY_TRAIT_SPACE_DEMOLITION ? 2 : race == PRIMARY_TRAIT_SUPER_STEALTH ? 1 : 0;
+  BP_LOCAL(uint32_ua, SALVAGE_AT) = 0;
+  const uint32_t start = fleet->xy, end = given != NULL ? 0 : waypoint_xy(FLEET_WAYPOINT(fleet->waypoints, 1));
+  uint16_t type = given != NULL ? given->mine_type : 0;
+  int16_t hit_distance = 0;
+  uint16_t warp = LEAST_SAFE_WARP;
+  struct MineCrossings crossings = {0};
+  if (given == NULL) {
+    const int16_t distance = NEAR_AT(int16_ua, distance_at);
+    while (warp < FASTEST && warp * warp < (int16_t)(distance - 1)) warp++;
+    if (LEAST_SAFE_WARP + safe_bonus >= warp || start == end) {
+      FRAME_LEAVE();
+      return 1;
+    }
+    for (uint16_t n = 0; n < g_map_object_count; n++) {
+      const struct MapObject *field = hostile_minefield(n, owner);
+      if (field == NULL) continue;
+      if (CALL16(route_in_circle, ARG32(start), ARG32(end), ARG32(field->xy), ARG32((uint32_t)field->mine_count), distance, bp_near(ENTRY_AT), bp_near(EXIT_AT)) == 0) continue;
+      mine_crossing_add(&crossings, field->mine_type, BP_LOCAL(int16_ua, ENTRY_AT), BP_LOCAL(int16_ua, EXIT_AT));
+    }
+    if (crossings.count[0] + crossings.count[1] + crossings.count[2] == 0) {
+      FRAME_LEAVE();
+      return 1;
+    }
+  }
   int32_t total_ships = 0;
-  bool engine_flag_maybe = false; /* a design's engine record has a zero word at +0x3e: it raises the damage per ship */
-  uint16_t type = 0;              /* the mine type that is hit */
-  uint16_t killed = 0;            /* ships destroyed */
-  uint32_t total_damage = 0;
-  int16_t hit_distance = 0;       /* distance along the course up to the hit */
-  uint16_t speed_bonus;           /* the race raises the speed a fleet can take through a field */
-  uint16_t start_x = 0, start_y = 0, end_x = 0, end_y = 0;
-
-  SALVAGE = 0;
-  {
-    const uint16_t race = player_race(owner);
-    speed_bonus = (uint16_t)((race == 5 ? 2 : 0) + (race == 1 ? 1 : 0));
+  bool scoops = false;
+  for (uint16_t slot = 0; slot < FLEET_DESIGN_SLOTS; slot++) {
+    if (fleet_ships(fleet, slot) <= 0) continue;
+    total_ships += fleet_ships(fleet, slot);
+    if (has_ram_scoop(design_of(player_designs(owner), slot))) scoops = true;
   }
-
-  struct MineCrossings crossings;
-  memset(&crossings, 0, sizeof crossings);
-  if (minefield == 0) {
-    start_x = FLEET(fseg, foff)->x;
-    start_y = FLEET(fseg, foff)->y;
-    {
-      const uint32_t list = FLEET(fseg, foff)->waypoints;
-      const struct Waypoint *second =
-          FAR_REC(struct Waypoint, FP_SEG(list), (uint16_t)(FP_OFF(list) + sizeof(struct WaypointListHdr) + sizeof(struct Waypoint)));
-      end_x = second->x;
-      end_y = second->y;
-    }
-    /* the smallest warp 3 to 10 with warp * warp >= distance - 1 */
-    warp = 3;
-    do {
-      if ((int16_t)(warp * warp) >= (int16_t)(uint16_t)(range - 1)) break;
-      warp++;
-    } while ((int16_t)warp < 10);
-    if ((int16_t)(uint16_t)(speed_bonus + 3) >= (int16_t)warp ||
-        (((uint32_t)end_y << 16) | end_x) == (((uint32_t)start_y << 16) | start_x)) {
+  if (given == NULL) {
+    hit_distance = first_hit(&crossings, warp, safe_bonus, &type);
+    if (hit_distance == NO_HIT) {
       FRAME_LEAVE();
-      return 1; /* no field is dangerous at that speed, or the fleet does not move */
-    }
-    /* the crossings of the course with the enemy fields */
-    const uint16_t first_object = g_map_objects, object_end = map_objects_end(), object_seg = g_map_objects_segment_maybe;
-    for (uint16_t cur = first_object; cur < object_end; cur = (uint16_t)(cur + sizeof(struct MapObject))) {
-      const uint8_t bits = FAR_REC(struct MapObject, object_seg, cur)->owner_kind_bits;
-      const uint16_t obj_owner = map_object_owner(bits);
-      if (obj_owner == owner) continue;
-      if (map_object_kind(bits) != MAPOBJ_KIND_MINEFIELD) continue;
-      if (player_relation(obj_owner, owner) == 1) continue;
-      const uint32_t radius_sq = minefield_radius_sq(object_seg, cur);
-      const uint32_t center = FAR_REC(struct MapObject, object_seg, cur)->xy;
-      if (CALL16(route_in_circle, start_x, start_y, end_x, end_y, (uint16_t)center, (uint16_t)(center >> 16), (uint16_t)radius_sq, (uint16_t)(radius_sq >> 16), range, (uint16_t)(rt_bp - 0x32), (uint16_t)(rt_bp - 0x30)) == 0)
-        continue;
-      mine_crossing_add(&crossings, minefield_type(object_seg, cur), (int16_t)ENTRY_DIST, (int16_t)EXIT_DIST);
-    }
-    if ((uint16_t)(crossings.count[0] + crossings.count[1] + crossings.count[2]) == 0) {
-      FRAME_LEAVE();
-      return 1; /* the course crosses no field */
+      return 1;
     }
   }
-
-  /* the fleet's ships: how many, and the engine flag */
-  {
-    const uint32_t designs = player_designs(owner);
-    for (uint16_t slot = 0; slot < FLEET_DESIGN_SLOTS; slot++) {
-      const int16_t count = (int16_t)FLEET(fseg, foff)->ship_count[slot];
-      if (count <= 0) continue;
-      total_ships += count;
-      if (engine_record_has_zero_flag(design_of(designs, slot)->slots[0].item)) engine_flag_maybe = true;
-    }
+  struct MineDamage damage = {.killed = 0};
+  if (!damage_fleet(fleet, given, type, total_ships, scoops, &damage)) {
+    FRAME_LEAVE();
+    return 0;
   }
-
-  if (minefield == 0) {
-    /* the first crossing that is hit, in order of distance */
-    uint16_t used[MINE_TYPES] = {0, 0, 0};
-    int16_t remaining = (int16_t)(crossings.count[0] + crossings.count[1] + crossings.count[2]);
-    for (;;) {
-      int16_t start = 10000;
-      uint16_t next_type = 0xffff;
-      for (uint16_t t = 0; t < MINE_TYPES; t++) {
-        if ((int16_t)used[t] >= (int16_t)crossings.count[t]) continue;
-        if (crossings.lo[t][used[t]] < start) {
-          start = crossings.lo[t][used[t]];
-          next_type = t;
-        }
-      }
-      type = next_type;
-      const int16_t length = (int16_t)(uint16_t)(crossings.hi[type][used[type]] - crossings.lo[type][used[type]]);
-      const uint16_t safe_warp = (uint16_t)(mine_safe_warp(type) + speed_bonus);
-      if ((int16_t)safe_warp < (int16_t)warp) { /* not safe at this warp: roll for every distance unit */
-        const int16_t chance = (int16_t)(uint16_t)((uint16_t)(warp - safe_warp) * (uint16_t)mine_hit_chance_per_thousand(type));
-        int16_t unit = 0;
-        if (length > 0) {
-          do {
-            if ((int16_t)rand_below(1000) < chance) break;
-            unit++;
-          } while (unit < length);
-        }
-        if (unit != length) { /* hit */
-          hit_distance = (int16_t)(unit + start);
-          break;
-        }
-      }
-      used[type]++; /* no hit in this crossing */
-      remaining--;
-      if (remaining <= 0) {
-        FRAME_LEAVE();
-        return 1;
-      }
-    }
+  uint32_t field_at = given_at;
+  if (given == NULL) {
+    const int16_t dx = diff16((uint16_t)end, (uint16_t)start), dy = diff16((uint16_t)(end >> 16), (uint16_t)(start >> 16));
+    const int16_t length = to_int(fp80_add(crt_sqrt_34_0d68(fp80_from_i32(squared_length(dx, dy))), fp80_from_f64(0.5)));
+    const uint16_t x = (uint16_t)(MulDiv(dx, hit_distance, length) + (uint16_t)start), y = (uint16_t)(MulDiv(dy, hit_distance, length) + (uint16_t)(start >> 16));
+    BP_LOCAL(uint32_ua, HIT_PLACE_AT) = (uint32_t)y << 16 | x;
+    if (damage.killed != 0) leave_salvage(fleet_at);
+    field_at = field_that_hit(owner, type);
   } else {
-    type = minefield_type(FP_SEG(minefield), FP_OFF(minefield));
+    BP_LOCAL(uint32_ua, HIT_PLACE_AT) = given->xy;
   }
-
-  /* the damage */
-  const uint16_t damage_row = engine_flag_maybe ? 1 : 0;
-  const int16_t ship_damage = mine_ship_damage_maybe(type, damage_row);
-  if (ship_damage != 0) {
-    const uint32_t designs = player_designs(owner);
-    int16_t base_damage = 0; /* spent on the first design only */
-    {
-      const uint16_t left = (uint16_t)(mine_fleet_damage_maybe(type, damage_row) - (uint16_t)(ship_damage * (int16_t)total_ships));
-      if (total_ships < 5 && (int16_t)left > 0) base_damage = (int16_t)left;
-    }
-    memcpy(&FLEET_COPY, FLEET(fseg, foff), sizeof(struct Fleet));
-    memset(&FLEET_LOSSES, 0, sizeof(struct Fleet));
-    FLEET_LOSSES.owner = FLEET_COPY.owner;
-    FLEET_LOSSES.flags |= FLEET_FLAG_EMPTY;
-    FLEET_LOSSES.version = 7;
-    for (uint16_t slot = 0; slot < FLEET_DESIGN_SLOTS; slot++) {
-      const int16_t count = (int16_t)FLEET(fseg, foff)->ship_count[slot];
-      if (count <= 0) continue;
-      if (minefield != 0 &&
-          map_object_owner(FAR_REC(struct MapObject, FP_SEG(minefield), FP_OFF(minefield))->owner_kind_bits) == owner) {
-        const uint16_t hull = design_of(designs, slot)->hull;
-        if (hull == 0x1b || hull == 0x1c) continue; /* the mine layers of the field's own owner are safe */
-      }
-      victim_designs[victims++] = slot;
-      const int32_t ships = count;
-      const int32_t engines = design_of(designs, slot)->slots[0].count;
-      const int32_t strength = design_of(designs, slot)->strength;
-      const uint16_t design_off = (uint16_t)(FP_OFF(designs) + (uint16_t)(slot * sizeof(struct ShipDesign)));
-      /* the defence of the design (7:0x0a0e) times the number of ships */
-      const int32_t defense =
-          (int32_t)((uint32_t)CALL(design_shield_strength_maybe, design_off, FP_SEG(designs), owner) * (uint32_t)ships);
-      /* the damage of this design: engines * (ships * damage per ship + the base damage, once) */
-      const int32_t design_damage =
-          (int32_t)(((uint32_t)ships * (uint32_t)(int32_t)ship_damage + (uint32_t)(int32_t)base_damage) * (uint32_t)engines);
-      total_damage += (uint32_t)design_damage;
-      /* what the ships have already: percent of the ships * strength * damaged ships / 500 */
-      const uint16_t old_damage = FLEET(fseg, foff)->damage[slot];
-      const int32_t damaged_ships = old_damage >> FLEET_DAMAGE_SHIFT;
-      const int32_t damaged_now = ((int32_t)(old_damage & FLEET_DAMAGE_PCT_MASK) * (int32_t)count) / 100;
-      const int32_t already = (int32_t)((uint32_t)damaged_now * (uint32_t)strength * (uint32_t)damaged_ships) / 500;
-      const int32_t half = design_damage >> 1;
-      const int32_t absorbed = half <= defense ? half : defense;
-      const int32_t effective = (int32_t)((uint32_t)already - (uint32_t)absorbed + (uint32_t)design_damage);
-      base_damage = 0;
-      const int32_t per_ship = effective / ships;
-      if (strength < per_ship) { /* more damage per ship than the design can take: all of them are lost */
-        killed = (uint16_t)(killed + (uint16_t)count);
-        FLEET_LOSSES.ship_count[slot] = (uint16_t)count;
-        FLEET_COPY.ship_count[slot] = 0;
-      } else { /* the ships stay, all damaged: the damage per ship in units of strength / 500 */
-        const uint16_t damage_field =
-            (uint16_t)((uint16_t)((int32_t)((uint32_t)per_ship * 500u) / strength) << FLEET_DAMAGE_SHIFT);
-        FLEET_COPY.damage[slot] = damage_field == 0 ? (uint16_t)(100 | (1 << FLEET_DAMAGE_SHIFT)) : (uint16_t)(damage_field | 100);
-      }
-    }
-    if (minefield != 0 && total_damage == 0) {
-      FRAME_LEAVE();
-      return 0;
-    }
-    if ((int32_t)(int16_t)killed != total_ships)
-      (void)CALL(split_fleet_buffers_maybe, (uint16_t)(rt_bp - 0x150), (uint16_t)(rt_bp - 0x1cc));
-    memcpy(FLEET(fseg, foff), &FLEET_COPY, sizeof(struct Fleet));
-    if ((int32_t)(int16_t)killed == total_ships) FLEET(fseg, foff)->flags |= FLEET_FLAG_EMPTY;
+  const struct MapObject *field = FAR_AT(struct MapObject, field_at);
+  field_owner_learns(fleet, map_object_owner(field->owner_kind_bits), &damage);
+  report_mine_hit(fleet, field, given != NULL, type, damage.killed, (uint16_t)((int32_t)damage.total > MOST_SHOWN ? MOST_SHOWN : damage.total), total_ships);
+  if (given == NULL) {
+    shrink_minefield(field_at, owner);
+    NEAR_AT(int16_ua, distance_at) = hit_distance;
   }
-
-  /* the field that did it */
-  uint16_t mine_seg, mine_off;
-  int32_t shrink = 0;
-  if (minefield == 0) {
-    {
-      const int16_t dx = (int16_t)(end_x - start_x), dy = (int16_t)(end_y - start_y);
-      const int32_t length_sq = (int32_t)((uint32_t)((int32_t)dy * (int32_t)dy) + (uint32_t)((int32_t)dx * (int32_t)dx));
-      /* x87: sqrt of the squared length (the C runtime's, 34:0x0d68) plus the constant at DS:0x1f98, then the C
-       * runtime's conversion to an integer (34:0x0de6) */
-      Fp80 length_fp = crt_sqrt_34_0d68(fp80_from_i32(length_sq));
-      length_fp = fp80_add(length_fp, fp80_from_f64(rdf64(MEM_SEL_DGROUP, 0x1f98)));
-      const int16_t length = (int16_t)(uint16_t)fp80_to_i32_ftol(length_fp);
-      HIT_X = (uint16_t)(MulDiv(dx, hit_distance, length) + (int16_t)start_x);
-      HIT_Y = (uint16_t)(MulDiv(dy, hit_distance, length) + (int16_t)start_y);
-    }
-    if (killed != 0) { /* the lost ships' cargo: into the salvage object at that very place, or a new one */
-      const uint16_t first_object = g_map_objects, object_end = map_objects_end(), object_seg = g_map_objects_segment_maybe;
-      uint16_t cur = first_object;
-      for (; cur < object_end; cur = (uint16_t)(cur + sizeof(struct MapObject))) {
-        const struct MapObject *obj = FAR_REC(struct MapObject, object_seg, cur);
-        if (obj->xy == HIT_XY && map_object_kind(obj->owner_kind_bits) == MAPOBJ_KIND_PACKET &&
-            (map_object_byte7(object_seg, cur) & MAPOBJ_PACKET_WARP_MASK) == 0)
-          break;
-      }
-      SALVAGE = cur == object_end ? 0 : (((uint32_t)object_seg << 16) | cur);
-      const uint16_t id_owner = (uint16_t)((FLEET_COPY.id >> 9) & 0xf);
-      CALL(add_salvage, (uint16_t)(rt_bp - 0x46), (uint16_t)(foff + FLD(struct Fleet, cargo)), fseg, id_owner, (uint16_t)(rt_bp - 0x3a));
-    }
-    /* the field that did it: of the hit type, the one whose edge is nearest to the hit */
-    int32_t nearest = 100000000;
-    /* if no field qualifies the original goes on with stale registers: the owner's speed bonus as the offset and the
-     * move distance as the segment; the hit field is always among the objects, so that does not happen */
-    mine_off = speed_bonus;
-    mine_seg = range;
-    const uint16_t first_object = g_map_objects, object_end = map_objects_end(), object_seg = g_map_objects_segment_maybe;
-    for (uint16_t cur = first_object; cur < object_end; cur = (uint16_t)(cur + sizeof(struct MapObject))) {
-      const struct MapObject *obj = FAR_REC(struct MapObject, object_seg, cur);
-      const uint8_t bits = obj->owner_kind_bits;
-      const uint16_t obj_owner = map_object_owner(bits);
-      if (obj_owner == owner) continue;
-      if (map_object_kind(bits) != MAPOBJ_KIND_MINEFIELD) continue;
-      if (player_relation(obj_owner, owner) == 1) continue;
-      if (minefield_type(object_seg, cur) != type) continue;
-      const int16_t dx = (int16_t)((uint16_t)obj->xy - HIT_X), dy = (int16_t)((uint16_t)(obj->xy >> 16) - HIT_Y);
-      const int32_t edge = (int32_t)((uint32_t)((int32_t)dx * (int32_t)dx) + (uint32_t)((int32_t)dy * (int32_t)dy) -
-                                     minefield_radius_sq(object_seg, cur));
-      if (edge < nearest) {
-        nearest = edge;
-        mine_off = cur;
-        mine_seg = object_seg;
-      }
-    }
-    /* the field shrinks by a twentieth of its squared radius, at least 10 and, above 50, a hundredth but at least 50 */
-    const int32_t radius_sq = (int32_t)minefield_radius_sq(mine_seg, mine_off);
-    shrink = radius_sq / 20;
-    if (shrink > 0x32) {
-      shrink = radius_sq / 100;
-      if (shrink < 0x32) shrink = 0x32;
-    } else if (shrink < 10) {
-      shrink = 10;
-    }
-  } else {
-    mine_seg = FP_SEG(minefield);
-    mine_off = FP_OFF(minefield);
-    HIT_XY = FAR_REC(struct MapObject, mine_seg, mine_off)->xy;
-  }
-
-  const uint16_t mine_owner = map_object_owner(FAR_REC(struct MapObject, mine_seg, mine_off)->owner_kind_bits);
-  /* a mine owner of race 5 learns the designs that hit the field */
-  if (player_race(mine_owner) == 5) {
-    const uint32_t designs = player_designs(owner);
-    const uint16_t seen = (uint16_t)(1u << (FAR_REC(struct MapObject, mine_seg, mine_off)->id_kind >> 9 & 0xf));
-    if (victims == 0) {
-      for (uint16_t slot = 0; slot < FLEET_DESIGN_SLOTS; slot++)
-        if ((int16_t)FLEET(fseg, foff)->ship_count[slot] > 0) design_seen_by(design_of(designs, slot), seen);
-    } else {
-      for (uint16_t i = 0; i < victims; i++) design_seen_by(design_of(designs, victim_designs[i]), seen);
-    }
-  }
-
-  if ((int32_t)total_damage > 0x7ff8) total_damage = 0x7ff8;
-  {
-    const uint16_t fleet_id = (uint16_t)(FLEET(fseg, foff)->id | 0x8000);
-    const uint16_t damage_lo = (uint16_t)total_damage;
-    const bool given = minefield != 0;
-    const bool own_field = mine_owner == owner;
-    if (total_damage == 0) {
-      if (!own_field) send_message(owner, MSG_FLEET_HIT_FIELD_UNHURT_maybe, fleet_id, fleet_id, mine_owner, type, HIT_X, HIT_Y, 0, 0);
-      send_message(mine_owner, MSG_FIELD_HIT_BY_FLEET_UNHURT_maybe, fleet_id, fleet_id, type, HIT_X, HIT_Y, 0, 0, 0);
-    } else if (killed == 0) {
-      if (!own_field) send_message(owner, given ? MSG_FLEET_DAMAGED_GIVEN_FIELD_maybe : MSG_FLEET_DAMAGED_maybe, fleet_id, fleet_id, mine_owner, type, HIT_X, HIT_Y, damage_lo, 0);
-      send_message(mine_owner, given ? MSG_FIELD_DAMAGED_FLEET_GIVEN_maybe : MSG_FIELD_DAMAGED_FLEET_maybe, fleet_id, fleet_id, type, HIT_X, HIT_Y, damage_lo, 0, 0);
-    } else if ((int32_t)(int16_t)killed < total_ships) {
-      if (!own_field) send_message(owner, given ? MSG_FLEET_LOST_SHIPS_GIVEN_maybe : MSG_FLEET_LOST_SHIPS_maybe, fleet_id, fleet_id, mine_owner, type, HIT_X, HIT_Y, damage_lo, killed);
-      send_message(mine_owner, given ? MSG_FIELD_KILLED_SHIPS_GIVEN_maybe : MSG_FIELD_KILLED_SHIPS_maybe, fleet_id, fleet_id, type, HIT_X, HIT_Y, damage_lo, killed, 0);
-    } else { /* the whole fleet is lost */
-      FLEET_LOSSES.id = FLEET(fseg, foff)->id; /* 7:0x1bca takes the address of the fleet id */
-      if (SALVAGE != 0) {
-        const uint16_t salvage_id = FAR_REC(struct MapObject, FP_SEG(SALVAGE), FP_OFF(SALVAGE))->id_kind;
-        if (!own_field) {
-          const uint16_t name = CALL16(fleet_picture_code_maybe, (uint16_t)(rt_bp - 0x1cc), rt_ss);
-          send_message(owner, MSG_FLEET_DESTROYED_SALVAGE_maybe, MSG_SUBJECT_SALVAGE, salvage_id, name, mine_owner, type, HIT_X, HIT_Y, 0);
-        }
-        send_message(mine_owner, MSG_FIELD_DESTROYED_FLEET_maybe, MSG_SUBJECT_SALVAGE, salvage_id, FLEET(fseg, foff)->id, type, HIT_X, HIT_Y, 0, 0);
-      } else {
-        if (!own_field) {
-          const uint16_t name = CALL16(fleet_picture_code_maybe, (uint16_t)(rt_bp - 0x1cc), rt_ss);
-          send_message(owner, MSG_FLEET_DESTROYED_maybe, MSG_SUBJECT_NONE, name, mine_owner, type, HIT_X, HIT_Y, 0, 0);
-        }
-        if (mine_owner == FLEET(fseg, foff)->owner) {
-          const uint16_t name = CALL16(fleet_picture_code_maybe, (uint16_t)(rt_bp - 0x1cc), rt_ss);
-          send_message(mine_owner, MSG_FLEET_DESTROYED_OWN_FIELD_maybe, MSG_SUBJECT_NONE, name, type, HIT_X, HIT_Y, 0, 0, 0);
-        } else {
-          send_message(mine_owner, MSG_FIELD_DESTROYED_FLEET_maybe, MSG_SUBJECT_SALVAGE, FAR_REC(struct MapObject, mine_seg, mine_off)->id_kind, FLEET(fseg, foff)->id, type, HIT_X, HIT_Y, 0, 0);
-        }
-      }
-    }
-  }
-
-  if (minefield == 0) {
-    const uint32_t radius_sq = minefield_radius_sq(mine_seg, mine_off);
-    if ((int32_t)radius_sq > shrink) { /* the field shrinks, and everybody the fleet belongs to knows it */
-      set_minefield_radius_sq(mine_seg, mine_off, radius_sq - (uint32_t)shrink);
-      minefield_seen_by(mine_seg, mine_off, (uint16_t)(1u << (owner & 0x1f)));
-    } else {
-      const uint16_t a[2] = {mine_off, mine_seg};
-      (void)far_call(33, 0x015a, a, 2);
-    }
-    NEAR_AT(uint16_ua, range_ptr) = (uint16_t)hit_distance;
-  }
-  FLEET(fseg, foff)->flags |= 0x40;
+  fleet->flags |= FLEET_FLAG_HURT;
   FRAME_LEAVE();
   return 0;
 }
-#undef ENTRY_DIST
-#undef EXIT_DIST
-#undef HIT_XY
-#undef HIT_X
-#undef HIT_Y
-#undef SALVAGE
-#undef FLEET_COPY
-#undef FLEET_LOSSES
+
 /* ---- 22:0x0000 generate_turn ---- */
 
-/* The strings and tables of the data segment that generate_turn works with. */
+/* Strings in the data segment. */
 enum {
-  DS_GAME_FILE_NAME = 0x5764,           /* the game's file name without its extension (a path) */
-  DS_BACKUP_FOLDER = 0x5731,      /* text put between the folder and the file name in the backup path (empty in the static data) */
-  DS_ORDERS_FILE_NAME = 0x5866,         /* g_text_buffer: the name of the orders file being read */
-  DS_EXT_HST = 0x0990,                  /* "hst": 14:0x0508 loads the game with this extension */
-  DSSTR_DOT_X_N = 0x099b,               /* ".x%d": the extension of a player's orders file */
-  DSSTR_DOT_HST = 0x09a0,               /* ".hst" */
-  DSSTR_DOT_HST_BACKUP = 0x09a5,        /* ".hst" again, for the backup path */
-  DS_KEY_TABLE = 0x0980,                /* far pointer to the OrdersKey of each player (g_player_key_table) */
-  DS_PLANET_WORD_TABLE_maybe = 0x0984,  /* far pointer to a word per planet, cleared when the turn starts (22:0x3ec6 reads it) */
-  DS_LANDINGS = 0x0988,                 /* g_landings, g_foreign_transfers: far pointers to two work tables of 12000 and 25000 bytes */
-  DS_FOREIGN_TRANSFERS = 0x098c
+  DS_BACKUP_FOLDER = 22321,                                       /* the name of the backup folder; empty = no such folder */
+  DS_EXT_HST = 2448, /* hst */ DS_X_N = 2452, /* %s.x%d */ DS_DOT_X_N = 2459 /* .x%d */, DS_DOT_HST = 2464, DS_DOT_HST_BACKUP = 2469 /* both .hst */
 };
-static inline void dwr32(uint16_t off, uint32_t v) { wr32(MEM_SEL_DGROUP, off, v); }
-
-/* Bits and values that the generation uses. */
+/* The progress bar (out of 1000) during the turn. */
 enum {
-  CURSOR_WAIT_ID = 0x7f02,              /* the hourglass (IDC_WAIT) */
-  FIXED_SEED_maybe = 1234567890,        /* the random generator's seed when the UI flag below asks for a repeatable turn */
-  UI_FLAG_B_REPEATABLE_maybe = 0x08,    /* g_ui_flags_b_maybe bit 3: repeatable run (fixed seed; the first player has no orders file) */
-  UI_FLAG_BUSY = 0x02,                  /* bit 1 of both UI flag bytes: set while a turn is generated */
-  FILE_VERSION_NEW_MASK = 0xf000,       /* g_file_version: files with none of these bits are from an older version */
-  RANDOM_TAG_VALUES = 8,                /* GameHeader.flags_81 bits 1 to 3 get a random number below 8 when the files are written */
-  RANDOM_TAG_MASK = 0x0e,
-  PLAYER_NUMBER_BITS = 0xf8,            /* Player.record_flags bits 3 to 7: the player's number (set for older files) */
-  PLAYER_STATUS_COMPUTER_maybe = 0x02,  /* Player.status_flags bit 1: a computer player */
-  ORDERS_NONE_maybe = 0x02,             /* low byte of Player.turn_flags, bit 1: the player has no orders file to check */
-  ORDERS_KEY_PROBLEM = 0x04,            /* the same byte, bit 2: his orders key is bad or clashes with another player's */
-  FLEET_SUBJECT_FLAG = 0x8000,          /* or-ed into a fleet id to make the subject of a message "this fleet" */
-  FLEET_FLAG_HIT_MINEFIELD = 0x40,      /* Fleet.flags bit 6, set by 22:0x30b6 */
-  FLEET_FLAG_FOLLOWS_FLEET = 0x80,      /* Fleet.flags bit 7: the fleet's only waypoint follows another fleet (set here) */
-  WAYPOINT_SPEED_BYTES_maybe = 10,      /* the bytes of a waypoint from patrol_warp on (fuel and speed figures?) */
-  FOLLOW_TARGET_FLEET = 2,            /* target kind of a waypoint that follows a fleet */
-  FOLLOW_PASSES = 8,                    /* the passes that resolve fleets following fleets that follow fleets */
-  PLANET_FLAG_HOME_maybe = 0x04,        /* Planet.flags bit 2: the home planet of a player (cleared for all, then set for the homes) */
-  DESIGN_FLAG_BIT7_maybe = 0x80,        /* ShipDesign.flags bit 7, set when 7:0x4d22 says no */
-  ATTRIBUTE_SLOTS = 16,                 /* the attribute slots that 28:0x2200 clamps (Player.attrs has 15, the 16th is the next byte) */
-  COST_ADJUST_DEFAULT = 15,             /* the value Player.research_percent gets when it is out of 0 to 100 */
-  COST_ADJUST_MAX = 100,
-  GROWTH_RATE_MAX_maybe = 20,           /* the byte at Player+0x19, kept in 1 to 20 (the race's growth rate in percent?) */
-  GROWTH_RATE_OFFSET_maybe = 0x19,
-  ATTR_FIRST_ZEROED = 8,                /* the attributes 8 to 13 are zeroed one by one to repair a race */
-  ATTR_LAST_ZEROED = 13,
-  ATTR_FIRST_MAX_maybe = 25,            /* attributes[0] is raised up to 25 as the last step */
-  MB_ICONHAND_ = 0x10,
-  ERROR_CANNOT_READ_ORDERS_maybe = 1,   /* the message box 8:0x8d94 shows when an orders file cannot be read */
-  PROGRESS_TABLES_READY = 370,          /* positions of the progress bar (out of 1000) */
-  PROGRESS_FIRST_ORDERS = 370,
-  PROGRESS_ORDERS_SPAN = 60,
-  PROGRESS_ORDERS_READ = 440,
-  PROGRESS_RACES = 530,
-  PROGRESS_MOVEMENT = 550,
-  PROGRESS_PRODUCTION = 650,
-  PROGRESS_RESEARCH = 700,
-  PROGRESS_SECOND_MAP_OBJECTS = 750,
-  PROGRESS_FUEL = 770,
-  PROGRESS_AFTER_TURN = 850,
-  PROGRESS_AFTER_BATTLES = 852,
-  PROGRESS_SCORES = 854,
-  PROGRESS_BACKUP = 856,
-  PROGRESS_BACKUP_SPAN = 17,
-  PROGRESS_WRITE = 875,
-  PROGRESS_WRITE_SPAN = 122,
-  PROGRESS_FILES_WRITTEN = 998,
-  PROGRESS_TABLES_RELEASED = 1000,
-  PROGRESS_LOAD = 360
+  PROGRESS_LOAD = 360, PROGRESS_TABLES_READY = 370, PROGRESS_ORDERS = 60 /* for all players */, PROGRESS_ORDERS_READ = 440, PROGRESS_RACES = 530, PROGRESS_MOVEMENT = 550,
+  PROGRESS_PRODUCTION = 650, PROGRESS_PLANETS = 700, PROGRESS_SECOND_MAP_OBJECTS = 750, PROGRESS_FUEL = 770, PROGRESS_AFTER_TURN = 850, PROGRESS_AFTER_ESTIMATES = 852,
+  PROGRESS_SCORES = 854, PROGRESS_BACKUP = 856, PROGRESS_BACKUP_SPAN = 17, PROGRESS_WRITE = 875, PROGRESS_WRITE_SPAN = 122, PROGRESS_FILES_WRITTEN = 998, PROGRESS_DONE = 1000
 };
-/* Messages that generate_turn sends. */
-enum {
-  MSG_ORDERS_KEY_BAD_maybe = 0x100,     /* +1 when another player has the same key */
-  MSG_ORDERS_KEY_REPEATED_maybe = 0x103,
-  MSG_RACE_ADJUSTED_maybe = 0x117,
-  MSG_FOLLOWED_FLEET_GONE_maybe = 0x138,
-  MSG_SUBJECT_PLAYERS_maybe = 0xfffb
-};
+/* Stack slots of generate_turn whose address a callee gets. */
+enum { CATCH_BUFFER_AT = -74, BACKUP_PATH_AT = -350, ATTACK_AT = -32, DEFENSE_AT = -30, SPEED_AT = -22 };
 
-enum { ORDERS_KEY_NONE = 0xffffffffu };
-
-static inline uint16_t player_row_address(uint16_t player) { return (uint16_t)(DS_PLAYERS + (uint16_t)(player * sizeof(struct Player))); }
-/* The low byte of Player.turn_flags: the orders flags above. */
-static inline uint8_t *player_orders_flags(uint16_t player) { return (uint8_t *)player_row(player) + FLD(struct Player, turn_flags); }
-/* The planet a player starts at: the word at Player+8. */
-static inline uint16_t player_home_planet_maybe(uint16_t player) { return drd16((uint16_t)(player_row_address(player) + 8)); }
-/* The byte at Player+0x19. */
-static inline int8_t *player_growth_rate_maybe(uint16_t player) { return (int8_t *)player_row(player) + GROWTH_RATE_OFFSET_maybe; }
-/* The allocated size of a waypoint list: the byte at +2 of its header (struct WaypointListHdr has it as padding). */
-static inline uint8_t waypoint_list_capacity_maybe(uint32_t list) { return rd8(FP_SEG(list), (uint16_t)(FP_OFF(list) + 2)); }
-/* A design's rating word: the dword at ShipDesign+0x87 (struct ShipDesign has it as padding). */
-static inline void set_design_rating_maybe(struct ShipDesign *design, uint32_t rating) { memcpy(&design->rating, &rating, sizeof rating); }
-
-/* ---- the game's calls ---- */
-static void forget_loaded_game(void) { CALL(close_game); }
-static void seed_random_maybe(uint32_t seed) { CALL(seed_random, (uint16_t)seed, (uint16_t)(seed >> 16)); }
-static bool load_game_file(uint16_t name, uint16_t extension) { return CALL16(load_game, name, extension) != 0; }
 static void show_progress(uint16_t position) { CALL(set_progress, position); }
-/* The share of a progress step that each of the players and the host file gets: step / (player count + 1). */
-static uint16_t progress_share(uint16_t step) { return (uint16_t)((int16_t)step / (int16_t)(uint16_t)(g_player_count + 1)); }
-static uint32_t heap_alloc_zone6(uint16_t size)
+/* The share of a progress step that each of the players and the host file gets. */
+static uint16_t progress_share(uint16_t step) { return (uint16_t)((int16_t)step / (int16_t)(g_player_count + 1)); }
+enum { TURN_HEAP = 6 };
+static uint32_t turn_alloc(uint16_t size) { return CALL(heap_alloc, size, TURN_HEAP); }
+static void turn_free(uint32_ua *block)
 {
-  const uint16_t a[2] = {size, 6};
-  return far_call(12, 0x0232, a, 2);
+  CALL(heap_free, ARG32(*block), TURN_HEAP);
+  *block = 0;
 }
-static void heap_free_zone6(uint16_t table)
-{
-  const uint32_t block = drd32(table);
-  const uint16_t a[3] = {FP_OFF(block), FP_SEG(block), 6};
-  (void)far_call(12, 0x04d0, a, 3);
-  dwr32(table, 0);
-}
-static void remove_file(uint16_t path) { CALL(crt_remove, path); }
-static void rename_file(uint16_t from, uint16_t to) { CALL(crt_rename, from, to); }
 static bool file_exists(uint16_t path) { return CALL16(crt_access, path, 0) != 0xffff; }
-static void copy_file(uint16_t from, uint16_t to) { CALL(copy_game_file, from, to); }
-static uint16_t last_backslash(uint16_t path) { return CALL16(crt_strrchr, path, '\\'); }
-static uint16_t race_points_maybe(uint16_t player) { return CALL16(race_points, player_row_address(player)); }
-/* Zero-terminated strings in the data segment (the stack is in the same segment): length, copy and append. */
-static uint16_t ds_length(uint16_t at)
-{
-  uint16_t n = 0;
-  while (drd8((uint16_t)(at + n)) != 0) n++;
-  return n;
-}
-static void ds_copy(uint16_t to, uint16_t from)
-{
-  memcpy(LIN(MK_FP(MEM_SEL_DGROUP, to)), LIN(MK_FP(MEM_SEL_DGROUP, from)), (size_t)ds_length(from) + 1);
-}
-static void ds_append(uint16_t to, uint16_t from) { ds_copy((uint16_t)(to + ds_length(to)), from); }
-
-/* _wsprintf(DS:dest, DS:format, words): the original pushes the variable words first and the two far pointers below them. */
-static void format_ds(uint16_t dest, uint16_t format, const uint16_t *words, uint16_t count)
-{
-  const uint16_t sp0 = rt_sp;
-  uint16_t sp = sp0;
-  for (uint16_t i = count; i > 0; i--) {
-    sp = (uint16_t)(sp - 2);
-    wr16(rt_ss, sp, words[i - 1]);
-  }
-  sp = (uint16_t)(sp - 2);
-  wr16(rt_ss, sp, MEM_SEL_DGROUP);
-  sp = (uint16_t)(sp - 2);
-  wr16(rt_ss, sp, format);
-  sp = (uint16_t)(sp - 2);
-  wr16(rt_ss, sp, MEM_SEL_DGROUP);
-  sp = (uint16_t)(sp - 2);
-  wr16(rt_ss, sp, dest);
-  rt_sp = sp;
-  (void)_wsprintf(MK_FP(MEM_SEL_DGROUP, dest), MK_FP(MEM_SEL_DGROUP, format), MK_FP(rt_ss, (uint16_t)(sp + 8)));
-  rt_sp = sp0;
-}
-
-/* The catch buffer in the frame (18 bytes at BP-0x4a). */
-static uint16_t catch_buffer_address(void) { return (uint16_t)(rt_bp - 0x4a); }
+/* A string in the data segment (the stack is in it too). */
+static void *ds_text(uint16_t at) { return LINN(at); }
 
 /* ---- loading ---- */
 
 /* Files from an older version have no player number in Player.record_flags: when none of the players has one, the players are numbered. */
 static void number_players_of_old_file(void)
 {
-  if ((g_file_version & FILE_VERSION_NEW_MASK) != 0) return;
+  enum { NEW_VERSION = 61440 /* any of these bits */, PLAYER_NUMBER_MASK = 248, PLAYER_NUMBER_SHIFT = 3 };
+  if ((g_file_version & NEW_VERSION) != 0) return;
   uint16_t player = 0;
   for (; (int16_t)player < (int16_t)g_player_count; player++)
-    if ((player_row(player)->record_flags & PLAYER_NUMBER_BITS) != 0) break;
+    if ((player_row(player)->record_flags & PLAYER_NUMBER_MASK) != 0) break;
   if (player != g_player_count) return;
   for (player = 0; (int16_t)player < (int16_t)g_player_count; player++) {
     struct Player *row = player_row(player);
-    row->record_flags = (uint8_t)((row->record_flags & ~PLAYER_NUMBER_BITS) | ((player << 3) & PLAYER_NUMBER_BITS));
+    row->record_flags = (uint8_t)((row->record_flags & ~PLAYER_NUMBER_MASK) | ((player << PLAYER_NUMBER_SHIFT) & PLAYER_NUMBER_MASK));
   }
 }
 
-/* The work tables of the turn: two blocks of 12000 and 25000 bytes, a cleared word per planet, and the keys of the players' orders. */
+/* The work tables of the turn. */
 static void allocate_turn_tables(void)
 {
-  dwr32(DS_LANDINGS, heap_alloc_zone6(12000));
-  dwr32(DS_FOREIGN_TRANSFERS, heap_alloc_zone6(25000));
-  const uint16_t planet_bytes = (uint16_t)(g_planet_count_in_game + g_planet_count_in_game);
-  const uint32_t words = heap_alloc_zone6(planet_bytes);
-  dwr32(DS_PLANET_WORD_TABLE_maybe, words);
-  memset(LIN(words), 0, planet_bytes);
-  dwr32(DS_KEY_TABLE, heap_alloc_zone6((uint16_t)(g_player_count << 4)));
+  enum { LANDINGS_SIZE = 12000, TRANSFERS_SIZE = 25000 };
+  g_landings = turn_alloc(LANDINGS_SIZE);
+  g_foreign_transfers = turn_alloc(TRANSFERS_SIZE);
+  const uint16_t size = (uint16_t)(g_planet_count_in_game * sizeof(uint16_t));
+  g_planet_scrap_resources = turn_alloc(size);
+  memset(LIN(g_planet_scrap_resources), 0, size);
+  g_player_key_table = turn_alloc((uint16_t)(g_player_count * sizeof(struct OrdersKey)));
 }
 static void release_turn_tables(void)
 {
-  heap_free_zone6(DS_PLANET_WORD_TABLE_maybe);
-  heap_free_zone6(DS_KEY_TABLE);
-  heap_free_zone6(DS_LANDINGS);
-  heap_free_zone6(DS_FOREIGN_TRANSFERS);
+  turn_free((uint32_ua *)&g_planet_scrap_resources);
+  turn_free((uint32_ua *)&g_player_key_table);
+  turn_free((uint32_ua *)&g_landings);
+  turn_free((uint32_ua *)&g_foreign_transfers);
 }
 
-/* Read the orders file of every player (9:0x78a0 finds and reads it, 9:0x649a checks it) into the key table. False when a file
+enum { NO_KEY = -1 };
+/* Read the orders file of every player and carry them out. False when a file
  * cannot be read (after the message box). */
 static bool read_orders_files(void)
 {
+  enum { CANNOT_READ_ORDERS = 1 };
   for (uint16_t player = 0; (int16_t)player < (int16_t)g_player_count; player++) {
-    const uint16_t words[3] = {DS_GAME_FILE_NAME, MEM_SEL_DGROUP, (uint16_t)(player + 1)};
-    format_ds(DS_ORDERS_FILE_NAME, DSSTR_X_N, words, 3);
+    push16((uint16_t)(player + 1));
+    push32(ds_far(DS_GAME_FILE_NAME));
+    _wsprintf(ds_far(DS_TEXT_BUFFER), ds_far(DS_X_N), MK_FP(rt_ss, rt_sp));
+    drop_words(3);
     g_current_player = player;
-    orders_key(player)->key = ORDERS_KEY_NONE;
-    if (CALL16(load_orders, DS_ORDERS_FILE_NAME) != 0 && CALL16(replay_orders) == 0) {
-      CALL(show_message, ERROR_CANNOT_READ_ORDERS_maybe, MB_ICONHAND_);
+    orders_key(player)->key = (uint32_t)NO_KEY;
+    if (CALL16(load_orders, DS_TEXT_BUFFER) != 0 && CALL16(replay_orders) == 0) {
+      CALL(show_message, CANNOT_READ_ORDERS, MB_ICONHAND);
       return false;
     }
-    show_progress((uint16_t)(MulDiv(PROGRESS_ORDERS_SPAN, (int16_t)(player + 1), (int16_t)g_player_count) + PROGRESS_FIRST_ORDERS));
+    show_progress((uint16_t)(MulDiv(PROGRESS_ORDERS, (int16_t)(player + 1), (int16_t)g_player_count) + PROGRESS_TABLES_READY));
   }
   return true;
 }
@@ -1987,58 +1275,51 @@ static bool read_orders_files(void)
 /* A player whose orders file is looked at: he is not marked as having none and is not a computer player. */
 static bool player_expects_orders(uint16_t player)
 {
-  return (*player_orders_flags(player) & ORDERS_NONE_maybe) == 0 && (player_row(player)->status_flags & PLAYER_STATUS_COMPUTER_maybe) == 0;
+  return (player_row(player)->turn_flags & NO_ORDERS_EXPECTED) == 0 && (player_row(player)->status_flags & PLAYER_STATUS_COMPUTER) == 0;
 }
-/* Check the keys of the orders files: 14:0x2bb4 refuses a key it does not accept, and two players with the same key must carry
- * the same bytes after it. Players whose key is refused or who clash with an earlier player get ORDERS_KEY_PROBLEM. */
+/* Look at the serial numbers in the orders files: a player whose number is not a real one has a problem, and so have two players with the same number from
+ * different computers. */
 static void check_orders_keys(void)
 {
-  const bool first_player_has_no_orders = (g_ui_flags_b_maybe & UI_FLAG_B_REPEATABLE_maybe) != 0;
   for (uint16_t player = 0; (int16_t)player < (int16_t)g_player_count; player++) {
-    uint8_t *flags = player_orders_flags(player);
-    if (!player_expects_orders(player) || (first_player_has_no_orders && player == 0)) {
-      *flags = (uint8_t)(*flags & ~ORDERS_KEY_PROBLEM);
-      continue;
-    }
+    struct Player *row = player_row(player);
     const struct OrdersKey *mine = orders_key(player);
-    if (mine->key != ORDERS_KEY_NONE) {
-      if (CALL16(is_serial_number, (uint16_t)mine->key, (uint16_t)(mine->key >> 16)) == 0) {
-        *flags = (uint8_t)(*flags | ORDERS_KEY_PROBLEM);
-        continue;
-      }
-    } else {
+    const bool expected = player_expects_orders(player) && !(player == 0 && (g_ui_flags_b_maybe & REPEATABLE_TURN) != 0);
+    if (expected && mine->key == (uint32_t)NO_KEY) continue;
+    row->turn_flags &= (uint16_t)~KEY_PROBLEM;
+    if (!expected) continue;
+    if (CALL16(is_serial_number, ARG32(mine->key)) == 0) {
+      row->turn_flags |= KEY_PROBLEM;
       continue;
     }
-    *flags = (uint8_t)(*flags & ~ORDERS_KEY_PROBLEM);
     for (uint16_t earlier = 0; earlier < player; earlier++) {
       const struct OrdersKey *other = orders_key(earlier);
-      if (player_expects_orders(earlier) && other->key == mine->key && memcmp(mine->proof, other->proof, sizeof mine->proof) != 0) {
-        *player_orders_flags(earlier) = (uint8_t)(*player_orders_flags(earlier) | ORDERS_KEY_PROBLEM);
-        *flags = (uint8_t)(*flags | ORDERS_KEY_PROBLEM);
-      }
+      if (!player_expects_orders(earlier) || other->key != mine->key || memcmp(mine->proof, other->proof, sizeof mine->proof) == 0) continue;
+      player_row(earlier)->turn_flags |= KEY_PROBLEM;
+      row->turn_flags |= KEY_PROBLEM;
     }
   }
 }
-/* Tell the players with a key problem (3:0x04a2 names the player they clash with, or 0xffff). */
+/* Tell the players with a problem; every eighth year nothing of theirs moves. */
 static void report_orders_key_problems(void)
 {
+  enum { USURPER = 256, SAME_AS_OTHER, STRIKE = 259 };
   for (uint16_t player = 0; (int16_t)player < (int16_t)g_player_count; player++) {
-    if ((*player_orders_flags(player) & ORDERS_KEY_PROBLEM) == 0) continue;
-    const uint16_t clash = (uint16_t)far_call(3, 0x04a2, &player, 1);
-    send_message2(player, (uint16_t)(MSG_ORDERS_KEY_BAD_maybe + (clash != NO_PLAYER ? 1 : 0)), MSG_SUBJECT_PLAYERS_maybe, clash, 0);
-    if (g_current_turn > 10 && (g_current_turn & 7) == (player & 7)) send_message2(player, MSG_ORDERS_KEY_REPEATED_maybe, MSG_SUBJECT_PLAYERS_maybe, 0, 0);
+    if ((player_row(player)->turn_flags & KEY_PROBLEM) == 0) continue;
+    const uint16_t other = CALL16(find_player_key_conflict, player);
+    send_message2(player, other == NO_PLAYER ? USURPER : SAME_AS_OTHER, MSG_SUBJECT_PLAYERS, other, 0);
+    if (fleets_on_strike(player)) send_message2(player, STRIKE, MSG_SUBJECT_PLAYERS, 0, 0);
   }
 }
 
-/* Every design in use gets its first slot back to category 1, item 1 and at least one part. */
+/* The first slot of a ship design must hold an engine. */
 static void repair_design_first_slots(void)
 {
   for (uint16_t player = 0; (int16_t)player < (int16_t)g_player_count; player++) {
-    const uint32_t designs = player_designs(player);
     for (uint16_t slot = 0; slot < SHIP_DESIGNS_PER_PLAYER; slot++) {
-      struct ShipDesign *design = design_of(designs, slot);
-      if ((design->flags & DESIGN_FLAG_FREE) != 0 || design->slots[0].category == 1) continue;
-      design->slots[0].category = 1;
+      struct ShipDesign *design = design_of(player_designs(player), slot);
+      if ((design->flags & DESIGN_FLAG_FREE) != 0 || design->slots[0].category == PARTS_ENGINES) continue;
+      design->slots[0].category = PARTS_ENGINES;
       design->slots[0].item = 1;
       if (design->slots[0].count < 1) design->slots[0].count = 1;
     }
@@ -2047,158 +1328,132 @@ static void repair_design_first_slots(void)
 
 /* ---- fleets that follow fleets ---- */
 
-/* A fleet whose only waypoint follows another fleet. */
-static bool fleet_only_follows_fleet(uint16_t fseg, uint16_t foff)
+/* Is the only waypoint of a fleet another fleet? */
+static bool only_follows_fleet(const struct Fleet *fleet)
 {
-  return FLEET(fseg, foff)->waypoint_count == 1 && waypoint_target_kind(fleet_waypoint(fseg, foff, 0)) == FOLLOW_TARGET_FLEET;
+  return fleet->waypoint_count == 1 && waypoint_target_kind(FLEET_WAYPOINT(fleet->waypoints, 0)) == OBJECT_FLEET;
 }
-/* Clear the minefield flag of every fleet and mark the fleets that follow a fleet (FLEET_FLAG_FOLLOWS_FLEET). True when there is one. */
-static bool mark_fleets_that_follow_fleets(void)
+/* Note which fleets follow a fleet; is there one? */
+static bool mark_followers(void)
 {
   bool any = false;
-  for (uint16_t index = 0; (int16_t)index < (int16_t)g_fleet_count; index++) {
-    const uint32_t fleet = fleet_ptr_at((uint16_t)(index << 2));
-    if (fleet == 0) break;
-    struct Fleet *f = FLEET(FP_SEG(fleet), FP_OFF(fleet));
-    f->flags = (uint8_t)(f->flags & ~FLEET_FLAG_HIT_MINEFIELD);
-    if (fleet_only_follows_fleet(FP_SEG(fleet), FP_OFF(fleet))) {
-      any = true;
-      f->flags = (uint8_t)(f->flags | FLEET_FLAG_FOLLOWS_FLEET);
-    } else {
-      f->flags = (uint8_t)(f->flags & ~FLEET_FLAG_FOLLOWS_FLEET);
-    }
+  uint32_t at;
+  for (uint16_t n = 0; (at = fleet_at(n)) != 0; n++) {
+    struct Fleet *fleet = FAR_AT(struct Fleet, at);
+    fleet->flags &= (uint8_t) ~(FLEET_FLAG_HURT | FOLLOWS_FLEET);
+    if (!only_follows_fleet(fleet)) continue;
+    any = true;
+    fleet->flags |= FOLLOWS_FLEET;
   }
   return any;
 }
-/* The follower gets two waypoints: the second is the followed fleet's second waypoint, with the speed fields of its own first. */
-static void give_follower_the_route(uint16_t fseg, uint16_t foff, uint16_t tseg, uint16_t toff)
+/* A follower gets a second waypoint: that of the fleet it follows, but with its own orders. */
+static void take_route_of(struct Fleet *fleet, const struct Fleet *followed)
 {
-  uint32_t list = FLEET(fseg, foff)->waypoints;
-  if (waypoint_list_capacity_maybe(list) <= 1) {
-    const uint16_t a[3] = {FP_OFF(list), FP_SEG(list), 2};
-    FLEET(fseg, foff)->waypoints = far_call(12, 0x0528, a, 3);
-  }
-  struct Waypoint *second = fleet_waypoint(fseg, foff, 1);
-  *second = *fleet_waypoint(tseg, toff, 1);
-  memcpy((uint8_t *)second + FLD(struct Waypoint, patrol_warp), (uint8_t *)fleet_waypoint(fseg, foff, 0) + FLD(struct Waypoint, patrol_warp), WAYPOINT_SPEED_BYTES_maybe);
-  FLEET(fseg, foff)->waypoint_count = 2;
-  list = FLEET(fseg, foff)->waypoints;
-  FAR_REC(struct WaypointListHdr, FP_SEG(list), FP_OFF(list))->count = 2;
+  if (FAR_AT(struct ListHeader, fleet->waypoints)->capacity <= 1) fleet->waypoints = CALL(typed_array_resize, ARG32(fleet->waypoints), 2);
+  struct Waypoint *second = FLEET_WAYPOINT(fleet->waypoints, 1);
+  *second = *FLEET_WAYPOINT(followed->waypoints, 1);
+  memcpy(second->cargo_orders, FLEET_WAYPOINT(fleet->waypoints, 0)->cargo_orders, sizeof second->cargo_orders);
+  fleet->waypoint_count = 2;
+  FAR_AT(struct ListHeader, fleet->waypoints)->count = 2;
 }
-/* A follower gets the route of the fleet it follows once that fleet has a route of its own. A follower whose fleet is gone, or
- * cannot be followed, is told so and stops following. Up to FOLLOW_PASSES passes handle chains of followers. */
-static void resolve_fleets_that_follow_fleets(void)
+/* The followers take the route of the fleet they follow; one that follows a follower gets it in a later pass. */
+static void resolve_followers(void)
 {
+  enum { PASSES = 8, LEADER_DOES_NOT_MOVE = 312 };
   bool changed = true;
-  for (uint16_t pass = 0; pass < FOLLOW_PASSES && changed; pass++) {
+  for (uint16_t pass = 0; pass < PASSES && changed; pass++) {
     changed = false;
-    for (uint16_t index = 0; (int16_t)index < (int16_t)g_fleet_count; index++) {
-      const uint32_t fleet = fleet_ptr_at((uint16_t)(index << 2));
-      if (fleet == 0) break;
-      const uint16_t fseg = FP_SEG(fleet), foff = FP_OFF(fleet);
-      struct Fleet *f = FLEET(fseg, foff);
-      if ((f->flags & FLEET_FLAG_FOLLOWS_FLEET) == 0 || f->waypoint_count != 1) continue;
-      const struct Waypoint here = *fleet_waypoint(fseg, foff, 0);
-      if (waypoint_target_kind(&here) != FOLLOW_TARGET_FLEET) {
-        f->flags = (uint8_t)(f->flags & ~FLEET_FLAG_FOLLOWS_FLEET);
+    uint32_t at;
+    for (uint16_t n = 0; (at = fleet_at(n)) != 0; n++) {
+      struct Fleet *fleet = FAR_AT(struct Fleet, at);
+      if ((fleet->flags & FOLLOWS_FLEET) == 0 || fleet->waypoint_count != 1) continue;
+      if (!only_follows_fleet(fleet)) {
+        fleet->flags &= (uint8_t)~FOLLOWS_FLEET;
         continue;
       }
-      const uint32_t followed = fleet_by_id(here.target_id);
-      const uint16_t tseg = FP_SEG(followed), toff = FP_OFF(followed);
-      if (followed == 0 || (FLEET(tseg, toff)->waypoint_count == 1 && waypoint_target_kind(fleet_waypoint(tseg, toff, 0)) != FOLLOW_TARGET_FLEET)) {
-        send_message(f->owner, MSG_FOLLOWED_FLEET_GONE_maybe, (uint16_t)(f->id | FLEET_SUBJECT_FLAG), f->id, 0, 0, 0, 0, 0, 0);
-        f->flags = (uint8_t)(f->flags & ~FLEET_FLAG_FOLLOWS_FLEET);
-        continue;
+      const uint32_t followed_at = fleet_by_id(FLEET_WAYPOINT(fleet->waypoints, 0)->target_id);
+      const struct Fleet *followed = FAR_AT(struct Fleet, followed_at);
+      if (followed_at == 0 || (followed->waypoint_count == 1 && !only_follows_fleet(followed))) {
+        send_message(fleet->owner, LEADER_DOES_NOT_MOVE, (uint16_t)(fleet->id | FLEET_SUBJECT_FLAG), fleet->id, 0, 0, 0, 0, 0, 0);
+        fleet->flags &= (uint8_t)~FOLLOWS_FLEET;
+      } else if (followed->waypoint_count != 1) {
+        changed = true;
+        take_route_of(fleet, followed);
       }
-      if (FLEET(tseg, toff)->waypoint_count == 1) continue; /* it follows a fleet too: a later pass */
-      changed = true;
-      give_follower_the_route(fseg, foff, tseg, toff);
     }
   }
 }
 
 /* ---- the turn ---- */
 
-/* A race whose advantage points (28:0x2d30) are negative is repaired for a human player, step by step until they are not:
- * the growth rate goes down to 1, then the attributes 8 to 13 are zeroed one by one, then attribute 0 is raised up to 25. */
+/* Bring the race of a player back inside the rules. When its advantage points are negative, the race of a human player gets worse step by step until they are not:
+ * less growth, then the research and the other cheap things, then fewer resources from the colonists. */
+static bool race_is_legal(uint16_t player) { return CALLS(race_points, player_row_address(player)) >= 0; }
 static void repair_player_race(uint16_t player)
 {
-  struct Player *row = player_row(player);
-  for (uint16_t attribute = 0; attribute < ATTRIBUTE_SLOTS; attribute++) {
-    const uint16_t value = CALL16(race_attribute, player_row_address(player), attribute);
-    CALL(set_race_attribute, player_row_address(player), attribute, value); /* writes it back inside its limits */
+  enum { RACE_CHANGED = 279, HIGHEST_GROWTH = 20, NORMAL_RESEARCH = 15 /* percent */, FIRST_RESEARCH_COST = 8, LAST_RESEARCH_COST = 13, FEWEST_RESOURCES = 25 };
+  struct Player *race = player_row(player);
+  for (uint16_t n = 0; n < sizeof race->attrs; n++) {
+    const uint16_t value = CALL16(race_attribute, player_row_address(player), n);
+    CALL(set_race_attribute, player_row_address(player), n, value); /* this keeps it inside its limits */
   }
-  if (row->research_percent < 0 || row->research_percent > COST_ADJUST_MAX) row->research_percent = COST_ADJUST_DEFAULT;
-  int8_t *growth = player_growth_rate_maybe(player);
-  if (*growth < 0) *growth = 1;
-  if (*growth > GROWTH_RATE_MAX_maybe) *growth = GROWTH_RATE_MAX_maybe;
-  int16_t points = (int16_t)race_points_maybe(player);
-  if (points >= 0 || (row->status_flags & PLAYER_STATUS_COMPUTER_maybe) != 0) return;
-  send_message2(player, MSG_RACE_ADJUSTED_maybe, NO_PLAYER, 0, 0);
-  while (*growth > 1) {
-    (*growth)--;
-    points = (int16_t)race_points_maybe(player);
-    if (points >= 0) break;
+  if (race->research_percent < 0 || race->research_percent > 100) race->research_percent = NORMAL_RESEARCH;
+  if (race->growth_rate < 0) race->growth_rate = 1;
+  if (race->growth_rate > HIGHEST_GROWTH) race->growth_rate = HIGHEST_GROWTH;
+  if (race_is_legal(player) || (race->status_flags & PLAYER_STATUS_COMPUTER) != 0) return;
+  send_message2(player, RACE_CHANGED, MSG_SUBJECT_NONE, 0, 0);
+  while (race->growth_rate > 1) {
+    race->growth_rate--;
+    if (race_is_legal(player)) return;
   }
-  if (points >= 0) return;
-  for (uint16_t attribute = ATTR_FIRST_ZEROED; attribute <= ATTR_LAST_ZEROED; attribute++) {
-    row->attrs[attribute] = 0;
-    points = (int16_t)race_points_maybe(player);
-    if (points >= 0) break;
+  for (uint16_t n = FIRST_RESEARCH_COST; n <= LAST_RESEARCH_COST; n++) {
+    race->attrs[n] = 0;
+    if (race_is_legal(player)) return;
   }
-  if (points >= 0) return;
-  while (row->attrs[0] < ATTR_FIRST_MAX_maybe) {
-    row->attrs[0]++;
-    points = (int16_t)race_points_maybe(player);
-    if (points >= 0) break;
+  while (race->attrs[RACE_ATTR_COLONISTS_PER_RESOURCE] < FEWEST_RESOURCES) {
+    race->attrs[RACE_ATTR_COLONISTS_PER_RESOURCE]++;
+    if (race_is_legal(player)) return;
   }
 }
 
-/* Every planet loses the home flag, then the home planet of every player gets it. */
 static void flag_home_planets(void)
 {
-  const uint16_t seg = g_planet_table_segment_maybe;
-  const uint16_t end = (uint16_t)(g_planet_table + (uint16_t)((int16_t)g_planet_count * (int16_t)sizeof(struct Planet)));
-  for (uint16_t at = g_planet_table; at < end; at = (uint16_t)(at + sizeof(struct Planet)))
-    PLANET(seg, at)->flags = (uint8_t)(PLANET(seg, at)->flags & ~PLANET_FLAG_HOME_maybe);
-  for (uint16_t player = 0; (int16_t)player < (int16_t)g_player_count; player++) {
-    const uint16_t at = (uint16_t)(g_planet_table + (uint16_t)((int16_t)player_home_planet_maybe(player) * (int16_t)sizeof(struct Planet)));
-    PLANET(seg, at)->flags = (uint8_t)(PLANET(seg, at)->flags | PLANET_FLAG_HOME_maybe);
-  }
+  for (uint16_t n = 0; n < g_planet_count; n++) FAR_AT(struct Planet, planet_at(n))->flags &= (uint8_t)~HOME_PLANET;
+  for (uint16_t player = 0; (int16_t)player < (int16_t)g_player_count; player++) FAR_AT(struct Planet, planet_at(player_row(player)->home_planet_id))->flags |= HOME_PLANET;
 }
 
 /* The parts of the turn between the orders and the scores. */
 static void run_turn_phases(void)
 {
   show_progress(PROGRESS_ORDERS_READ);
-  const uint16_t first_pass = 0, second_pass = 1;
-  (void)far_call(22, 0x0e92, &first_pass, 1); /* run_fleet_order_phases(0) */
+  CALL(run_fleet_order_phases, 0);
   show_progress(PROGRESS_RACES);
   for (uint16_t player = 0; (int16_t)player < (int16_t)g_player_count; player++) repair_player_race(player);
   CALL(hide_minefields);
-  (void)far_call(22, 0x0f6e, &first_pass, 1); /* move_map_objects(0) */
+  CALL(move_map_objects, 0);
   show_progress(PROGRESS_MOVEMENT);
-  (void)far_call(22, 0x1f18, NULL, 0); /* move_fleets */
+  CALL(move_fleets);
   flag_home_planets();
   show_progress(PROGRESS_PRODUCTION);
   CALL(wear_down_map_objects);
   CALL(grow_colonists_in_fleets);
-  show_progress(PROGRESS_RESEARCH);
+  show_progress(PROGRESS_PLANETS);
   CALL(run_planet_production);
   show_progress(PROGRESS_SECOND_MAP_OBJECTS);
-  (void)far_call(22, 0x0f6e, &second_pass, 1); /* move_map_objects(1) */
+  CALL(move_map_objects, 1);
   show_progress(PROGRESS_FUEL);
-  (void)far_call(22, 0x1cfa, NULL, 0);         /* regenerate_fleet_fuel */
-  (void)far_call(22, 0x0e92, &second_pass, 1); /* run_fleet_order_phases(1) */
+  CALL(regenerate_fleet_fuel);
+  CALL(run_fleet_order_phases, 1);
   CALL(sweep_mines);
   CALL(repair_ships_and_starbases);
   CALL(terraform_for_claim_adjusters);
   CALL(terraform_from_orbit);
   show_progress(PROGRESS_AFTER_TURN);
   CALL(punish_bad_keys);
-  (void)CALL(fix_fleet_waypoints_maybe);
+  CALL(retarget_all_waypoints);
   CALL(update_estimates);
-  show_progress(PROGRESS_AFTER_BATTLES);
+  show_progress(PROGRESS_AFTER_ESTIMATES);
   CALL(change_file_mark, 2, NO_PLAYER, 1, 0);
   CALL(make_backup_folder);
   g_current_turn++;
@@ -2206,115 +1461,94 @@ static void run_turn_phases(void)
 
 /* ---- the scores and the files ---- */
 
-/* The buffer for the backup path: 0x100 bytes at BP-0x15e. */
-static uint16_t backup_path_address(void) { return (uint16_t)(rt_bp - 0x15e); }
-/* The path of the backup copy of the game file in `backup`: the game file's folder, then DS_BACKUP_FOLDER, then the file's name. */
+/* The path of the backup copies: the folder of the game, the backup folder, and the name of the game. */
 static void build_backup_path(uint16_t backup)
 {
-  const uint16_t slash = last_backslash(DS_GAME_FILE_NAME);
-  if (slash == 0) {
-    ds_copy(backup, DS_BACKUP_FOLDER);
-    ds_append(backup, DS_GAME_FILE_NAME);
-  } else {
-    ds_copy(backup, DS_GAME_FILE_NAME);
-    dwr8((uint16_t)(backup + (uint16_t)(slash - DS_GAME_FILE_NAME) + 1), 0); /* keep the folder and its backslash */
-    ds_append(backup, DS_BACKUP_FOLDER);
-    ds_append(backup, (uint16_t)(slash + 1));
-  }
+  uint8_t *path = ds_text(backup), *game = ds_text(DS_GAME_FILE_NAME);
+  const uint16_t slash = CALL16(crt_strrchr, DS_GAME_FILE_NAME, '\\');
+  const uint16_t folder_length = slash == 0 ? 0 : (uint16_t)(slash - DS_GAME_FILE_NAME + 1);
+  memcpy(path, game, folder_length);
+  strcpy((void *)(path + folder_length), (void *)g_backup_folder);
+  strcat((void *)path, (void *)(game + folder_length));
 }
 
-/* Out words of 7:0x336a, a design's rating parts. */
-#define RATING_PART_A L16(-0x20)
-#define RATING_PART_B L16(-0x1e)
-#define RATING_PART_C L16(-0x16)
-/* The rating word of every design in use: for a starbase design the square of (100 - 9:0x55f4), for a ship design the parts of 7:0x336a
- * packed into 11, 11, 7 and 3 bits; 7:0x4d22 decides whether the design gets ShipDesign.flags bit 7. */
+/* Give the designs of a player their ratings, with which the computer players compare them. */
 static void rate_designs(uint16_t player)
 {
-  const uint32_t starbases = drd32((uint16_t)(DS_SB_DESIGNS + (uint16_t)(player << 2)));
+  enum { RATING_MASK = 2047, SPEED_MASK = 7, DEFENSE_MASK = 127, ATTACK_SHIFT = 11, DEFENSE_SHIFT = 22, SPEED_SHIFT = 29 };
   for (uint16_t slot = 0; slot < STARBASE_DESIGNS_PER_PLAYER; slot++) {
-    struct ShipDesign *design = design_of(starbases, slot);
+    const uint32_t at = player_starbase_design(player, slot);
+    struct ShipDesign *design = FAR_AT(struct ShipDesign, at);
     if ((design->flags & DESIGN_FLAG_FREE) != 0) continue;
-    const uint16_t at = (uint16_t)(FP_OFF(starbases) + (uint16_t)(slot * sizeof(struct ShipDesign)));
-    const uint16_t answer = CALL16(design_cloak_percent, at, FP_SEG(starbases), player, 0);
-    const int32_t shortfall = (int16_t)(uint16_t)(100 - answer);
-    set_design_rating_maybe(design, (uint32_t)(shortfall * shortfall));
+    const int16_t visible = (int16_t)(100 - CALL16(design_cloak_percent, ARG32(at), player, 0));
+    design->rating = (uint32_t)(visible * visible);
   }
-  const uint32_t ships = player_designs(player);
   for (uint16_t slot = 0; slot < SHIP_DESIGNS_PER_PLAYER; slot++) {
-    struct ShipDesign *design = design_of(ships, slot);
+    const uint32_t at = player_ship_design(player, slot);
+    struct ShipDesign *design = FAR_AT(struct ShipDesign, at);
     if ((design->flags & DESIGN_FLAG_FREE) != 0) continue;
-    const uint16_t at = (uint16_t)(FP_OFF(ships) + (uint16_t)(slot * sizeof(struct ShipDesign)));
-    const uint16_t whole = CALL16(design_ratings_maybe, at, FP_SEG(ships), player, (uint16_t)(rt_bp - 0x20), (uint16_t)(rt_bp - 0x1e), (uint16_t)(rt_bp - 0x16));
-    set_design_rating_maybe(design, (uint32_t)(whole & 0x7ff) | ((uint32_t)((uint16_t)RATING_PART_A & 0x7ff) << 11) |
-                                        ((uint32_t)((uint16_t)RATING_PART_B & 0x7f) << 22) | ((uint32_t)((uint16_t)RATING_PART_C & 7) << 29));
-    if (CALL16(design_usable_by_player_maybe, at, FP_SEG(ships), player) == 0) design->flags = (uint8_t)(design->flags | DESIGN_FLAG_BIT7_maybe);
+    const uint32_t rating = CALL16(design_scanner_ranges, ARG32(at), player, bp_near(ATTACK_AT), bp_near(DEFENSE_AT), bp_near(SPEED_AT)) & RATING_MASK;
+    design->rating = rating | (uint32_t)(BP_LOCAL(uint16_ua, ATTACK_AT) & RATING_MASK) << ATTACK_SHIFT | (uint32_t)(BP_LOCAL(uint16_ua, DEFENSE_AT) & DEFENSE_MASK) << DEFENSE_SHIFT |
+                     (uint32_t)(BP_LOCAL(uint16_ua, SPEED_AT) & SPEED_MASK) << SPEED_SHIFT;
+    if (CALL16(design_usable_by_player, ARG32(at), player) == 0) design->flags |= OLD_TECHNOLOGY;
   }
 }
 
-/* The old files of the game go to the backup folder (a missing orders file is remembered: the player's turn file is copied then,
- * not moved), the host file last. */
+static void move_file(uint16_t from, uint16_t to) { CALL(crt_rename, from, to); }
+/* Move the old files of the game to the backup folder, the one of the host last. The turn file of a player without an orders file is only copied. */
 static void back_up_old_files(uint16_t name_end, uint16_t backup, uint16_t backup_end, uint8_t *had_no_orders_file)
 {
   uint16_t progress = PROGRESS_BACKUP;
-  for (uint16_t slot = 0;; slot++) {
+  uint8_t *extension = ds_text(name_end), *backup_extension = ds_text(backup_end);
+  for (uint16_t player = 0; (int16_t)player < (int16_t)g_player_count; player++) {
     show_progress(progress);
     progress = (uint16_t)(progress + progress_share(PROGRESS_BACKUP_SPAN));
-    const bool host_file = (int16_t)slot >= (int16_t)g_player_count;
-    if (host_file) {
-      ds_copy(name_end, DSSTR_DOT_HST);
-      ds_copy(backup_end, DSSTR_DOT_HST_BACKUP);
-    } else {
-      const uint16_t number[1] = {(uint16_t)(slot + 1)};
-      format_ds(name_end, DSSTR_DOT_X_N, number, 1);
-      ds_copy(backup_end, name_end);
-      remove_file(backup);
-      if (!file_exists(DS_GAME_FILE_NAME))
-        had_no_orders_file[slot] = 1;
-      else
-        rename_file(DS_GAME_FILE_NAME, backup);
-      dwr8((uint16_t)(backup_end + 1), 'm'); /* the player's turn file: ".m%d" */
-      dwr8((uint16_t)(name_end + 1), 'm');
-    }
-    remove_file(backup);
-    if (!host_file && had_no_orders_file[slot])
-      copy_file(DS_GAME_FILE_NAME, backup);
-    else
-      rename_file(DS_GAME_FILE_NAME, backup);
-    dwr8(name_end, 0);
-    if (host_file) break;
+    print_int(ds_far(name_end), DS_DOT_X_N, (uint16_t)(player + 1));
+    strcpy((void *)backup_extension, (void *)extension);
+    CALL(crt_remove, backup);
+    had_no_orders_file[player] = !file_exists(DS_GAME_FILE_NAME);
+    if (!had_no_orders_file[player]) move_file(DS_GAME_FILE_NAME, backup);
+    backup_extension[1] = 'm'; /* the turn files: .m1 and so on */
+    extension[1] = 'm';
+    CALL(crt_remove, backup);
+    if (had_no_orders_file[player]) CALL(copy_game_file, DS_GAME_FILE_NAME, backup);
+    else move_file(DS_GAME_FILE_NAME, backup);
+    *extension = 0;
   }
+  show_progress(progress);
+  strcpy((void *)extension, ds_text(DS_DOT_HST));
+  strcpy((void *)backup_extension, ds_text(DS_DOT_HST_BACKUP));
+  CALL(crt_remove, backup);
+  move_file(DS_GAME_FILE_NAME, backup);
+  *extension = 0;
 }
 
-/* Write the files of the turn with 14:0x35b0: one for each player, then the host file. */
+/* Write the new files: one for each player, then that of the host. */
 static void write_new_files(const uint8_t *had_no_orders_file)
 {
+  enum { TAGS = 8, TAG_SHIFT = 1, TAG_MASK = 14 }; /* a random number that all files of a turn share */
   uint16_t progress = PROGRESS_WRITE;
-  struct GameHeader *header = FAR_REC(struct GameHeader, MEM_SEL_DGROUP, DS_GAME_HEADER);
-  const uint16_t tag = rand_below(RANDOM_TAG_VALUES);
-  header->flags_81 = (uint8_t)((header->flags_81 & ~RANDOM_TAG_MASK) | ((tag << 1) & RANDOM_TAG_MASK)); /* a random tag in bits 1 to 3 */
-  for (uint16_t slot = 0;; slot++) {
+  struct GameHeader *header = &NEAR_AT(struct GameHeader, DS_GAME_HEADER);
+  header->flags_81 = (uint8_t)((header->flags_81 & ~TAG_MASK) | rand_below(TAGS) << TAG_SHIFT);
+  for (uint16_t player = 0; (int16_t)player <= (int16_t)g_player_count; player++) {
+    const bool host = player == g_player_count;
     show_progress(progress);
     progress = (uint16_t)(progress + progress_share(PROGRESS_WRITE_SPAN));
-    const bool host_file = (int16_t)g_player_count <= (int16_t)slot;
-    const uint16_t file = host_file ? PLAYER_INDEX_HOST : slot;
-    const uint16_t no_orders = (!host_file && had_no_orders_file[slot]) ? 1 : 0;
-    CALL(write_game_file, DS_GAME_FILE_NAME, file, no_orders);
-    if (host_file) break;
+    CALL(write_game_file, DS_GAME_FILE_NAME, host ? PLAYER_INDEX_HOST : player, !host && had_no_orders_file[player]);
   }
 }
 
 /* The turn after the orders are read: the follow orders, the phases, the scores, the backups and the new files. */
 static void generate_and_write_turn(void)
 {
-  const bool followers = mark_fleets_that_follow_fleets();
-  (void)CALL(fix_fleet_waypoints_maybe);
-  if (followers) resolve_fleets_that_follow_fleets();
+  const bool followers = mark_followers();
+  CALL(retarget_all_waypoints);
+  if (followers) resolve_followers();
   run_turn_phases();
-  const uint16_t name_end = (uint16_t)(DS_GAME_FILE_NAME + ds_length(DS_GAME_FILE_NAME));
-  const uint16_t backup = backup_path_address();
+  const uint16_t name_end = (uint16_t)(DS_GAME_FILE_NAME + strlen(ds_text(DS_GAME_FILE_NAME)));
+  const uint16_t backup = bp_near(BACKUP_PATH_AT);
   build_backup_path(backup);
-  const uint16_t backup_end = (uint16_t)(backup + ds_length(backup));
+  const uint16_t backup_end = (uint16_t)(backup + strlen(ds_text(backup)));
   show_progress(PROGRESS_SCORES);
   CALL(update_scores);
   for (uint16_t player = 0; (int16_t)player < (int16_t)g_player_count; player++) rate_designs(player);
@@ -2325,43 +1559,36 @@ static void generate_and_write_turn(void)
   g_order_log_length = 0;
 }
 
-/* generate_turn: generate one turn of the game whose name is in DS:0x5764.
- * 22:0x0000 FUN_10a8_0000, FAR CDECL (no argument), AX = 1 when the turn was generated and written, 0 when the game could not be
- * loaded or an orders file could not be read, 3694 bytes (ENTER 0x16a,0; PUSH DI; PUSH SI); USER.LoadCursor / SetCursor / _wsprintf,
- * GDI.MulDiv.
- * Shows the hourglass, forgets the loaded game (14:0x2992) and loads the host file (14:0x0508). Within a catch (34:0x0800) it
- * allocates the work tables, reads the orders file of each player (9:0x78a0, 9:0x649a) with a progress bar (8:0xb90e, positions out of
- * 1000), checks the orders keys and tells the players whose key is bad or clashes (3:0x04a2, 6:0x7328), repairs the designs' first
- * slots, lets the fleets that follow fleets take their route, and then runs the turn: the waypoint orders (22:0x0e92), the races'
- * repair, the map objects (22:0x0f6e), the movement (22:0x1f18), production and research of segment 23, the fuel (22:0x1cfa), the
- * battles (30:0x1104) and the scores (23:0x3b78); every design gets its rating word; the old files are moved to the backup folder and the
- * new ones written (14:0x35b0). The tables are freed whatever happened, the UI flags and the hourglass restored.
- * Not restored: g_catch_buffer (DS:0x6e keeps the address of this frame's catch buffer) and g_current_player (set to 0xffff). */
+/* generate_turn: make the next turn of the game: load the host file and the orders of the players, let the year pass, and write the new files (the old ones go to
+ * the backup folder).
+ * Tag: 22:0x0000 FUN_10a8_0000, FAR CDECL (); AX = 1 when it was made, 0 when a file could not be read. The catch buffer stays in this frame; g_current_player ends
+ * as NO_PLAYER. */
 DECOMP(22, 0x0000, generate_turn, FAR_CDECL)
 uint16_t generate_turn(void)
 {
-  FRAME_ENTER_REGS(0x16a, 2);
+  enum { FRAME = 362, CURSOR_WAIT = 32514, FIXED_SEED = 1234567890 };
+  FRAME_ENTER_REGS(FRAME, 2);
   uint16_t generated = 0;
-  const uint16_t old_cursor = (uint16_t)SetCursor(LoadCursor(0, CURSOR_WAIT_ID));
-  forget_loaded_game();
-  if ((g_ui_flags_b_maybe & UI_FLAG_B_REPEATABLE_maybe) != 0) seed_random_maybe(FIXED_SEED_maybe);
+  const uint16_t old_cursor = (uint16_t)SetCursor(LoadCursor(0, CURSOR_WAIT));
+  CALL(close_game);
+  if ((g_ui_flags_b_maybe & REPEATABLE_TURN) != 0) CALL(seed_random, ARG32(FIXED_SEED));
   const uint16_t was_computer_turn = g_computer_turns_running;
   g_computer_turns_running = 1;
   show_progress(PROGRESS_LOAD);
-  const bool loaded = load_game_file(DS_GAME_FILE_NAME, DS_EXT_HST);
+  const bool loaded = CALL16(load_game, DS_GAME_FILE_NAME, DS_EXT_HST) != 0;
   g_computer_turns_running = was_computer_turn;
   if (!loaded) {
-    (void)SetCursor(old_cursor);
+    SetCursor(old_cursor);
     FRAME_LEAVE();
     return 0;
   }
   number_players_of_old_file();
-  g_catch_buffer = catch_buffer_address();
-  if (!CATCH_ERRORS(catch_buffer_address())) {
+  g_catch_buffer = bp_near(CATCH_BUFFER_AT);
+  if (!CATCH_ERRORS(bp_near(CATCH_BUFFER_AT))) {
     allocate_turn_tables();
     show_progress(PROGRESS_TABLES_READY);
-    g_ui_flags_a_maybe = (uint8_t)(g_ui_flags_a_maybe | UI_FLAG_BUSY);
-    g_ui_flags_b_maybe = (uint8_t)(g_ui_flags_b_maybe | UI_FLAG_BUSY);
+    g_ui_flags_a_maybe |= GENERATING;
+    g_ui_flags_b_maybe |= GENERATING;
     g_landing_count = 0;
     g_foreign_transfer_count = 0;
     g_message_buffer_used = 0;
@@ -2374,188 +1601,76 @@ uint16_t generate_turn(void)
       generated = 1;
     }
   }
-  show_progress(PROGRESS_TABLES_RELEASED);
+  show_progress(PROGRESS_DONE);
   release_turn_tables();
-  g_ui_flags_a_maybe = (uint8_t)(g_ui_flags_a_maybe & ~UI_FLAG_BUSY);
-  g_ui_flags_b_maybe = (uint8_t)(g_ui_flags_b_maybe & ~UI_FLAG_BUSY);
+  g_ui_flags_a_maybe &= (uint8_t)~GENERATING;
+  g_ui_flags_b_maybe &= (uint8_t)~GENERATING;
   g_current_player = NO_PLAYER;
   if (generated != 0 && (STARTUP_OPTIONS & STARTUP_GENERATE) != 0) g_quit_exit_code = 1;
-  (void)SetCursor(old_cursor);
+  SetCursor(old_cursor);
   FRAME_LEAVE();
   return generated;
 }
 
 /* ---- 22:0x3ec6 execute_waypoint_orders ---- */
 
+/* The phases of a turn in which the orders are carried out: 1 and 2 before the fleets move, 3 and 4 after it. The odd ones unload, the even ones load. */
+enum { PHASE_FIRST = 1, PHASE_AFTER_MOVE = 3, PHASE_LAST = 4 };
+enum { RELATION_ENEMY = 2, FUEL_CAPACITY = 1, CARGO_CAPACITY = 2 /* fleet_capacity */, PLAYER_NAME_FLAG = 48 /* or-ed into a player to name him in a message */ };
+enum { FIRST_PLACE_IS_OBJECT = 0xfffe, FIRST_PLACE_IS_ID = 0xffff }; /* the first word of a place in a message; else x */
+/* The messages of execute_waypoint_orders. */
 enum {
-  /* Waypoint.flags bits 0 to 3: the task of a waypoint */
-  TASK_NONE = 0,
-  TASK_TRANSPORT = 1,
-  TASK_COLONIZE = 2,
-  TASK_REMOTE_MINING = 3,
-  TASK_MERGE = 4,
-  TASK_SCRAP = 5,
-  TASK_LAY_MINES = 6,
-  TASK_ROUTE = 8,
-  TASK_TRANSFER = 9,
-  /* Waypoint.flags bits 8 to 11: what the waypoint points at */
-  TARGET_PLANET = 1,
-  TARGET_FLEET = 2,
-  TARGET_POINT = 4,
-  TARGET_OBJECT = 8,
-  /* the five cargo orders of a transport waypoint: three minerals, the colonists and the fuel */
-  CARGO_ORDERS = 5,
-  CARGO_MINERALS = 3,
-  /* the phases of a turn in which the orders run: the odd ones unload, the even ones load */
-  PHASE_FIRST = 1,
-  PHASE_REMOTE_MINING = 3,
-  PHASE_LAST = 4,
-  /* the byte at Fleet+0x76 (22:0x1f18 uses its low nibble and bit 4) */
-  FLEET_STATE_ORDERS_DONE_maybe = 0x80,
-  FLEET_STATE_PHASE_BITS = 0x60,
-  FLEET_FLAG_AT_PLANET_maybe = 0x20, /* Fleet.flags bit 5: the fleet is at a planet (22:0x1f18 calls it "still to move") */
-  PLANET_FLAG_OPEN_maybe = 0x20,     /* Planet.flags bit 5: an unowned planet can be invaded only with it set */
-  PLAYER_RACE_NO_INVASION_maybe = 8, /* Player.attrs[14]: this race cannot invade or remote mine */
-  PLAYER_RACE_MINE_LAYER_maybe = 5,  /* this race lays mines on the way */
-  PLAYER_TRAIT_SCRAP_BONUS_maybe = 5, /* 28:0x2230 trait numbers */
-  PLAYER_TRAIT_COPY_DESIGNS_maybe = 12,
-  RELATION_ENEMY_maybe = 2,
-  FUEL_CAPACITY = 1, /* 10:0x292a(fleet, which) */
-  CARGO_CAPACITY = 2,
-  CAPACITY_CAP = 2000000,    /* a percentage order works on at most this capacity */
-  MINEFIELD_FULL = 1000000,  /* a minefield of this size takes no more mines */
-  MINE_DISTANCE_START = 10000000,
-  MINE_WAYPOINT_FOREVER = 5, /* the counter of a lay-mines waypoint that does not run out */
-  SALVAGE_TYPE_maybe = 0x20, /* the MapObject kind that holds minerals to load */
-  SCRAP_FIELDS = 3,          /* the minerals a scrapped fleet leaves */
-  UI_FLAG_E_SCRAPPING_maybe = 0x08, /* g_ui_flags_e_maybe bit 3 while a fleet is scrapped */
-  PART_CATEGORY_COLONY_maybe = 0x1000,
-  SCRAP_LOOP_END_maybe = 3,         /* the loop counter over the minerals that the original leaves in a stack slot a message reads */
-  DS_DESIGN_TALLY_maybe = 0x27d6,
-  DESIGN_TALLY_BYTES_maybe = 19,
-  PLAYER_NO_TRANSFER_maybe = 0x01,  /* low byte of Player.turn_flags, bit 0: the player cannot be given a fleet */
-  FLEETS_PER_PLAYER_MAX_maybe = 0x200,
-  DESIGN_SLOT_BITS_maybe = 0x7c     /* ShipDesign.flags bits 2 to 6: the slot the design is in */
-};
-/* The message ids of 22:0x3ec6; the wording is in the game's string table, which was not read here. */
-enum {
-  MSG_LOADED_maybe = 0x2b,                      /* +1 for colonists */
-  MSG_UNLOADED_maybe = 0x2d,                    /* +1 for colonists */
-  MSG_ORDER_DONE_maybe = 0x4e,                  /* the fleet has done its last order */
-  MSG_COLONIZE_NO_PLANET_maybe = 0x51,
-  MSG_COLONIZE_OWNED_maybe = 0x52,
-  MSG_COLONIZE_NO_COLONISTS_maybe = 0x53,
-  MSG_COLONIZE_NO_MODULE_maybe = 0x54,
-  MSG_INVADE_NOT_OPEN_maybe = 0x55,
-  MSG_INVADE_RACE_maybe = 0x56,
-  MSG_SCRAPPED_maybe = 0x59,                    /* +1 with a starbase */
-  MSG_SCRAP_IN_SPACE_maybe = 0x5b,
-  MSG_SCRAP_RESOURCES_maybe = 0x5c,             /* +1 with a starbase */
-  MSG_FUEL_SHORT_maybe = 0x3c,
-  MSG_FUEL_SHORT_FOR_TANK_maybe = 0x3d,
-  MSG_REMOTE_MINING_NO_RATE_maybe = 0x75,
-  MSG_REMOTE_MINING_INHABITED_maybe = 0x76,
-  MSG_REMOTE_MINING_IN_SPACE_maybe = 0x77,
-  MSG_LOADED_VIA_PLANET_maybe = 0x7d,
-  MSG_NO_MINES_maybe = 0xbf,
-  MSG_MINES_LAID_maybe = 0xc3,
-  MSG_MINES_ADDED_maybe = 0xc4,
-  MSG_MERGE_NO_TARGET_maybe = 0xf5,
-  MSG_MERGE_OTHER_PLAYER_maybe = 0xf6,
-  MSG_MERGED_maybe = 0xf7,
-  MSG_LOADED_FOREIGN_maybe = 0x119,
-  MSG_NOT_SALVAGE_maybe = 0x11e,
-  MSG_CANT_LOAD_PLANET_maybe = 0x11f,
-  MSG_CANT_LOAD_FLEET_maybe = 0x120,
-  MSG_NOT_ENOUGH_FOR_SET_AMOUNT_maybe = 0x121,  /* +1 for colonists */
-  MSG_CANT_LOAD_POINT_maybe = 0x123,
-  MSG_NO_FUEL_LEFT_maybe = 0x126,
-  MSG_ROUTE_maybe = 0x127,                      /* +1 when the next leg has no warp */
-  MSG_SCRAP_OWNER_LESS_maybe = 0x13c,           /* what the owner of the planet is told about a scrap: 0x13c / 0x13d with an answer of 30:0x6112, */
-  MSG_SCRAP_OWNER_MORE_maybe = 0x13d,           /* 0x13e / 0x13f when he also gets resources, else 0x140 and 0x142 (+1 with a starbase) */
-  MSG_SCRAP_OWNER_RESOURCES_LESS_maybe = 0x13e,
-  MSG_SCRAP_OWNER_RESOURCES_MORE_maybe = 0x13f,
-  MSG_SCRAP_OWNER_maybe = 0x140,
-  MSG_SCRAP_OWNER_RESOURCES_maybe = 0x142,
-  MSG_INVADE_STARBASE_maybe = 0x135,
-  MSG_TRANSFER_BAD_PLAYER_maybe = 0x148,
-  MSG_TRANSFER_COLONISTS_maybe = 0x149,
-  MSG_TRANSFER_NO_ROOM_maybe = 0x14a,
-  MSG_TRANSFER_REFUSED_maybe = 0x14b,
-  MSG_TRANSFER_PEACE_maybe = 0x14c,
-  MSG_TRANSFERRED_maybe = 0x14d,
-  MSG_RECEIVED_FLEET_maybe = 0x14e,
-  MSG_CANT_UNLOAD_COLONISTS_FLEET_maybe = 0x155,
-  MSG_CANT_UNLOAD_COLONISTS_POINT_maybe = 0x165,
-  MSG_NO_MINEFIELD_ROOM_maybe = 0x17e,
-  MSG_SUBJECT_SALVAGE_maybe = 0xfffa,
-  PLAYER_REF_FLAG = 0x30                        /* or-ed into a player index to name him in a message argument */
+  MSG_LOADED = 43 /* +1 for colonists */, MSG_UNLOADED = 45 /* +1 for colonists */, MSG_WAITS_FOR_FUEL = 60, MSG_TANKS_TOO_SMALL = 61, MSG_ORDERS_DONE = 78,
+  MSG_COLONIZE_NO_PLANET = 81, MSG_COLONIZE_POPULATED = 82, MSG_COLONIZE_NO_COLONISTS = 83, MSG_COLONIZE_NO_MODULE = 84, MSG_LAND_UNINHABITED = 85,
+  MSG_LAND_REFUSED_BY_CREW = 86, MSG_SCRAPPED = 89 /* +1 at a starbase */, MSG_SCRAP_IN_SPACE = 91, MSG_SCRAP_RESOURCES = 92 /* +1 at a starbase */,
+  MSG_MINING_NO_MODULES = 117, MSG_MINING_INHABITED = 118, MSG_MINING_IN_SPACE = 119, MSG_LOADED_BY_MINING_ROBOTS = 125, MSG_NO_MINE_LAYERS = 191,
+  MSG_MINES_LAID = 195, MSG_MINES_ADDED = 196, MSG_MERGE_NO_TARGET = 245, MSG_MERGE_OTHER_PLAYER = 246, MSG_MERGED = 247, MSG_STOLEN = 281,
+  MSG_NOT_CARGO = 286, MSG_CANT_LOAD_PLANET = 287, MSG_CANT_LOAD_FLEET = 288, MSG_NOT_ENOUGH_FOR_SET_AMOUNT = 289 /* +1 for colonists */,
+  MSG_CANT_LOAD_SPACE = 291, MSG_CANT_LOAD_FUEL = 294, MSG_REROUTED = 295 /* +1 when it has not enough fuel */, MSG_LAND_UNDER_STARBASE = 309,
+  MSG_SCRAP_NEW_PART = 316, MSG_SCRAP_NEW_LEVEL = 317, MSG_SCRAP_OWNER_RESOURCES_LESS = 318, MSG_SCRAP_OWNER_RESOURCES_MORE = 319,
+  MSG_SCRAP_OWNER = 320 /* +1 at a starbase */, MSG_SCRAP_OWNER_RESOURCES = 322 /* +1 at a starbase */, MSG_GIFT_TO_DEAD = 328, MSG_GIFT_HAS_COLONISTS = 329,
+  MSG_GIFT_NO_ROOM = 330, MSG_GIFT_NO_ROOM_HERE = 331, MSG_GIFT_SNUBBED = 332, MSG_GIFT_GIVEN = 333, MSG_GIFT_RECEIVED = 334,
+  MSG_COLONISTS_TO_OTHER_PLAYER = 341, MSG_COLONISTS_TO_SPACE = 357, MSG_TOO_MANY_OBJECTS = 382
 };
 
-/* The frame slots whose address a callee gets, and the ones that the original reads before it writes on some path (the value left by
- * an earlier fleet or call): they stay at the original BP offsets so that those reads see the same bytes. */
-#define WP_COPY BP_LOCAL(struct Waypoint, -0x6a)   /* the first waypoint of the fleet being handled (30:0x183a gets its address) */
-#define PLANET_HERE BP_LOCAL(struct Planet, -0xc2) /* the planet the fleet is at (7:0x0358 fills it) */
-#define DESIGN_COPY BP_LOCAL(struct ShipDesign, -0x150)
-#define RELATION_OUT L16(-0x30)                    /* 7:0x32a6 gets its address */
-#define LOCATION_A L16(-0x4a)                      /* the first location word of the cargo messages */
-#define LAST_REMOVED L32(-0x40)                    /* what the last cargo move took from the target */
-#define PASS_OUT L16(-0x2e)                        /* 30:0x6112 gets its address */
-#define SALVAGE_OUT L32(-0x3c)                     /* 30:0x183a gets its address */
-#define MINING_OUT L16(-0x18)                      /* 5:0x3a72 gets its address */
-#define BP_NEAR(off) ((uint16_t)(rt_bp + (off)))
+/* Stack slots: callees get their addresses, or they are read before they are written (what an earlier fleet left). */
+enum {
+  WAYPOINT_AT = -106, PLANET_AT = -194, PLANET_CARGO_AT = -166, DESIGN_AT = -336, RIGHTS_AT = -48, FIRST_PLACE_AT = -74, LAST_MOVED_AT = -64,
+  PLANET_ID_OR_LOOT_AT = -46, SALVAGE_OUT_AT = -60, MINED_AT = -24
+};
+#define WP_COPY BP_LOCAL(struct Waypoint, WAYPOINT_AT)    /* the first waypoint of the fleet that is handled */
+#define PLANET_HERE BP_LOCAL(struct Planet, PLANET_AT)    /* the planet where it is */
+#define RIGHTS BP_LOCAL(uint16_ua, RIGHTS_AT)             /* what it may take from its target: 0 nothing */
+#define FIRST_PLACE BP_LOCAL(uint16_ua, FIRST_PLACE_AT)   /* the first word of the place in the messages */
+#define LAST_MOVED BP_LOCAL(uint32_ua, LAST_MOVED_AT)     /* what the last transfer took from or gave to the target */
+#define SCRAP_SUBJECT BP_LOCAL(uint16_ua, PLANET_ID_OR_LOOT_AT) /* the planet, or what learn_from_wreckage answers there */
 
-/* The five cargo order words of a waypoint (Waypoint.patrol_warp on). */
-static inline uint16_t waypoint_order(const struct Waypoint *w, uint16_t k)
-{
-  uint16_t v;
-  memcpy(&v, (const uint8_t *)w + FLD(struct Waypoint, patrol_warp) + 2 * k, sizeof v);
-  return v;
-}
-static inline void set_waypoint_order(struct Waypoint *w, uint16_t k, uint16_t v)
-{
-  memcpy((uint8_t *)w + FLD(struct Waypoint, patrol_warp) + 2 * k, &v, sizeof v);
-}
-/* The cargo of a fleet: the minerals, the colonists and the fuel are five consecutive dwords (Fleet.cargo[4], Fleet.fuel). */
-static inline uint32_t fleet_cargo(uint16_t seg, uint16_t off, uint16_t k) { return rd32(seg, (uint16_t)(off + FLD(struct Fleet, cargo) + 4 * k)); }
-/* The owner that a fleet id names (bits 9 to 12). */
-static inline uint16_t fleet_id_owner(uint16_t id) { return (uint16_t)((id >> 9) & 0xf); }
-/* The three mineral words of a salvage object (+8, +10 and +12). */
-static inline int16_t object_mineral(uint32_t object, uint16_t k) { return (int16_t)rd16(FP_SEG(object), (uint16_t)(FP_OFF(object) + 8 + 2 * k)); }
-static inline uint16_t design_resource_cost(const struct ShipDesign *d) { return d->resources; }
-static inline uint16_t design_mineral_cost(const struct ShipDesign *d, uint16_t mineral) { return d->minerals[mineral]; }
-/* ---- the game's calls ---- */
-static bool read_planet_here(uint16_t id) { return CALL16(planet_record_io, id, BP_NEAR(-0xc2)) != 0; }
-/* How the fleet stands with the owner of the target: 7:0x32a6(fleet, 0, &answer) leaves 0 (nothing allowed) or a nonzero right. */
-static void check_rights(uint16_t fseg, uint16_t foff) { (void)CALL(fleet_ratings_slow_maybe, foff, fseg, 0, 0, BP_NEAR(-0x30)); }
-static uint32_t fleet_max_capacity(uint16_t seg, uint16_t off, uint16_t which) { return (uint32_t)CALL(fleet_capacity, off, seg, which); }
-static int32_t fleet_cargo_room(uint16_t seg, uint16_t off) { return (int32_t)CALL(fleet_cargo_room, off, seg); }
-static int32_t fleet_fuel_room(uint16_t seg, uint16_t off) { return (int32_t)CALL(fleet_fuel_room, off, seg); }
-/* 10:0x3aec(holder kind, holder id, cargo, delta, 0): add delta of a cargo to a planet (kind 1), a fleet (2), ... and return what was moved. */
-static int32_t move_cargo(uint16_t holder_kind, uint16_t holder_id, uint16_t cargo, int32_t delta)
-{
-  return (int32_t)CALL(change_cargo, holder_kind, holder_id, cargo, (uint16_t)delta, (uint16_t)((uint32_t)delta >> 16), 0);
-}
-static uint16_t fleet_name_maybe(uint16_t seg, uint16_t off) { return CALL16(fleet_picture_code_maybe, off, seg); }
-static void delete_order_messages(uint16_t owner, uint16_t fleet_id)
-{
-  const uint16_t a[3] = {owner, MSG_ORDER_DONE_maybe, (uint16_t)(fleet_id | FLEET_SUBJECT_FLAG)};
-  (void)far_call(6, 0x80fa, a, 3);
-}
-/* A message with one value to the owner of a fleet about the fleet: subject the fleet, first value its id. */
+/* The cargo of a fleet, with the fuel as the last one. */
+static uint32_t fleet_cargo(const struct Fleet *fleet, uint16_t cargo) { return cargo == CARGO_FUEL ? fleet->fuel : fleet->cargo[cargo]; }
+static bool read_planet_here(uint16_t id) { return CALL16(planet_record_io, id, bp_near(PLANET_AT)) != 0; }
+static void check_rights(uint32_t fleet) { CALL(fleet_scanner_ranges_slow, ARG32(fleet), 0, 0, bp_near(RIGHTS_AT)); }
+static uint32_t fleet_max_capacity(uint32_t fleet, uint16_t which) { return CALL(fleet_capacity, ARG32(fleet), which); }
+static int32_t cargo_room(uint32_t fleet) { return (int32_t)CALL(fleet_cargo_room, ARG32(fleet)); }
+static int32_t fuel_room(uint32_t fleet) { return (int32_t)CALL(fleet_fuel_room, ARG32(fleet)); }
+/* Add to (or take from) the cargo of an object; the result is what was moved. */
+static int32_t move_cargo(uint16_t object_kind, uint16_t id, uint16_t cargo, int32_t delta) { return (int32_t)CALL(change_cargo, object_kind, id, cargo, ARG32((uint32_t)delta), 0); }
+static uint16_t fleet_name(uint32_t fleet) { return CALL16(fleet_name_code, ARG32(fleet)); }
+static void delete_order_messages(const struct Fleet *fleet) { CALL(delete_messages, fleet->owner, MSG_ORDERS_DONE, (uint16_t)(fleet->id | FLEET_SUBJECT_FLAG)); }
+static uint32_t mining_rate(uint32_t fleet) { return CALL(fleet_mining_rate, ARG32(fleet)); }
+/* A message to the owner of a fleet about it. */
 static void order_message2(const struct Fleet *f, uint16_t id, uint16_t v1) { send_message2(f->owner, id, (uint16_t)(f->id | FLEET_SUBJECT_FLAG), f->id, v1); }
 
 /* The end of an order that is done or cannot be done: when the fleet has only its own position as a waypoint and still holds a task,
  * the earlier "done" messages go and a new one is sent; the task is cleared. */
-static void finish_order(uint16_t fseg, uint16_t foff)
+static void finish_order(uint32_t fleet)
 {
-  struct Fleet *f = FLEET(fseg, foff);
-  struct Waypoint *first = fleet_waypoint(fseg, foff, 0);
-  if (f->waypoint_count == 1 && (f->flags & FLEET_FLAG_EMPTY) == 0 && waypoint_task(first) != TASK_NONE) {
-    delete_order_messages(f->owner, f->id);
-    order_message2(f, MSG_ORDER_DONE_maybe, 0);
+  struct Fleet *f = FAR_AT(struct Fleet, fleet);
+  struct Waypoint *first = FLEET_WAYPOINT(FAR_AT(struct Fleet, fleet)->waypoints, 0);
+  if (f->waypoint_count == 1 && (f->flags & FLEET_FLAG_EMPTY) == 0 && waypoint_task(first) != WAYPOINT_TASK_NONE) {
+    delete_order_messages(f);
+    order_message2(f, MSG_ORDERS_DONE, 0);
   }
-  first->flags = (uint16_t)(first->flags & ~0x000f);
+  first->flags = (uint16_t)(first->flags & ~WAYPOINT_TASK_MASK);
 }
 
 /* ---- transport orders ---- */
@@ -2563,11 +1678,11 @@ static void finish_order(uint16_t fseg, uint16_t foff)
 /* The state of the transport order of one fleet. The target is a planet (the one the fleet is at), a fleet, a point or a salvage object;
  * the cargo moves with the target, or with the planet when the target is a fleet that works for the planet. */
 struct Transport {
-  uint16_t fseg, foff; /* the fleet */
+  uint32_t fleet;
   uint16_t phase;
   bool loading;        /* an even phase loads, an odd one unloads */
   uint16_t kind;       /* what the first waypoint points at */
-  uint16_t tseg, toff; /* the target fleet */
+  uint32_t target;     /* the target fleet */
   uint32_t object;     /* the target salvage object */
   uint16_t loc_b;      /* the second location word of the messages: the target id, or a coordinate */
   bool foreign;        /* the target belongs to somebody else and answers to 7:0x32a6 */
@@ -2583,86 +1698,80 @@ struct Transport {
 /* Find the target of the first waypoint. False when the order is over without a message (the caller then finishes the order). */
 static bool resolve_transport_target(struct Transport *t, bool planet_found)
 {
-  struct Fleet *f = FLEET(t->fseg, t->foff);
+  struct Fleet *f = FAR_AT(struct Fleet, t->fleet);
   switch (t->kind) {
-    case TARGET_PLANET:
-      LOCATION_A = NO_PLAYER;
-      RELATION_OUT = f->owner == PLANET_HERE.owner ? 3 : 0;
-      if (RELATION_OUT != 0) break;
-      check_rights(t->fseg, t->foff);
-      if (RELATION_OUT == 1) RELATION_OUT = 0;
-      if (RELATION_OUT != 0) t->foreign = true;
-      if (RELATION_OUT != 0 || PLANET_HERE.owner != OWNER_NONE) break;
+    case OBJECT_PLANET:
+      FIRST_PLACE = FIRST_PLACE_IS_ID;
+      RIGHTS = f->owner == PLANET_HERE.owner ? 3 : 0;
+      if (RIGHTS != 0) break;
+      check_rights(t->fleet);
+      if (RIGHTS == 1) RIGHTS = 0;
+      if (RIGHTS != 0) t->foreign = true;
+      if (RIGHTS != 0 || PLANET_HERE.owner != OWNER_NONE) break;
       /* an unowned planet and no rights: a mining fleet of the player's in orbit stands in for the planet */
-      for (uint16_t index = 0; (int16_t)index < (int16_t)g_fleet_count; index++) {
-        const uint32_t other = fleet_ptr_at((uint16_t)(index << 2));
-        if (other == 0) break;
-        const struct Fleet *o = FLEET(FP_SEG(other), FP_OFF(other));
+      uint32_t other;
+      for (uint16_t n = 0; (other = fleet_at(n)) != 0; n++) {
+        const struct Fleet *o = FAR_AT(struct Fleet, other);
         if ((o->flags & FLEET_FLAG_EMPTY) == 0 && o->owner == f->owner && o->planet_id == f->planet_id &&
-            (FP_SEG(other) != t->fseg || FP_OFF(other) != t->foff) && (o->flags & FLEET_FLAG_AT_PLANET_maybe) != 0) {
-          const uint16_t a[2] = {FP_OFF(other), FP_SEG(other)};
-          if ((int32_t)far_call(16, 0x193e, a, 2) > 0) {
+            other != t->fleet && (o->flags & FLEET_FLAG_STAYED) != 0) {
+          if ((int32_t)mining_rate(other) > 0) {
             t->via_planet = 2;
-            RELATION_OUT = 1;
-            WP_COPY.flags = (uint16_t)((WP_COPY.flags & 0xf2ff) | (TARGET_FLEET << 8));
+            RIGHTS = 1;
+            WP_COPY.flags = (uint16_t)((WP_COPY.flags & ~(WAYPOINT_TARGET_MASK & ~WAYPOINT_TARGET_FLEET)) | WAYPOINT_TARGET_FLEET);
             WP_COPY.target_id = o->id;
-            LOCATION_A = NO_PLAYER;
+            FIRST_PLACE = FIRST_PLACE_IS_ID;
             t->loc_b = (uint16_t)(o->id | FLEET_SUBJECT_FLAG);
-            t->tseg = FP_SEG(other);
-            t->toff = FP_OFF(other);
+            t->target = other;
             break;
           }
         }
       }
       break;
-    case TARGET_FLEET: {
-      const uint32_t followed = fleet_by_id(WP_COPY.target_id);
-      t->tseg = FP_SEG(followed);
-      t->toff = FP_OFF(followed);
-      const struct Fleet *target = FLEET(t->tseg, t->toff);
+    case OBJECT_FLEET: {
+      t->target = fleet_by_id(WP_COPY.target_id);
+      const struct Fleet *target = FAR_AT(struct Fleet, t->target);
       t->loc_b = (uint16_t)(t->loc_b | FLEET_SUBJECT_FLAG);
-      LOCATION_A = NO_PLAYER;
-      RELATION_OUT = target->owner == f->owner ? 1 : 0;
-      if (RELATION_OUT == 0) {
-        check_rights(t->fseg, t->foff);
-        if (RELATION_OUT != 0) t->foreign = true;
+      FIRST_PLACE = FIRST_PLACE_IS_ID;
+      RIGHTS = target->owner == f->owner ? 1 : 0;
+      if (RIGHTS == 0) {
+        check_rights(t->fleet);
+        if (RIGHTS != 0) t->foreign = true;
         break;
       }
-      if ((target->flags & FLEET_FLAG_AT_PLANET_maybe) == 0 || !planet_found) break;
-      const uint16_t a[2] = {t->toff, t->tseg};
-      if ((int32_t)far_call(16, 0x193e, a, 2) > 0 && (PLANET_HERE.owner == OWNER_NONE || f->owner == PLANET_HERE.owner)) {
+      if ((target->flags & FLEET_FLAG_STAYED) == 0 || !planet_found) break;
+      if ((int32_t)mining_rate(t->target) > 0 && (PLANET_HERE.owner == OWNER_NONE || f->owner == PLANET_HERE.owner)) {
         t->via_planet = 1; /* the target fleet mines this planet: its minerals are the planet's */
-        LOCATION_A = NO_PLAYER;
+        FIRST_PLACE = FIRST_PLACE_IS_ID;
         t->loc_b = (uint16_t)(target->id | FLEET_SUBJECT_FLAG);
         break;
       }
-      if (fleet_max_capacity(t->tseg, t->toff, CARGO_CAPACITY) != 0) break;
+      if (fleet_max_capacity(t->target, CARGO_CAPACITY) != 0) break;
       if (f->owner == PLANET_HERE.owner) {
         t->planet_instead = true; /* the target fleet has no cargo room: our own planet takes its place */
-        LOCATION_A = NO_PLAYER;
+        FIRST_PLACE = FIRST_PLACE_IS_ID;
         t->loc_b = (uint16_t)(target->id | FLEET_SUBJECT_FLAG);
       }
       break;
     }
-    case TARGET_POINT:
-      LOCATION_A = WP_COPY.x;
+    case OBJECT_SPACE:
+      FIRST_PLACE = WP_COPY.x;
       t->loc_b = WP_COPY.y;
       break;
-    case TARGET_OBJECT:
+    case OBJECT_MAP_OBJECT:
       t->object = map_object_by_id(WP_COPY.target_id);
-      LOCATION_A = 0xfffe;
+      FIRST_PLACE = FIRST_PLACE_IS_OBJECT;
       break;
     default:
       break;
   }
   t->kind = waypoint_target_kind(&WP_COPY); /* the waypoint may just have been re-aimed at a fleet */
-  t->loading = (uint8_t)(t->phase + 1) & 1;
+  t->loading = t->phase % 2 == 0;
   t->dunnage_fuel = false;
-  if (t->kind == TARGET_OBJECT) {
+  if (t->kind == OBJECT_MAP_OBJECT) {
     if (t->object == 0) return false;
-    const struct MapObject *object = FAR_REC(struct MapObject, FP_SEG(t->object), FP_OFF(t->object));
-    if (map_object_kind(object->owner_kind_bits) != SALVAGE_TYPE_maybe) {
-      send_message2(f->owner, MSG_NOT_SALVAGE_maybe, (uint16_t)(f->id | FLEET_SUBJECT_FLAG), f->id, (uint16_t)(object->id_kind >> 13));
+    const struct MapObject *object = FAR_AT(struct MapObject, t->object);
+    if (map_object_kind(object->owner_kind_bits) != MAPOBJ_KIND_PACKET) {
+      send_message2(f->owner, MSG_NOT_CARGO, (uint16_t)(f->id | FLEET_SUBJECT_FLAG), f->id, (uint16_t)(object->id_kind >> 13));
       return false;
     }
   }
@@ -2673,13 +1782,13 @@ static bool resolve_transport_target(struct Transport *t, bool planet_found)
 static uint32_t cargo_available(const struct Transport *t, uint16_t k)
 {
   switch (t->kind) {
-    case TARGET_OBJECT:
-      if (k < CARGO_MINERALS) return (uint32_t)(int32_t)object_mineral(t->object, k);
+    case OBJECT_MAP_OBJECT:
+      if (k < MINERAL_COUNT) return (uint32_t)(int32_t)FAR_AT(struct MapObject, t->object)->minerals[k];
       return 0;
-    case TARGET_FLEET:
-      if ((t->via_planet == 0 && !t->planet_instead) || k == CARGO_FUEL) return fleet_cargo(t->tseg, t->toff, k);
+    case OBJECT_FLEET:
+      if ((t->via_planet == 0 && !t->planet_instead) || k == CARGO_FUEL) return fleet_cargo(FAR_AT(struct Fleet, t->target), k);
       __attribute__((fallthrough)); /* the planet holds the cargo */
-    case TARGET_PLANET:
+    case OBJECT_PLANET:
       if (k < CARGO_FUEL) return PLANET_HERE.surface_cargo[k];
       return 0;
     default:
@@ -2688,11 +1797,12 @@ static uint32_t cargo_available(const struct Transport *t, uint16_t k)
 }
 
 /* A percentage order works on the fleet's capacity (cut to 2000000); the arithmetic keeps the product inside 32 bits. */
-static uint32_t percent_of_capacity(uint16_t fseg, uint16_t foff, uint16_t k, uint16_t percent)
+static uint32_t percent_of_capacity(uint32_t fleet, uint16_t k, uint16_t percent)
 {
-  int32_t capacity = (int32_t)fleet_max_capacity(fseg, foff, k == CARGO_FUEL ? FUEL_CAPACITY : CARGO_CAPACITY);
-  if (capacity > CAPACITY_CAP) capacity = CAPACITY_CAP;
-  if (capacity >= 0x10000) return (uint32_t)((int32_t)percent * idiv32(capacity, 100));
+  enum { MOST = 2000000 };
+  int32_t capacity = (int32_t)fleet_max_capacity(fleet, k == CARGO_FUEL ? FUEL_CAPACITY : CARGO_CAPACITY);
+  if (capacity > MOST) capacity = MOST;
+  if (capacity > 65535) return (uint32_t)((int32_t)percent * idiv32(capacity, 100));
   return ((uint32_t)percent * (uint32_t)capacity) / 100u;
 }
 
@@ -2700,17 +1810,17 @@ static uint32_t percent_of_capacity(uint16_t fseg, uint16_t foff, uint16_t k, ui
 static uint16_t cant_load_message(uint16_t kind)
 {
   /* only planet, fleet and point targets reach this: every other kind has full rights */
-  return kind == TARGET_PLANET ? MSG_CANT_LOAD_PLANET_maybe : kind == TARGET_FLEET ? MSG_CANT_LOAD_FLEET_maybe : MSG_CANT_LOAD_POINT_maybe;
+  return kind == OBJECT_PLANET ? MSG_CANT_LOAD_PLANET : kind == OBJECT_FLEET ? MSG_CANT_LOAD_FLEET : MSG_CANT_LOAD_SPACE;
 }
 
 /* Load one cargo from the target into the fleet. True when the order ends (the last phase could not load). */
 static bool load_cargo(struct Transport *t, uint16_t k, uint16_t type, uint32_t amount, uint32_t available)
 {
-  struct Fleet *f = FLEET(t->fseg, t->foff);
+  struct Fleet *f = FAR_AT(struct Fleet, t->fleet);
   if (!t->loading) return false;
-  const int32_t room = k == CARGO_FUEL ? fleet_fuel_room(t->fseg, t->foff) : fleet_cargo_room(t->fseg, t->foff);
+  const int32_t room = k == CARGO_FUEL ? fuel_room(t->fleet) : cargo_room(t->fleet);
   if (room <= (int32_t)amount) amount = (uint32_t)room;
-  if (RELATION_OUT == 0 || t->kind == TARGET_POINT) {
+  if (RIGHTS == 0 || t->kind == OBJECT_SPACE) {
     if (k == CARGO_FUEL && t->dunnage_fuel) return false;
     if (t->phase == PHASE_LAST) {
       send_message2(f->owner, cant_load_message(t->kind), (uint16_t)(f->id | FLEET_SUBJECT_FLAG), f->id, k);
@@ -2730,30 +1840,30 @@ static bool load_cargo(struct Transport *t, uint16_t k, uint16_t type, uint32_t 
     return false;
   }
   const uint16_t subject = (uint16_t)(f->id | FLEET_SUBJECT_FLAG);
-  const uint16_t message = k == CARGO_COLONISTS ? MSG_LOADED_maybe + 1 : MSG_LOADED_maybe;
+  const uint16_t message = k == CARGO_COLONISTS ? MSG_LOADED + 1 : MSG_LOADED;
   int32_t moved = (int32_t)available <= (int32_t)amount ? (int32_t)available : (int32_t)amount;
-  LAST_REMOVED = (uint32_t)move_cargo(t->kind, WP_COPY.target_id, k, -moved);
-  if (LAST_REMOVED != 0) {
-    moved = move_cargo(TARGET_FLEET, f->id, k, -(int32_t)LAST_REMOVED);
+  LAST_MOVED = (uint32_t)move_cargo(t->kind, WP_COPY.target_id, k, -moved);
+  if (LAST_MOVED != 0) {
+    moved = move_cargo(OBJECT_FLEET, f->id, k, -(int32_t)LAST_MOVED);
     if (moved != 0) {
-      if (t->kind == TARGET_FLEET && FLEET(t->tseg, t->toff)->owner != f->owner)
-        send_message(f->owner, MSG_LOADED_FOREIGN_maybe, subject, f->id, (uint16_t)moved, (uint16_t)((uint32_t)moved >> 16), k,
-                     (uint16_t)(t->loc_b & 0x7fff), 0, 0);
+      if (t->kind == OBJECT_FLEET && FAR_AT(struct Fleet, t->target)->owner != f->owner)
+        send_message(f->owner, MSG_STOLEN, subject, f->id, ARG32((uint32_t)moved), k,
+                     (uint16_t)(t->loc_b & ~FLEET_SUBJECT_FLAG), 0, 0);
       else
-        send_message(f->owner, message, subject, f->id, (uint16_t)moved, (uint16_t)((uint32_t)moved >> 16), k, LOCATION_A, t->loc_b, 0);
+        send_message(f->owner, message, subject, f->id, ARG32((uint32_t)moved), k, FIRST_PLACE, t->loc_b, 0);
     }
   }
   if (t->planet_instead || t->via_planet != 0) {
-    const int32_t shortfall = (int32_t)(LAST_REMOVED + amount);
+    const int32_t shortfall = (int32_t)(LAST_MOVED + amount);
     if (shortfall != 0) {
-      LAST_REMOVED = (uint32_t)move_cargo(TARGET_PLANET, PLANET_HERE.id, k, -shortfall);
-      if (LAST_REMOVED != 0) {
-        moved = move_cargo(TARGET_FLEET, f->id, k, -(int32_t)LAST_REMOVED);
+      LAST_MOVED = (uint32_t)move_cargo(OBJECT_PLANET, PLANET_HERE.id, k, -shortfall);
+      if (LAST_MOVED != 0) {
+        moved = move_cargo(OBJECT_FLEET, f->id, k, -(int32_t)LAST_MOVED);
         if (t->via_planet != 0)
-          send_message(f->owner, MSG_LOADED_VIA_PLANET_maybe, subject, f->id, (uint16_t)moved, (uint16_t)((uint32_t)moved >> 16), k,
-                       FLEET(t->tseg, t->toff)->id, PLANET_HERE.id, 0);
+          send_message(f->owner, MSG_LOADED_BY_MINING_ROBOTS, subject, f->id, ARG32((uint32_t)moved), k,
+                       FAR_AT(struct Fleet, t->target)->id, PLANET_HERE.id, 0);
         else
-          send_message(f->owner, message, subject, f->id, (uint16_t)moved, (uint16_t)((uint32_t)moved >> 16), k, LOCATION_A, PLANET_HERE.id, 0);
+          send_message(f->owner, message, subject, f->id, ARG32((uint32_t)moved), k, FIRST_PLACE, PLANET_HERE.id, 0);
       } else {
         moved = 0;
       }
@@ -2767,69 +1877,69 @@ static bool load_cargo(struct Transport *t, uint16_t k, uint16_t type, uint32_t 
 /* Unload one cargo from the fleet into the target. True when the order ends (a message says why). */
 static bool unload_cargo(struct Transport *t, uint16_t k, uint32_t amount)
 {
-  struct Fleet *f = FLEET(t->fseg, t->foff);
+  struct Fleet *f = FAR_AT(struct Fleet, t->fleet);
   const uint16_t subject = (uint16_t)(f->id | FLEET_SUBJECT_FLAG);
   if (t->loading) return false;
   bool invaded = false;
-  if (k == CARGO_COLONISTS && t->kind == TARGET_PLANET && f->owner != PLANET_HERE.owner) {
+  if (k == CARGO_COLONISTS && t->kind == OBJECT_PLANET && f->owner != PLANET_HERE.owner) {
     /* colonists on somebody else's planet (or an unowned one) are an invasion */
     uint16_t refusal = 0;
-    if (PLANET_HERE.owner == OWNER_NONE && (PLANET_HERE.flags & PLANET_FLAG_OPEN_maybe) == 0)
-      refusal = MSG_INVADE_NOT_OPEN_maybe;
-    else if (player_race(f->owner) == PLAYER_RACE_NO_INVASION_maybe)
-      refusal = MSG_INVADE_RACE_maybe;
+    if (PLANET_HERE.owner == OWNER_NONE && (PLANET_HERE.flags & WAS_OWNED) == 0)
+      refusal = MSG_LAND_UNINHABITED;
+    else if (player_race(f->owner) == PRIMARY_TRAIT_ALTERNATE_REALITY)
+      refusal = MSG_LAND_REFUSED_BY_CREW;
     else if ((PLANET_HERE.flags & PLANET_FLAG_HAS_STARBASE) != 0)
-      refusal = MSG_INVADE_STARBASE_maybe;
+      refusal = MSG_LAND_UNDER_STARBASE;
     if (refusal != 0) {
       send_message2(f->owner, refusal, subject, f->id, PLANET_HERE.id);
       return true;
     }
-    CALL(add_landing, t->foff, t->fseg, BP_NEAR(-0xc2), MEM_SEL_DGROUP, (uint16_t)amount, (uint16_t)(amount >> 16));
+    CALL(add_landing, ARG32(t->fleet), ARG32(ds_far(bp_near(PLANET_AT))), ARG32(amount));
     invaded = true;
   }
   if (!invaded) {
-    if (k == CARGO_COLONISTS && t->kind == TARGET_FLEET && f->owner != fleet_id_owner(WP_COPY.target_id)) {
-      send_message2(f->owner, MSG_CANT_UNLOAD_COLONISTS_FLEET_maybe, subject, f->id, PLANET_HERE.id);
+    if (k == CARGO_COLONISTS && t->kind == OBJECT_FLEET && f->owner != fleet_id_owner(WP_COPY.target_id)) {
+      send_message2(f->owner, MSG_COLONISTS_TO_OTHER_PLAYER, subject, f->id, PLANET_HERE.id);
       return true;
     }
-    if (t->kind == TARGET_FLEET && player_relation(FLEET(t->tseg, t->toff)->owner, f->owner) == RELATION_ENEMY_maybe) {
+    if (t->kind == OBJECT_FLEET && relation_to(FAR_AT(struct Fleet, t->target)->owner, f->owner) == RELATION_ENEMY) {
       amount = 0;
     } else {
-      if (k == CARGO_COLONISTS && t->kind == TARGET_POINT) {
-        send_message2(f->owner, MSG_CANT_UNLOAD_COLONISTS_POINT_maybe, subject, f->id, 0);
+      if (k == CARGO_COLONISTS && t->kind == OBJECT_SPACE) {
+        send_message2(f->owner, MSG_COLONISTS_TO_SPACE, subject, f->id, 0);
         return true;
       }
       if (amount != 0) {
-        const uint16_t message = k == CARGO_COLONISTS ? MSG_UNLOADED_maybe + 1 : MSG_UNLOADED_maybe;
+        const uint16_t message = k == CARGO_COLONISTS ? MSG_UNLOADED + 1 : MSG_UNLOADED;
         if (t->planet_instead && k != CARGO_FUEL) {
-          const int32_t moved = move_cargo(TARGET_PLANET, PLANET_HERE.id, k, (int32_t)amount);
-          send_message(f->owner, message, subject, f->id, (uint16_t)moved, (uint16_t)((uint32_t)moved >> 16), k, LOCATION_A, PLANET_HERE.id, 0);
+          const int32_t moved = move_cargo(OBJECT_PLANET, PLANET_HERE.id, k, (int32_t)amount);
+          send_message(f->owner, message, subject, f->id, ARG32((uint32_t)moved), k, FIRST_PLACE, PLANET_HERE.id, 0);
         } else {
           const int32_t moved = move_cargo(t->kind, WP_COPY.target_id, k, (int32_t)amount);
           if (moved > 0)
-            send_message(f->owner, message, subject, f->id, (uint16_t)moved, (uint16_t)((uint32_t)moved >> 16), k, LOCATION_A, t->loc_b, 0);
+            send_message(f->owner, message, subject, f->id, ARG32((uint32_t)moved), k, FIRST_PLACE, t->loc_b, 0);
           amount = (uint32_t)moved;
         }
       }
     }
   }
-  if (amount != 0) (void)move_cargo(TARGET_FLEET, f->id, k, -(int32_t)amount);
-  set_waypoint_order(&WP_COPY, k, (uint16_t)(waypoint_order(&WP_COPY, k) & ORDER_AMOUNT_MASK)); /* the order is used up */
+  if (amount != 0) (void)move_cargo(OBJECT_FLEET, f->id, k, -(int32_t)amount);
+  WP_COPY.cargo_orders[k] = (uint16_t)(WP_COPY.cargo_orders[k] & ORDER_AMOUNT_MASK); /* the order is used up */
   return false;
 }
 
 /* One cargo slot of a transport order. True when the order ends. */
 static bool transport_slot(struct Transport *t, uint16_t k)
 {
-  const uint16_t order = waypoint_order(&WP_COPY, k);
+  const uint16_t order = WP_COPY.cargo_orders[k];
   const uint16_t type = (uint16_t)(order >> ORDER_TYPE_SHIFT);
   const uint16_t amount_field = (uint16_t)(order & ORDER_AMOUNT_MASK);
   if (type == 0) return false;
   if (t->pass == 2 && type != ORDER_LOAD_DUNNAGE) return false;
-  if (k == CARGO_FUEL && t->kind != TARGET_FLEET && t->kind != TARGET_POINT) return false;
-  if (k >= CARGO_COLONISTS && t->kind == TARGET_OBJECT) return false;
+  if (k == CARGO_FUEL && t->kind != OBJECT_FLEET && t->kind != OBJECT_SPACE) return false;
+  if (k >= CARGO_COLONISTS && t->kind == OBJECT_MAP_OBJECT) return false;
   const uint32_t available = cargo_available(t, k);
-  const uint32_t carried = fleet_cargo(t->fseg, t->foff, k);
+  const uint32_t carried = fleet_cargo(FAR_AT(struct Fleet, t->fleet), k);
   uint32_t wanted;
   switch (type) {
     case ORDER_LOAD_ALL:
@@ -2851,7 +1961,7 @@ static bool transport_slot(struct Transport *t, uint16_t k)
     case ORDER_FILL_TO_PERCENT:
     case ORDER_WAIT_FOR_PERCENT:
       if (!t->loading) return false;
-      wanted = percent_of_capacity(t->fseg, t->foff, k, amount_field);
+      wanted = percent_of_capacity(t->fleet, k, amount_field);
       break;
     case ORDER_LOAD_DUNNAGE:
       wanted = available;
@@ -2895,9 +2005,9 @@ static bool transport_slot(struct Transport *t, uint16_t k)
       if ((int32_t)available < difference) {
         t->satisfied = false;
         if (t->phase == PHASE_LAST) {
-          const struct Fleet *f = FLEET(t->fseg, t->foff);
-          send_message(f->owner, (uint16_t)(MSG_NOT_ENOUGH_FOR_SET_AMOUNT_maybe + (k == CARGO_COLONISTS ? 1 : 0)), (uint16_t)(f->id | FLEET_SUBJECT_FLAG),
-                       f->id, k, amount_field, 0, LOCATION_A, t->loc_b, 0);
+          const struct Fleet *f = FAR_AT(struct Fleet, t->fleet);
+          send_message(f->owner, (uint16_t)(MSG_NOT_ENOUGH_FOR_SET_AMOUNT + (k == CARGO_COLONISTS ? 1 : 0)), (uint16_t)(f->id | FLEET_SUBJECT_FLAG),
+                       f->id, k, amount_field, 0, FIRST_PLACE, t->loc_b, 0);
         }
       }
       return load_cargo(t, k, type, (uint32_t)difference, available);
@@ -2918,36 +2028,35 @@ static bool transport_slot(struct Transport *t, uint16_t k)
 }
 
 /* The fuel the fleet needs for its next leg (10:0x6312 with the warp of the next waypoint and any distance). */
-static int32_t fuel_to_next_waypoint(uint16_t fseg, uint16_t foff) { return (int32_t)fleet_fuel_figure(MK_FP(fseg, foff), 0xffff, 0xffffffffu, 0); }
+static int32_t fuel_to_next_waypoint(uint32_t fleet) { return (int32_t)fleet_fuel_figure(fleet, ITS_WARP, ANY_DISTANCE, FUEL_NEEDED); }
 
 /* A fuel dunnage order gives the target the fuel the fleet does not need for its next leg (all of it when there is no next leg).
  * False when the fleet is short of fuel for the leg: the messages say so and the step ends there. */
 static bool give_surplus_fuel(struct Transport *t)
 {
-  struct Fleet *f = FLEET(t->fseg, t->foff);
+  struct Fleet *f = FAR_AT(struct Fleet, t->fleet);
   const uint16_t subject = (uint16_t)(f->id | FLEET_SUBJECT_FLAG);
   uint32_t excess;
   int32_t moved;
   if ((int16_t)f->waypoint_count <= 1) {
     excess = f->fuel;
   } else {
-    int32_t need = fuel_to_next_waypoint(t->fseg, t->foff);
+    int32_t need = fuel_to_next_waypoint(t->fleet);
     if ((int32_t)f->fuel < need) {
       t->satisfied = false;
       if (t->dunnage_fuel_taken != 0)
-        send_message(f->owner, MSG_LOADED_maybe, subject, f->id, (uint16_t)t->dunnage_fuel_taken, (uint16_t)(t->dunnage_fuel_taken >> 16), CARGO_FUEL,
-                     LOCATION_A, t->loc_b, 0);
-      if (t->phase == PHASE_LAST && RELATION_OUT == 0) {
-        send_message(f->owner, MSG_NO_FUEL_LEFT_maybe, subject, f->id, LOCATION_A, t->loc_b, 0, 0, 0, 0);
+        send_message(f->owner, MSG_LOADED, subject, f->id, ARG32(t->dunnage_fuel_taken), CARGO_FUEL,
+                     FIRST_PLACE, t->loc_b, 0);
+      if (t->phase == PHASE_LAST && RIGHTS == 0) {
+        send_message(f->owner, MSG_CANT_LOAD_FUEL, subject, f->id, FIRST_PLACE, t->loc_b, 0, 0, 0, 0);
       } else if (t->phase == 2) {
-        const int32_t capacity = (int32_t)fleet_max_capacity(t->fseg, t->foff, FUEL_CAPACITY);
+        const int32_t capacity = (int32_t)fleet_max_capacity(t->fleet, FUEL_CAPACITY);
         if (capacity < need) {
-          send_message(f->owner, MSG_FUEL_SHORT_FOR_TANK_maybe, subject, f->id, (uint16_t)capacity, (uint16_t)((uint32_t)capacity >> 16), (uint16_t)need,
-                       (uint16_t)((uint32_t)need >> 16), 0, 0);
+          send_message(f->owner, MSG_TANKS_TOO_SMALL, subject, f->id, ARG32((uint32_t)capacity), ARG32((uint32_t)need), 0, 0);
         } else {
           const uint32_t shortfall = (uint32_t)need - f->fuel;
           if (t->via_planet == 2) t->loc_b = PLANET_HERE.id;
-          send_message(f->owner, MSG_FUEL_SHORT_maybe, subject, LOCATION_A, t->loc_b, f->id, (uint16_t)shortfall, (uint16_t)(shortfall >> 16), 0, 0);
+          send_message(f->owner, MSG_WAITS_FOR_FUEL, subject, FIRST_PLACE, t->loc_b, f->id, ARG32(shortfall), 0, 0);
         }
       }
       return false;
@@ -2956,24 +2065,24 @@ static bool give_surplus_fuel(struct Transport *t)
     const uint32_t keep = f->fuel;
     do {
       f->fuel = (uint32_t)need;
-      need = fuel_to_next_waypoint(t->fseg, t->foff);
+      need = fuel_to_next_waypoint(t->fleet);
     } while ((int32_t)f->fuel > need);
     excess = keep - (uint32_t)need;
     f->fuel = keep;
   }
   if (excess != 0) {
-    LAST_REMOVED = (uint32_t)move_cargo(t->kind, WP_COPY.target_id, CARGO_FUEL, (int32_t)excess);
+    LAST_MOVED = (uint32_t)move_cargo(t->kind, WP_COPY.target_id, CARGO_FUEL, (int32_t)excess);
     moved = 0;
-    if (LAST_REMOVED != 0) moved = move_cargo(TARGET_FLEET, f->id, CARGO_FUEL, -(int32_t)LAST_REMOVED);
+    if (LAST_MOVED != 0) moved = move_cargo(OBJECT_FLEET, f->id, CARGO_FUEL, -(int32_t)LAST_MOVED);
   } else {
     moved = 0;
   }
-  if (LAST_REMOVED != 0) {
+  if (LAST_MOVED != 0) {
     moved += (int32_t)t->dunnage_fuel_taken;
     if (moved > 0)
-      send_message(f->owner, MSG_LOADED_maybe, subject, f->id, (uint16_t)moved, (uint16_t)((uint32_t)moved >> 16), CARGO_FUEL, LOCATION_A, t->loc_b, 0);
+      send_message(f->owner, MSG_LOADED, subject, f->id, ARG32((uint32_t)moved), CARGO_FUEL, FIRST_PLACE, t->loc_b, 0);
     else if (moved < 0)
-      send_message(f->owner, MSG_UNLOADED_maybe, subject, f->id, (uint16_t)-moved, (uint16_t)((uint32_t)-moved >> 16), CARGO_FUEL, LOCATION_A,
+      send_message(f->owner, MSG_UNLOADED, subject, f->id, ARG32((uint32_t)-moved), CARGO_FUEL, FIRST_PLACE,
                    t->loc_b, 0);
   }
   return true;
@@ -2981,166 +2090,163 @@ static bool give_surplus_fuel(struct Transport *t)
 
 /* The transport order of a fleet: the cargo slots in order (twice when dunnage waits), the fuel dunnage, and then either the order is
  * over (the last phase and every order met) or the waypoint, possibly re-aimed, goes back into the fleet. */
-static void carry_out_transport(uint16_t phase, uint16_t fseg, uint16_t foff)
+static void carry_out_transport(uint16_t phase, uint32_t fleet)
 {
-  struct Fleet *f = FLEET(fseg, foff);
+  struct Fleet *f = FAR_AT(struct Fleet, fleet);
   struct Transport t;
   memset(&t, 0, sizeof t);
-  t.fseg = fseg;
-  t.foff = foff;
+  t.fleet = fleet;
   t.phase = phase;
   t.kind = waypoint_target_kind(&WP_COPY);
   t.satisfied = true;
   t.waits_done = true;
-  RELATION_OUT = 1;
+  RIGHTS = 1;
   const bool planet_found = f->planet_id != FLEET_IN_DEEP_SPACE && read_planet_here(f->planet_id);
   t.loc_b = WP_COPY.target_id;
   if (!resolve_transport_target(&t, planet_found)) {
-    finish_order(fseg, foff);
+    finish_order(fleet);
     return;
   }
   for (;;) {
-    for (uint16_t k = 0; k < CARGO_ORDERS; k++) {
+    for (uint16_t k = 0; k < CARGO_FUEL + 1; k++) {
       if (transport_slot(&t, k)) {
-        finish_order(fseg, foff);
+        finish_order(fleet);
         return;
       }
     }
-    if (t.dunnage_fuel && t.loading && t.pass != 1 && give_surplus_fuel(&t) && t.satisfied && t.waits_done) set_waypoint_order(&WP_COPY, CARGO_FUEL, 0);
-    if (!t.waits_done && fleet_cargo_room(fseg, foff) > 0) t.satisfied = false;
-    if (t.satisfied && t.pass == 1 && (fleet_cargo_room(fseg, foff) > 0 || t.dunnage_fuel)) {
+    if (t.dunnage_fuel && t.loading && t.pass != 1 && give_surplus_fuel(&t) && t.satisfied && t.waits_done) WP_COPY.cargo_orders[CARGO_FUEL] = 0;
+    if (!t.waits_done && cargo_room(fleet) > 0) t.satisfied = false;
+    if (t.satisfied && t.pass == 1 && (cargo_room(fleet) > 0 || t.dunnage_fuel)) {
       t.pass = 2; /* the minerals that waited for the end load now */
       continue;
     }
     break;
   }
   if (t.satisfied && t.loading) {
-    finish_order(fseg, foff);
+    finish_order(fleet);
     return;
   }
   if (t.via_planet == 2) {
     WP_COPY.target_id = PLANET_HERE.id;
-    WP_COPY.flags = (uint16_t)((WP_COPY.flags & 0xf1ff) | (TARGET_PLANET << 8));
+    WP_COPY.flags = (uint16_t)((WP_COPY.flags & ~(WAYPOINT_TARGET_MASK & ~WAYPOINT_TARGET_PLANET)) | WAYPOINT_TARGET_PLANET);
   }
-  *fleet_waypoint(fseg, foff, 0) = WP_COPY;
+  *FLEET_WAYPOINT(FAR_AT(struct Fleet, fleet)->waypoints, 0) = WP_COPY;
 }
 
 /* ---- remote mining, route, merge, transfer ---- */
 
 /* Remote mining (phase 3): the fleet in orbit of an unowned planet mines it with its mining rate (16:0x193e). */
-static void remote_mining_order(uint16_t phase, uint16_t fseg, uint16_t foff)
+static void remote_mining_order(uint16_t phase, uint32_t fleet)
 {
-  struct Fleet *f = FLEET(fseg, foff);
-  if (phase != PHASE_REMOTE_MINING || (f->flags & FLEET_FLAG_AT_PLANET_maybe) == 0) return;
+  struct Fleet *f = FAR_AT(struct Fleet, fleet);
+  if (phase != PHASE_AFTER_MOVE || (f->flags & FLEET_FLAG_STAYED) == 0) return;
   if (f->planet_id == FLEET_IN_DEEP_SPACE) {
-    order_message2(f, MSG_REMOTE_MINING_IN_SPACE_maybe, 0);
-    finish_order(fseg, foff);
+    order_message2(f, MSG_MINING_IN_SPACE, 0);
+    finish_order(fleet);
     return;
   }
   const uint32_t planet = planet_by_id(f->planet_id);
   if (planet == 0) {
-    finish_order(fseg, foff);
+    finish_order(fleet);
     return;
   }
-  const struct Planet *p = PLANET(FP_SEG(planet), FP_OFF(planet));
-  const uint16_t rate_args[2] = {foff, fseg};
-  const uint32_t rate = far_call(16, 0x193e, rate_args, 2);
+  const struct Planet *p = FAR_AT(struct Planet, planet);
+  const uint32_t rate = mining_rate(fleet);
   if (rate == 0) {
-    order_message2(f, MSG_REMOTE_MINING_NO_RATE_maybe, p->id);
-    finish_order(fseg, foff);
+    order_message2(f, MSG_MINING_NO_MODULES, p->id);
+    finish_order(fleet);
     return;
   }
   if (p->owner != OWNER_NONE) {
-    if (player_race(f->owner) == PLAYER_RACE_NO_INVASION_maybe) return;
-    order_message2(f, MSG_REMOTE_MINING_INHABITED_maybe, p->id);
-    finish_order(fseg, foff);
+    if (player_race(f->owner) == PRIMARY_TRAIT_ALTERNATE_REALITY) return;
+    order_message2(f, MSG_MINING_INHABITED, p->id);
+    finish_order(fleet);
     return;
   }
-  const uint16_t mine_args[6] = {FP_OFF(planet), FP_SEG(planet), BP_NEAR(-0x18), (uint16_t)rate, (uint16_t)(rate >> 16), 1};
-  (void)far_call(5, 0x3a72, mine_args, 6);
+  CALL(planet_mineral_output, ARG32(planet), bp_near(MINED_AT), ARG32(rate), 1);
 }
 
 /* Route: a fleet that waits at a planet with a route target is sent on to it (16:0x13f8). In the last phase another fleet's route
  * may turn into a merge (16:0x17c2 sets the task); True then. */
-static bool route_order(uint16_t phase, uint16_t fseg, uint16_t foff)
+static bool route_order(uint16_t phase, uint32_t fleet)
 {
-  struct Fleet *f = FLEET(fseg, foff);
+  struct Fleet *f = FAR_AT(struct Fleet, fleet);
   if (f->waypoint_count != 1 || f->planet_id == FLEET_IN_DEEP_SPACE) return false;
   const uint32_t planet = planet_by_id(f->planet_id);
-  const struct Planet *p = PLANET(FP_SEG(planet), FP_OFF(planet));
-  const uint16_t args[4] = {foff, fseg, FP_OFF(planet), FP_SEG(planet)};
+  const struct Planet *p = FAR_AT(struct Planet, planet);
   if (p->owner == f->owner && (p->route_target & PLANET_ROUTE_TARGET_MASK) != 0) {
-    (void)far_call(16, 0x13f8, args, 4);
-    const uint16_t message = (uint16_t)(MSG_ROUTE_maybe + (waypoint_warp(fleet_waypoint(fseg, foff, 1)) == 0 ? 1 : 0));
+    CALL(route_fleet_from_planet, ARG32(fleet), ARG32(planet));
+    const uint16_t message = (uint16_t)(MSG_REROUTED + (waypoint_warp(FLEET_WAYPOINT(FAR_AT(struct Fleet, fleet)->waypoints, 1)) == 0 ? 1 : 0));
     send_message(f->owner, message, (uint16_t)(f->id | FLEET_SUBJECT_FLAG), f->id, f->planet_id,
                  (uint16_t)((p->route_target & PLANET_ROUTE_TARGET_MASK) - 1), 0, 0, 0, 0);
     return false;
   }
   if (phase != PHASE_LAST) return false;
-  (void)far_call(16, 0x17c2, args, 4);
-  WP_COPY = *fleet_waypoint(fseg, foff, 0);
-  return waypoint_task(&WP_COPY) == TASK_MERGE;
+  CALL(set_mining_waypoint_task, ARG32(fleet), ARG32(planet));
+  WP_COPY = *FLEET_WAYPOINT(FAR_AT(struct Fleet, fleet)->waypoints, 0);
+  return waypoint_task(&WP_COPY) == WAYPOINT_TASK_MERGE;
 }
 
 /* Merge (even phases): the fleet joins the fleet its waypoint points at, if it is the same player's. */
-static void merge_order(uint16_t phase, uint16_t fseg, uint16_t foff)
+static void merge_order(uint16_t phase, uint32_t fleet)
 {
-  struct Fleet *f = FLEET(fseg, foff);
+  struct Fleet *f = FAR_AT(struct Fleet, fleet);
   if ((phase & 1) != 0) return;
-  if (waypoint_target_kind(&WP_COPY) == TARGET_FLEET) {
+  if (waypoint_target_kind(&WP_COPY) == OBJECT_FLEET) {
     const uint32_t target = fleet_by_id(WP_COPY.target_id);
-    const struct Fleet *t = FLEET(FP_SEG(target), FP_OFF(target));
+    const struct Fleet *t = FAR_AT(struct Fleet, target);
     if (target != 0 && (t->flags & FLEET_FLAG_EMPTY) == 0) {
-      if (FP_SEG(target) == fseg && FP_OFF(target) == foff) {
-        finish_order(fseg, foff);
+      if (target == fleet) {
+        finish_order(fleet);
         return;
       }
       if (t->owner != f->owner) {
-        order_message2(f, MSG_MERGE_OTHER_PLAYER_maybe, 0);
+        order_message2(f, MSG_MERGE_OTHER_PLAYER, 0);
       } else {
-        send_message2(f->owner, MSG_MERGED_maybe, (uint16_t)(t->id | FLEET_SUBJECT_FLAG), fleet_name_maybe(fseg, foff), t->id);
-        delete_order_messages(f->owner, f->id);
-        (void)CALL(merge_fleet_into, FP_OFF(target), FP_SEG(target), foff, fseg, 1);
+        send_message2(f->owner, MSG_MERGED, (uint16_t)(t->id | FLEET_SUBJECT_FLAG), fleet_name(fleet), t->id);
+        delete_order_messages(f);
+        CALL(merge_fleet_into, ARG32(target), ARG32(fleet), 1);
       }
-      finish_order(fseg, foff);
+      finish_order(fleet);
       return;
     }
   }
-  order_message2(f, MSG_MERGE_NO_TARGET_maybe, 0);
-  finish_order(fseg, foff);
+  order_message2(f, MSG_MERGE_NO_TARGET, 0);
+  finish_order(fleet);
 }
 
 /* A message that a transfer of the fleet fails: to its owner, and to the player who would have got it. */
 static void transfer_refused_no_room(const struct Fleet *f, uint16_t recipient)
 {
-  send_message2(f->owner, MSG_TRANSFER_NO_ROOM_maybe, (uint16_t)(f->id | FLEET_SUBJECT_FLAG), f->id, (uint16_t)(recipient | PLAYER_REF_FLAG));
-  send_message2(recipient, MSG_TRANSFER_REFUSED_maybe, NO_PLAYER, (uint16_t)(f->owner | PLAYER_REF_FLAG), 0);
+  send_message2(f->owner, MSG_GIFT_NO_ROOM, (uint16_t)(f->id | FLEET_SUBJECT_FLAG), f->id, (uint16_t)(recipient | PLAYER_NAME_FLAG));
+  send_message2(recipient, MSG_GIFT_NO_ROOM_HERE, NO_PLAYER, (uint16_t)(f->owner | PLAYER_NAME_FLAG), 0);
 }
 
 /* Transfer (last phase): the whole fleet goes to another player (counted without the fleet's owner) who is human, not at war with the
  * owner and has room: the designs the new owner lacks are copied into his free slots, and a new fleet is made at the same place. */
-static void transfer_order(uint16_t fseg, uint16_t foff, uint16_t *fleet_index)
+static void transfer_order(uint32_t fleet, uint16_t *fleet_index)
 {
-  struct Fleet *f = FLEET(fseg, foff);
-  uint16_t recipient = waypoint_order(&WP_COPY, 0);
+  struct Fleet *f = FAR_AT(struct Fleet, fleet);
+  uint16_t recipient = WP_COPY.cargo_orders[0];
   if ((int16_t)f->owner <= (int16_t)recipient) recipient++;
   const uint16_t subject = (uint16_t)(f->id | FLEET_SUBJECT_FLAG);
-  if ((int16_t)recipient < 0 || (int16_t)g_player_count <= (int16_t)recipient || (*player_orders_flags(recipient) & PLAYER_NO_TRANSFER_maybe) != 0) {
-    order_message2(f, MSG_TRANSFER_BAD_PLAYER_maybe, 0);
-    finish_order(fseg, foff);
+  if ((int16_t)recipient < 0 || (int16_t)g_player_count <= (int16_t)recipient || (player_row(recipient)->turn_flags & OUT_OF_THE_GAME) != 0) {
+    order_message2(f, MSG_GIFT_TO_DEAD, 0);
+    finish_order(fleet);
     return;
   }
-  if ((player_row(recipient)->status_flags & PLAYER_STATUS_COMPUTER_maybe) != 0 || player_relation(recipient, f->owner) == RELATION_ENEMY_maybe) {
-    send_message2(f->owner, MSG_TRANSFER_PEACE_maybe, subject, (uint16_t)(recipient | PLAYER_REF_FLAG), 0);
-    finish_order(fseg, foff);
+  if ((player_row(recipient)->status_flags & PLAYER_STATUS_COMPUTER) != 0 || relation_to(recipient, f->owner) == RELATION_ENEMY) {
+    send_message2(f->owner, MSG_GIFT_SNUBBED, subject, (uint16_t)(recipient | PLAYER_NAME_FLAG), 0);
+    finish_order(fleet);
     return;
   }
-  if ((int32_t)fleet_cargo(fseg, foff, CARGO_COLONISTS) > 0) {
-    order_message2(f, MSG_TRANSFER_COLONISTS_maybe, 0);
-    finish_order(fseg, foff);
+  if ((int32_t)f->cargo[CARGO_COLONISTS] > 0) {
+    order_message2(f, MSG_GIFT_HAS_COLONISTS, 0);
+    finish_order(fleet);
     return;
   }
   /* the design of each slot the fleet uses, in the new owner's list: the same design, or a free slot of his */
+  enum { NOT_USED = 0xffff, MOST_FLEETS = 512, SLOT_SHIFT = 2, SLOT_MASK = 124 /* ShipDesign.flags */ };
   uint16_t remap[SHIP_DESIGNS_PER_PLAYER];
   uint16_t cursor = 0xffff;
   const uint32_t from_designs = player_designs(f->owner);
@@ -3150,14 +2256,14 @@ static void transfer_order(uint16_t fseg, uint16_t foff, uint16_t *fleet_index)
       remap[slot] = 0xffff;
       continue;
     }
-    uint16_t found = CALL16(find_equal_design_maybe, (uint16_t)(FP_OFF(from_designs) + (uint16_t)(slot * sizeof(struct ShipDesign))), FP_SEG(from_designs), recipient);
+    uint16_t found = CALL16(find_equal_design, ARG32(player_ship_design(f->owner, slot)), recipient);
     if (found == 0xffff) {
       do {
         cursor++;
       } while (cursor < SHIP_DESIGNS_PER_PLAYER && (design_of(to_designs, cursor)->flags & DESIGN_FLAG_FREE) == 0);
       if (cursor >= SHIP_DESIGNS_PER_PLAYER) {
         transfer_refused_no_room(f, recipient);
-        finish_order(fseg, foff);
+        finish_order(fleet);
         return;
       }
       found = cursor;
@@ -3165,27 +2271,27 @@ static void transfer_order(uint16_t fseg, uint16_t foff, uint16_t *fleet_index)
     remap[slot] = found;
   }
   uint32_t made = 0;
-  if ((player_row(recipient)->fleet_and_sb_counts & PLAYER_FLEET_COUNT_MASK) < FLEETS_PER_PLAYER_MAX_maybe)
+  if ((player_row(recipient)->fleet_and_sb_counts & PLAYER_FLEET_COUNT_MASK) < MOST_FLEETS)
     made = (uint32_t)CALL(create_fleet, recipient, f->planet_id); /* a new fleet of his at the same planet */
   if (made == 0) {
     transfer_refused_no_room(f, recipient);
-    finish_order(fseg, foff);
+    finish_order(fleet);
     return;
   }
-  struct Fleet *nf = FLEET(FP_SEG(made), FP_OFF(made));
+  struct Fleet *nf = FAR_AT(struct Fleet, made);
   if ((int16_t)f->owner > (int16_t)recipient) (*fleet_index)++;
   nf->xy = f->xy;
-  fleet_waypoint(FP_SEG(made), FP_OFF(made), 0)->x = f->x;
-  fleet_waypoint(FP_SEG(made), FP_OFF(made), 0)->y = f->y;
-  memcpy((uint8_t *)nf + FLD(struct Fleet, cargo), (const uint8_t *)f + FLD(struct Fleet, cargo), 5 * sizeof(uint32_t));
+  set_waypoint_xy(FLEET_WAYPOINT(nf->waypoints, 0), f->xy);
+  memcpy(nf->cargo, f->cargo, sizeof nf->cargo);
+  nf->fuel = f->fuel;
   for (uint16_t slot = 0; slot < SHIP_DESIGNS_PER_PLAYER; slot++) {
     if ((int16_t)f->ship_count[slot] <= 0) continue;
     const uint16_t to_slot = remap[slot];
     struct ShipDesign *design = design_of(to_designs, to_slot);
     if ((design->flags & DESIGN_FLAG_FREE) != 0) {
       memcpy(design, design_of(from_designs, slot), sizeof *design);
-      design->flags = (uint8_t)((design->flags & ~DESIGN_SLOT_BITS_maybe) | ((to_slot << 2) & DESIGN_SLOT_BITS_maybe));
-      design->flags = (uint8_t)(design->flags | DESIGN_FLAG_BIT7_maybe);
+      design->flags = (uint8_t)((design->flags & ~SLOT_MASK) | ((to_slot << SLOT_SHIFT) & SLOT_MASK));
+      design->flags |= OLD_TECHNOLOGY;
       design->total_built = 0;
       design->total_remaining = 0;
       player_row(recipient)->design_count++;
@@ -3195,110 +2301,103 @@ static void transfer_order(uint16_t fseg, uint16_t foff, uint16_t *fleet_index)
     design->total_built += (uint32_t)(int32_t)(int16_t)f->ship_count[slot];
     design->total_remaining += (uint32_t)(int32_t)(int16_t)f->ship_count[slot];
   }
-  f->flags = (uint8_t)(f->flags | FLEET_FLAG_EMPTY);
-  send_message2(f->owner, MSG_TRANSFERRED_maybe, (uint16_t)(nf->id | FLEET_SUBJECT_FLAG), fleet_name_maybe(fseg, foff),
-                (uint16_t)(recipient | PLAYER_REF_FLAG));
-  send_message2(recipient, MSG_RECEIVED_FLEET_maybe, (uint16_t)(nf->id | FLEET_SUBJECT_FLAG), (uint16_t)(f->owner | PLAYER_REF_FLAG),
-                fleet_name_maybe(FP_SEG(made), FP_OFF(made)));
-  f->flags = (uint8_t)(f->flags | FLEET_FLAG_EMPTY);
+  f->flags |= FLEET_FLAG_EMPTY;
+  send_message2(f->owner, MSG_GIFT_GIVEN, (uint16_t)(nf->id | FLEET_SUBJECT_FLAG), fleet_name(fleet),
+                (uint16_t)(recipient | PLAYER_NAME_FLAG));
+  send_message2(recipient, MSG_GIFT_RECEIVED, (uint16_t)(nf->id | FLEET_SUBJECT_FLAG), (uint16_t)(f->owner | PLAYER_NAME_FLAG),
+                fleet_name(made));
+  f->flags |= FLEET_FLAG_EMPTY;
 }
 
 /* ---- mines ---- */
 
+/* The nearest minefield of its owner and of a type that a fleet is in, or NULL. */
+static struct MapObject *own_minefield_around(const struct Fleet *fleet, uint16_t type)
+{
+  struct MapObject *found = NULL;
+  int32_t nearest = 10000000;
+  uint32_t at;
+  for (uint16_t n = 0; (at = map_object_at(n)) != 0; n++) {
+    struct MapObject *field = FAR_AT(struct MapObject, at);
+    if (map_object_owner(field->owner_kind_bits) != fleet->owner || map_object_kind(field->owner_kind_bits) != MAPOBJ_KIND_MINEFIELD || field->mine_type != type) continue;
+    const int32_t distance = squared_length(diff16(fleet->x, field->x), diff16(fleet->y, field->y));
+    if (distance > field->mine_count || distance >= nearest) continue;
+    nearest = distance;
+    found = field;
+  }
+  return found;
+}
 /* Lay mines (phase 3): a fleet with the order lays the mines it can: into the nearest minefield of its own that it is inside (one
  * below the size limit; the field grows and its centre moves toward the fleet), else into a new field. A race 5 fleet with no task
  * does it when its next waypoint says so. */
-static void lay_mines_order(uint16_t phase, uint16_t fseg, uint16_t foff, uint16_t task)
+static void lay_mines_order(uint16_t phase, uint32_t fleet, uint16_t task)
 {
-  struct Fleet *f = FLEET(fseg, foff);
-  if (task == TASK_NONE) {
-    if ((int16_t)f->waypoint_count <= 1 || player_race(f->owner) != PLAYER_RACE_MINE_LAYER_maybe ||
-        waypoint_task(fleet_waypoint(fseg, foff, 1)) != TASK_LAY_MINES)
+  enum { ALL_TYPES = 0xffff, ANY_SLOT = 0xffff, FOREVER = 5 /* the years to lay mines */, FULL_FIELD = 1000000, NEW_MINEFIELD = 0 };
+  struct Fleet *f = FAR_AT(struct Fleet, fleet);
+  if (task == WAYPOINT_TASK_NONE) {
+    if ((int16_t)f->waypoint_count <= 1 || player_race(f->owner) != PRIMARY_TRAIT_SPACE_DEMOLITION ||
+        waypoint_task(FLEET_WAYPOINT(FAR_AT(struct Fleet, fleet)->waypoints, 1)) != WAYPOINT_TASK_LAY_MINES)
       return;
   }
-  if (phase != PHASE_REMOTE_MINING) return;
-  if ((f->flags & FLEET_FLAG_AT_PLANET_maybe) == 0 && player_race(f->owner) != PLAYER_RACE_MINE_LAYER_maybe) return;
-  const uint16_t all_args[4] = {foff, fseg, 0xffff, 0xffff};
-  if (far_call(16, 0x1aea, all_args, 4) == 0) {
-    order_message2(f, MSG_NO_MINES_maybe, 0);
-    finish_order(fseg, foff);
+  if (phase != PHASE_AFTER_MOVE) return;
+  if ((f->flags & FLEET_FLAG_STAYED) == 0 && player_race(f->owner) != PRIMARY_TRAIT_SPACE_DEMOLITION) return;
+  if (CALL(fleet_mine_laying_rate, ARG32(fleet), ALL_TYPES, ANY_SLOT) == 0) {
+    order_message2(f, MSG_NO_MINE_LAYERS, 0);
+    finish_order(fleet);
     return;
   }
-  if (waypoint_task(&WP_COPY) == TASK_LAY_MINES) {
-    struct Waypoint *first = fleet_waypoint(fseg, foff, 0);
-    const uint16_t years = waypoint_order(first, 0);
+  if (waypoint_task(&WP_COPY) == WAYPOINT_TASK_LAY_MINES) {
+    struct Waypoint *first = FLEET_WAYPOINT(FAR_AT(struct Fleet, fleet)->waypoints, 0);
+    const uint16_t years = first->cargo_orders[0];
     if (years == 0)
-      first->flags = (uint16_t)(first->flags & ~0x000f);
-    else if (years != MINE_WAYPOINT_FOREVER)
-      set_waypoint_order(first, 0, (uint16_t)(years - 1));
+      first->flags = (uint16_t)(first->flags & ~WAYPOINT_TASK_MASK);
+    else if (years != FOREVER)
+      first->cargo_orders[0] = (uint16_t)(years - 1);
   }
-  uint16_t message = MSG_MINES_LAID_maybe; /* once a field has been added to, the original keeps saying so for the later types */
+  uint16_t message = MSG_MINES_LAID; /* once a field has been added to, the original keeps saying so for the later types */
   for (uint16_t type = 0; type < MINE_TYPES; type++) {
-    const uint16_t type_args[4] = {foff, fseg, type, 0xffff};
-    int32_t laid = (int32_t)far_call(16, 0x1aea, type_args, 4);
+    int32_t laid = (int32_t)CALL(fleet_mine_laying_rate, ARG32(fleet), type, ANY_SLOT);
     if (laid == 0) continue;
-    if ((f->flags & FLEET_FLAG_AT_PLANET_maybe) == 0) laid = idiv32(laid, 2);
-    /* the closest minefield of the fleet's own owner and this type that it is inside */
-    uint32_t field = 0;
-    int32_t field_distance = MINE_DISTANCE_START;
-    const uint16_t end = map_objects_end();
-    for (uint16_t at = g_map_objects; at < end; at = (uint16_t)(at + sizeof(struct MapObject))) {
-      const struct MapObject *o = FAR_REC(struct MapObject, g_map_objects_segment_maybe, at);
-      if (map_object_owner(o->owner_kind_bits) != f->owner || map_object_kind(o->owner_kind_bits) != MAPOBJ_KIND_MINEFIELD || o->mine_type != type) continue;
-      const int32_t dx = (int16_t)(uint16_t)(f->x - (uint16_t)o->xy);
-      const int32_t dy = (int16_t)(uint16_t)(f->y - (uint16_t)(o->xy >> 16));
-      const int32_t distance = (int32_t)((uint32_t)(dx * dx) + (uint32_t)(dy * dy));
-      if (distance > (int32_t)minefield_radius_sq(g_map_objects_segment_maybe, at)) continue;
-      if (field_distance > distance) {
-        field_distance = distance;
-        field = MK_FP(g_map_objects_segment_maybe, at);
-      }
-    }
-    if (field != 0 && (int32_t)minefield_radius_sq(FP_SEG(field), FP_OFF(field)) < MINEFIELD_FULL) {
-      const uint16_t seg = FP_SEG(field), off = FP_OFF(field);
-      const int32_t old_size = (int32_t)minefield_radius_sq(seg, off);
-      const int32_t new_size = (int32_t)((uint32_t)old_size + (uint32_t)laid);
-      struct MapObject *o = FAR_REC(struct MapObject, seg, off);
-      const uint16_t new_x = (uint16_t)idiv32((int32_t)((uint32_t)(int32_t)(int16_t)(uint16_t)o->xy * (uint32_t)old_size +
-                                                         (uint32_t)(int32_t)(int16_t)f->x * (uint32_t)laid),
-                                               new_size);
-      const uint16_t new_y = (uint16_t)idiv32((int32_t)((uint32_t)(int32_t)(int16_t)(uint16_t)(o->xy >> 16) * (uint32_t)old_size +
-                                                         (uint32_t)(int32_t)(int16_t)f->y * (uint32_t)laid),
-                                               new_size);
-      o->xy = (uint32_t)new_x | ((uint32_t)new_y << 16);
-      set_minefield_radius_sq(seg, off, (uint32_t)new_size);
-      message = MSG_MINES_ADDED_maybe;
+    if ((f->flags & FLEET_FLAG_STAYED) == 0) laid = idiv32(laid, 2);
+    struct MapObject *field = own_minefield_around(f, type);
+    if (field != NULL && field->mine_count < FULL_FIELD) {
+      const int32_t old_size = field->mine_count, new_size = add32(old_size, laid); /* its middle moves to the new mines */
+      const uint16_t x = (uint16_t)idiv32(add32(mul32((int16_t)field->x, old_size), mul32((int16_t)f->x, laid)), new_size);
+      const uint16_t y = (uint16_t)idiv32(add32(mul32((int16_t)field->y, old_size), mul32((int16_t)f->y, laid)), new_size);
+      field->xy = (uint32_t)y << 16 | x;
+      field->mine_count = new_size;
+      message = MSG_MINES_ADDED;
     } else {
-      const uint16_t new_args[2] = {f->owner, 0};
-      const uint32_t made = far_call(33, 0x0000, new_args, 2);
+      const uint32_t made = CALL(create_map_object, f->owner, NEW_MINEFIELD);
       if (made == 0) {
-        order_message2(f, MSG_NO_MINEFIELD_ROOM_maybe, 0);
+        order_message2(f, MSG_TOO_MANY_OBJECTS, 0);
         continue;
       }
-      struct MapObject *o = FAR_REC(struct MapObject, FP_SEG(made), FP_OFF(made));
-      o->xy = f->xy;
-      set_minefield_radius_sq(FP_SEG(made), FP_OFF(made), (uint32_t)laid);
-      o->mine_type = (uint8_t)type;
+      field = FAR_AT(struct MapObject, made);
+      field->xy = f->xy;
+      field->mine_count = laid;
+      field->mine_type = (uint8_t)type;
     }
-    send_message(f->owner, message, (uint16_t)(f->id | FLEET_SUBJECT_FLAG), f->id, (uint16_t)laid, (uint16_t)((uint32_t)laid >> 16), 0, 0, 0, 0);
+    send_message(f->owner, message, (uint16_t)(f->id | FLEET_SUBJECT_FLAG), f->id, ARG32((uint32_t)laid), 0, 0, 0, 0);
   }
 }
 
 /* ---- colonize and scrap ---- */
 
-/* 16:0x244c adds up the parts of the designs into the data segment from 0x27d6 on: 6 bytes of tech requirements and 13 counters. */
-static void clear_design_part_tally(void) { memset(LIN(MK_FP(MEM_SEL_DGROUP, DS_DESIGN_TALLY_maybe)), 0, DESIGN_TALLY_BYTES_maybe); }
-/* 30:0x6112(player, 0, 0, 0xffff, &answer): a signed answer for the planet's owner, and a second value in the word it is given. */
-static int16_t learn_from_scrapping(uint16_t player) { return CALLS(learn_from_wreckage, player, 0, 0, 0xffff, BP_NEAR(-0x2e)); }
+enum { SCRAPPING = 8 /* g_ui_flags_e_maybe */, NO_DETAIL = 3 /* what a stack slot holds here; the message does not show it */, LOOT_TALLY_SIZE = 19, LAST_COLONY_MODULE = 1 /* the colonization module and the orbital construction module */ };
+
+/* What a player learns from the parts of the ships that are scrapped at his starbase: a new part (below 0), a tech level (above 0) or nothing. */
+static int16_t learn_from_scrapping(uint16_t player) { return CALLS(learn_from_wreckage, player, 0, 0, 0xffff, bp_near(PLANET_ID_OR_LOOT_AT)); }
 
 /* The design of a slot as the scrap value counts it: the real one, or (for a race with trait 12) a copy that 7:0x2dbe adjusts. */
 static const struct ShipDesign *design_for_scrap(uint32_t designs, uint16_t slot, bool copy)
 {
   const struct ShipDesign *design = design_of(designs, slot);
   if (!copy) return design;
-  DESIGN_COPY = *design;
-  (void)CALL(recompute_design_stats, BP_NEAR(-0x150), MEM_SEL_DGROUP);
-  return &DESIGN_COPY;
+  struct ShipDesign *now = &BP_LOCAL(struct ShipDesign, DESIGN_AT);
+  *now = *design;
+  CALL(recompute_design_stats, ARG32(ds_far(bp_near(DESIGN_AT))));
+  return now;
 }
 
 /* What the ships of a fleet are worth in one mineral, or in resources: the designs' costs times the ships, a quarter of that for the
@@ -3311,8 +2410,8 @@ static uint32_t ships_value(const struct Fleet *f, bool resources, uint16_t mine
     const int16_t count = (int16_t)f->ship_count[slot];
     if (count <= 0) continue;
     const struct ShipDesign *design = design_for_scrap(designs, slot, copy);
-    uint32_t amount = (uint32_t)count * (uint32_t)(resources ? design_resource_cost(design) : design_mineral_cost(design, mineral));
-    if ((design->flags & DESIGN_FLAG_BIT7_maybe) != 0) amount = (uint32_t)idiv32((int32_t)amount, 4);
+    uint32_t amount = (uint32_t)count * (uint32_t)(resources ? design->resources : design->minerals[mineral]);
+    if ((design->flags & OLD_TECHNOLOGY) != 0) amount = (uint32_t)idiv32((int32_t)amount, 4);
     value += amount;
   }
   return value;
@@ -3322,230 +2421,212 @@ static uint32_t ships_value(const struct Fleet *f, bool resources, uint16_t mine
  * at a planet without one (9/20 with the trait) and in deep space. */
 static uint32_t recovered_value(uint32_t value, uint16_t task, bool starbase, bool bonus, bool in_space)
 {
-  if (task == TASK_COLONIZE) return (uint32_t)idiv32((int32_t)(value * 3u), 4);
+  if (task == WAYPOINT_TASK_COLONIZE) return (uint32_t)idiv32((int32_t)(value * 3u), 4);
   if (in_space) return (uint32_t)idiv32((int32_t)value, 3);
   if (starbase) return (uint32_t)(bonus ? idiv32((int32_t)(value * 9u), 10) : idiv32((int32_t)(value * 4u), 5));
   return (uint32_t)(bonus ? idiv32((int32_t)(value * 9u), 20) : idiv32((int32_t)value, 3));
 }
 
 /* The fleet is used up: the colonists found the colony (colonize) or join the planet's if it is the owner's (scrap). */
-static void finish_scrap(uint16_t fseg, uint16_t foff, uint16_t task)
+static void finish_scrap(uint32_t fleet, uint16_t task)
 {
-  struct Fleet *f = FLEET(fseg, foff);
+  struct Fleet *f = FAR_AT(struct Fleet, fleet);
   g_current_player = NO_PLAYER;
-  g_ui_flags_e_maybe = (uint8_t)(g_ui_flags_e_maybe & ~UI_FLAG_E_SCRAPPING_maybe);
-  delete_order_messages(f->owner, f->id);
-  f->flags = (uint8_t)(f->flags | FLEET_FLAG_EMPTY);
-  if (task == TASK_COLONIZE) {
-    CALL(add_landing, foff, fseg, BP_NEAR(-0xc2), MEM_SEL_DGROUP, (uint16_t)f->cargo[3], (uint16_t)(f->cargo[3] >> 16));
+  g_ui_flags_e_maybe &= (uint8_t)~SCRAPPING;
+  delete_order_messages(f);
+  f->flags |= FLEET_FLAG_EMPTY;
+  if (task == WAYPOINT_TASK_COLONIZE) {
+    CALL(add_landing, ARG32(fleet), ARG32(ds_far(bp_near(PLANET_AT))), ARG32(f->cargo[CARGO_COLONISTS]));
   } else if (f->planet_id != FLEET_IN_DEEP_SPACE) {
-    struct Planet *p = PLANET(g_planet_table_segment_maybe, (uint16_t)(g_planet_table + (uint16_t)(f->planet_id * sizeof(struct Planet))));
-    if (p->owner == f->owner) p->surface_cargo[CARGO_COLONISTS] += f->cargo[3];
+    struct Planet *p = FAR_AT(struct Planet, planet_at(f->planet_id));
+    if (p->owner == f->owner) p->surface_cargo[CARGO_COLONISTS] += f->cargo[CARGO_COLONISTS];
   }
-  finish_order(fseg, foff);
+  finish_order(fleet);
 }
 
 /* The messages about a scrap at a planet whose owner has trait 5: he also gets the resources of the ships. */
-static void report_scrap_with_resources(uint16_t fseg, uint16_t foff, uint32_t total, uint32_t resources, bool starbase)
+static void report_scrap_with_resources(uint32_t fleet, uint32_t total, uint32_t resources, bool starbase)
 {
-  const struct Fleet *f = FLEET(fseg, foff);
+  const struct Fleet *f = FAR_AT(struct Fleet, fleet);
   const uint16_t plus = starbase ? 1 : 0;
-  send_message(f->owner, (uint16_t)(MSG_SCRAP_RESOURCES_maybe + plus), PASS_OUT, fleet_name_maybe(fseg, foff), (uint16_t)total, (uint16_t)(total >> 16),
-               PLANET_HERE.id, (uint16_t)resources, (uint16_t)(resources >> 16), 0);
-  uint16_t message = (uint16_t)(MSG_SCRAP_OWNER_RESOURCES_maybe + plus);
-  uint16_t detail = SCRAP_LOOP_END_maybe;
+  send_message(f->owner, (uint16_t)(MSG_SCRAP_RESOURCES + plus), SCRAP_SUBJECT, fleet_name(fleet), ARG32(total),
+               PLANET_HERE.id, ARG32(resources), 0);
+  uint16_t message = (uint16_t)(MSG_SCRAP_OWNER_RESOURCES + plus);
+  uint16_t detail = NO_DETAIL;
   if (starbase) {
     const int16_t answer = learn_from_scrapping(PLANET_HERE.owner);
     if (answer != 0) {
-      message = answer < 0 ? MSG_SCRAP_OWNER_RESOURCES_LESS_maybe : MSG_SCRAP_OWNER_RESOURCES_MORE_maybe;
+      message = answer < 0 ? MSG_SCRAP_OWNER_RESOURCES_LESS : MSG_SCRAP_OWNER_RESOURCES_MORE;
       detail = answer < 0 ? (uint16_t)(0xffff - (uint16_t)answer) : (uint16_t)(answer - 1);
     } else {
       detail = 0;
-      PASS_OUT = PLANET_HERE.id;
+      SCRAP_SUBJECT = PLANET_HERE.id;
     }
   } else {
-    PASS_OUT = PLANET_HERE.id;
+    SCRAP_SUBJECT = PLANET_HERE.id;
   }
-  send_message(PLANET_HERE.owner, message, PASS_OUT, f->id, (uint16_t)total, (uint16_t)(total >> 16), PLANET_HERE.id, (uint16_t)resources,
-               (uint16_t)(resources >> 16), detail);
+  send_message(PLANET_HERE.owner, message, SCRAP_SUBJECT, f->id, ARG32(total), PLANET_HERE.id, ARG32(resources), detail);
 }
 
 /* The messages about a scrap into minerals: in deep space the salvage is created (30:0x183a), at a planet its owner is told. */
-static void report_scrap(uint16_t fseg, uint16_t foff, uint32_t total, bool starbase)
+static void report_scrap(uint32_t fleet, uint32_t total, bool starbase)
 {
-  const struct Fleet *f = FLEET(fseg, foff);
-  if (PLANET_HERE.id == NO_PLAYER) {
-    SALVAGE_OUT = 0;
-    CALL(add_salvage, BP_NEAR(-0x3c), BP_NEAR(-0xa6), MEM_SEL_DGROUP, fleet_id_owner(f->id), BP_NEAR(-0x6a));
-    const uint16_t salvage_id = FAR_REC(struct MapObject, FP_SEG(SALVAGE_OUT), FP_OFF(SALVAGE_OUT))->id_kind;
-    send_message2(f->owner, MSG_SCRAP_IN_SPACE_maybe, MSG_SUBJECT_SALVAGE_maybe, salvage_id, fleet_name_maybe(fseg, foff));
+  const struct Fleet *f = FAR_AT(struct Fleet, fleet);
+  if (PLANET_HERE.id == PLANET_NONE) {
+    BP_LOCAL(uint32_ua, SALVAGE_OUT_AT) = 0;
+    CALL(add_salvage, bp_near(SALVAGE_OUT_AT), ARG32(ds_far(bp_near(PLANET_CARGO_AT))), fleet_id_owner(f->id), bp_near(WAYPOINT_AT));
+    const uint16_t salvage_id = FAR_AT(struct MapObject, BP_LOCAL(uint32_ua, SALVAGE_OUT_AT))->id_kind;
+    send_message2(f->owner, MSG_SCRAP_IN_SPACE, MSG_SUBJECT_MAP_OBJECT, salvage_id, fleet_name(fleet));
     return;
   }
   const uint16_t plus = starbase ? 1 : 0;
-  send_message(f->owner, (uint16_t)(MSG_SCRAPPED_maybe + plus), PASS_OUT, fleet_name_maybe(fseg, foff), (uint16_t)total, (uint16_t)(total >> 16),
+  send_message(f->owner, (uint16_t)(MSG_SCRAPPED + plus), SCRAP_SUBJECT, fleet_name(fleet), ARG32(total),
                PLANET_HERE.id, 0, 0, 0);
-  uint16_t message = (uint16_t)(MSG_SCRAP_OWNER_maybe + plus);
-  uint16_t detail = SCRAP_LOOP_END_maybe;
+  uint16_t message = (uint16_t)(MSG_SCRAP_OWNER + plus);
+  uint16_t detail = NO_DETAIL;
   if (starbase) {
     const int16_t answer = learn_from_scrapping(PLANET_HERE.owner);
     if (answer != 0) {
-      message = answer < 0 ? MSG_SCRAP_OWNER_LESS_maybe : MSG_SCRAP_OWNER_MORE_maybe;
+      message = answer < 0 ? MSG_SCRAP_NEW_PART : MSG_SCRAP_NEW_LEVEL;
       detail = answer < 0 ? (uint16_t)(0xffff - (uint16_t)answer) : (uint16_t)(answer - 1);
     } else {
       detail = 0;
-      PASS_OUT = PLANET_HERE.id;
+      SCRAP_SUBJECT = PLANET_HERE.id;
     }
   }
-  send_message(PLANET_HERE.owner, message, PASS_OUT, f->id, (uint16_t)total, (uint16_t)(total >> 16), PLANET_HERE.id, detail, 0, 0);
+  send_message(PLANET_HERE.owner, message, SCRAP_SUBJECT, f->id, ARG32(total), PLANET_HERE.id, detail, 0, 0);
 }
 
 /* Colonize (any phase) and scrap (phase 1): a colony ship founds a colony, a scrapped fleet gives its ships' value to the planet (or
  * as salvage in space) with its minerals and colonists; the fleet is gone afterwards. */
-static void colonize_or_scrap_order(uint16_t fseg, uint16_t foff, uint16_t task)
+static void colonize_or_scrap_order(uint32_t fleet, uint16_t task)
 {
-  struct Fleet *f = FLEET(fseg, foff);
+  struct Fleet *f = FAR_AT(struct Fleet, fleet);
   const uint16_t subject = (uint16_t)(f->id | FLEET_SUBJECT_FLAG);
   if (f->planet_id == FLEET_IN_DEEP_SPACE) {
-    if (task == TASK_COLONIZE) {
-      order_message2(f, MSG_COLONIZE_NO_PLANET_maybe, 0);
-      finish_order(fseg, foff);
+    if (task == WAYPOINT_TASK_COLONIZE) {
+      order_message2(f, MSG_COLONIZE_NO_PLANET, 0);
+      finish_order(fleet);
       return;
     }
-    PLANET_HERE.id = NO_PLAYER;
+    PLANET_HERE.id = PLANET_NONE;
     PLANET_HERE.owner = OWNER_NONE;
     PLANET_HERE.flags = (uint8_t)(PLANET_HERE.flags & ~PLANET_FLAG_HAS_STARBASE);
-  } else if (!read_planet_here(f->planet_id) && task == TASK_COLONIZE) {
-    finish_order(fseg, foff);
+  } else if (!read_planet_here(f->planet_id) && task == WAYPOINT_TASK_COLONIZE) {
+    finish_order(fleet);
     return;
   }
-  if (task == TASK_COLONIZE) {
+  if (task == WAYPOINT_TASK_COLONIZE) {
     if (PLANET_HERE.owner != OWNER_NONE) {
-      send_message(f->owner, MSG_COLONIZE_OWNED_maybe, subject, f->id, PLANET_HERE.id, PLANET_HERE.id, 0, 0, 0, 0);
-      finish_order(fseg, foff);
+      send_message(f->owner, MSG_COLONIZE_POPULATED, subject, f->id, PLANET_HERE.id, PLANET_HERE.id, 0, 0, 0, 0);
+      finish_order(fleet);
       return;
     }
-    if (f->cargo[3] == 0) {
-      order_message2(f, MSG_COLONIZE_NO_COLONISTS_maybe, PLANET_HERE.id);
-      finish_order(fseg, foff);
+    if (f->cargo[CARGO_COLONISTS] == 0) {
+      order_message2(f, MSG_COLONIZE_NO_COLONISTS, PLANET_HERE.id);
+      finish_order(fleet);
       return;
     }
   }
   /* does any ship carry a colonisation part (category 0x1000, item 0 or 1)? */
-  clear_design_part_tally();
+  memset(g_loot_tech_levels, 0, LOOT_TALLY_SIZE);
   bool colony_part = false;
   const uint32_t designs = player_designs(f->owner);
   for (uint16_t slot = 0; slot < SHIP_DESIGNS_PER_PLAYER; slot++) {
     if ((int16_t)f->ship_count[slot] <= 0) continue;
-    const uint16_t tally_args[3] = {(uint16_t)(FP_OFF(designs) + (uint16_t)(slot * sizeof(struct ShipDesign))), FP_SEG(designs), f->owner};
-    (void)far_call(16, 0x244c, tally_args, 3);
+    CALL(tally_design_parts, ARG32(player_ship_design(f->owner, slot)), f->owner);
     const struct ShipDesign *design = design_of(designs, slot);
     for (uint16_t part = 0; part < design->slot_count; part++)
-      if (design->slots[part].category == PART_CATEGORY_COLONY_maybe && (design->slots[part].item == 0 || design->slots[part].item == 1)) colony_part = true;
+      if (design->slots[part].category == PARTS_MECHANICAL && design->slots[part].item <= LAST_COLONY_MODULE) colony_part = true;
   }
-  if (task == TASK_COLONIZE && !colony_part) {
-    send_message(f->owner, MSG_COLONIZE_NO_MODULE_maybe, subject, f->id, PLANET_HERE.id, f->id, 0, 0, 0, 0);
-    finish_order(fseg, foff);
+  if (task == WAYPOINT_TASK_COLONIZE && !colony_part) {
+    send_message(f->owner, MSG_COLONIZE_NO_MODULE, subject, f->id, PLANET_HERE.id, f->id, 0, 0, 0, 0);
+    finish_order(fleet);
     return;
   }
   /* the value of the ships and the cargo in each mineral goes to the planet (or into the scrap array) */
   const bool starbase = (PLANET_HERE.flags & PLANET_FLAG_HAS_STARBASE) != 0;
-  const bool bonus = task == TASK_SCRAP && PLANET_HERE.owner != OWNER_NONE && player_trait(PLANET_HERE.owner, PLAYER_TRAIT_SCRAP_BONUS_maybe);
-  const bool copy = player_trait(f->owner, PLAYER_TRAIT_COPY_DESIGNS_maybe);
-  g_ui_flags_e_maybe = (uint8_t)(g_ui_flags_e_maybe | UI_FLAG_E_SCRAPPING_maybe);
+  const bool bonus = task == WAYPOINT_TASK_SCRAP && PLANET_HERE.owner != OWNER_NONE && player_trait(PLANET_HERE.owner, RACE_TRAIT_ULTIMATE_RECYCLING);
+  const bool copy = player_trait(f->owner, RACE_TRAIT_BLEEDING_EDGE);
+  g_ui_flags_e_maybe |= SCRAPPING;
   g_current_player = f->owner;
   uint32_t total = 0;
-  for (uint16_t mineral = 0; mineral < SCRAP_FIELDS; mineral++) {
-    const uint32_t value = recovered_value(ships_value(f, false, mineral, copy), task, starbase, bonus, PLANET_HERE.id == NO_PLAYER) + f->cargo[mineral];
+  for (uint16_t mineral = 0; mineral < MINERAL_COUNT; mineral++) {
+    const uint32_t value = recovered_value(ships_value(f, false, mineral, copy), task, starbase, bonus, PLANET_HERE.id == PLANET_NONE) + f->cargo[mineral];
     total += value;
-    if (PLANET_HERE.id == NO_PLAYER)
+    if (PLANET_HERE.id == PLANET_NONE)
       PLANET_HERE.surface_cargo[mineral] = value;
     else
-      PLANET(g_planet_table_segment_maybe, (uint16_t)(g_planet_table + (uint16_t)(PLANET_HERE.id * sizeof(struct Planet))))->surface_cargo[mineral] +=
+      FAR_AT(struct Planet, planet_at(PLANET_HERE.id))->surface_cargo[mineral] +=
           value;
   }
-  PASS_OUT = PLANET_HERE.id;
+  SCRAP_SUBJECT = PLANET_HERE.id;
   if (bonus) {
     /* the owner of the planet also gets the resources of the ships, shared out by 9:0x4de8 */
     uint32_t resources = ships_value(f, true, 0, copy);
     if ((int32_t)resources > 0xffff) resources = 0xffff;
-    const uint32_t word_table = drd32(DS_PLANET_WORD_TABLE_maybe);
-    uint16_t *planet_word = (uint16_t *)LIN(MK_FP(FP_SEG(word_table), (uint16_t)(FP_OFF(word_table) + 2 * PLANET_HERE.id)));
-    *planet_word = (uint16_t)(*planet_word + (uint16_t)resources);
+    uint16_ua *extra = FAR_AT(uint16_ua, g_planet_scrap_resources + (uint16_t)(PLANET_HERE.id * sizeof(uint16_t)));
+    *extra = (uint16_t)(*extra + resources);
     if ((int32_t)resources > 0 && PLANET_HERE.owner != OWNER_NONE) {
-      const int32_t share = CALLS(planet_resources_per_year, BP_NEAR(-0xc2), MEM_SEL_DGROUP, PLANET_HERE.owner);
+      const int32_t share = CALLS(planet_resources_per_year, ARG32(ds_far(bp_near(PLANET_AT))), PLANET_HERE.owner);
       resources = (uint32_t)idiv32((int32_t)(resources * (uint32_t)share), (int32_t)(resources + (uint32_t)share));
     }
-    report_scrap_with_resources(fseg, foff, total, resources, starbase);
+    report_scrap_with_resources(fleet, total, resources, starbase);
   } else {
-    report_scrap(fseg, foff, total, starbase);
+    report_scrap(fleet, total, starbase);
   }
-  finish_scrap(fseg, foff, task);
+  finish_scrap(fleet, task);
 }
 
 /* The order of the first waypoint of one fleet, by its task. */
-static void run_waypoint_order(uint16_t phase, uint16_t fseg, uint16_t foff, uint16_t *fleet_index)
+static void run_waypoint_order(uint16_t phase, uint32_t fleet, uint16_t *fleet_index)
 {
-  WP_COPY = *fleet_waypoint(fseg, foff, 0);
+  WP_COPY = *FLEET_WAYPOINT(FAR_AT(struct Fleet, fleet)->waypoints, 0);
   const uint16_t task = waypoint_task(&WP_COPY);
   switch (task) {
-    case TASK_TRANSPORT:
-      carry_out_transport(phase, fseg, foff);
+    case WAYPOINT_TASK_TRANSPORT:
+      carry_out_transport(phase, fleet);
       break;
-    case TASK_SCRAP:
+    case WAYPOINT_TASK_SCRAP:
       if (phase != PHASE_FIRST) break;
-      colonize_or_scrap_order(fseg, foff, task);
+      colonize_or_scrap_order(fleet, task);
       break;
-    case TASK_COLONIZE:
-      colonize_or_scrap_order(fseg, foff, task);
+    case WAYPOINT_TASK_COLONIZE:
+      colonize_or_scrap_order(fleet, task);
       break;
-    case TASK_REMOTE_MINING:
-      remote_mining_order(phase, fseg, foff);
+    case WAYPOINT_TASK_REMOTE_MINING:
+      remote_mining_order(phase, fleet);
       break;
-    case TASK_ROUTE:
-      if (route_order(phase, fseg, foff)) merge_order(phase, fseg, foff);
+    case WAYPOINT_TASK_ROUTE:
+      if (route_order(phase, fleet)) merge_order(phase, fleet);
       break;
-    case TASK_MERGE:
-      merge_order(phase, fseg, foff);
+    case WAYPOINT_TASK_MERGE:
+      merge_order(phase, fleet);
       break;
-    case TASK_TRANSFER:
-      if (phase == PHASE_LAST) transfer_order(fseg, foff, fleet_index);
+    case WAYPOINT_TASK_TRANSFER:
+      if (phase == PHASE_LAST) transfer_order(fleet, fleet_index);
       break;
-    case TASK_NONE:
-    case TASK_LAY_MINES:
-      lay_mines_order(phase, fseg, foff, task);
+    case WAYPOINT_TASK_NONE:
+    case WAYPOINT_TASK_LAY_MINES:
+      lay_mines_order(phase, fleet, task);
       break;
     default:
       break;
   }
 }
 
-/* execute_waypoint_orders: carry out the order of the first waypoint of every fleet, one phase of the turn.
- * 22:0x3ec6 FUN_10a8_3ec6, FAR CDECL (phase [BP+6]: 1 to 4), 8496 bytes (ENTER 0x16e,0; PUSH DI; PUSH SI; the jump tables at
- * 0x4312 and 0x4422 are inside it). 22:0x0e92 runs phases 1 and 2 before the movement of the turn and 3 and 4 after the map objects
- * have moved: odd phases unload, even phases load.
- * Walks the fleet pointer array (DS:0xBA, g_fleet_count entries, up to the first null entry). A fleet that is not empty
- * (flags bit 2) and not yet done (Fleet+0x76 bit 7) takes its first waypoint (the Waypoint, 18 bytes: x, y, target id, flags = task |
- * warp << 4 | target kind << 8, then five order words, one per cargo, order type << 12 | amount) and carries out its task:
- *   1 Transport           the five cargo orders against the target (a planet, a fleet, a point or a salvage object)
- *   2 Colonize, 5 Scrap   (scrap in phase 1) the colony is founded or the ships are turned into minerals for the planet or salvage
- *   3 Remote mining       (phase 3) 16:0x193e gives the mining rate, 5:0x3a72 mines the planet
- *   4 Merge, 8 Route      (even phases) join another fleet; a fleet at a planet with a route goes on to the route target
- *   6 Lay mines           (phase 3) mines into a minefield of the owner's or a new one; race 5 does it on the way
- *   9 Transfer            (phase 4) the fleet is given to another player
- * Phase 1 first clears bits 5 and 6 of Fleet+0x76. */
+/* execute_waypoint_orders: every fleet carries out the order at the waypoint where it is, as far as it belongs to this phase.
+ * Tag: 22:0x3ec6 FUN_10a8_3ec6, FAR CDECL (phase: PHASE_); no result. */
 DECOMP(22, 0x3ec6, execute_waypoint_orders, FAR_CDECL)
 void execute_waypoint_orders(uint16_t phase)
 {
-  FRAME_ENTER_REGS(0x16e, 2);
-  uint16_t index = 0;
-  while ((int16_t)index < (int16_t)g_fleet_count) {
-    const uint32_t fleet = fleet_ptr_at((uint16_t)(index << 2));
-    if (fleet == 0) break;
-    const uint16_t fseg = FP_SEG(fleet), foff = FP_OFF(fleet);
-    if (phase == PHASE_FIRST) set_fleet_move_state(fseg, foff, (uint8_t)(fleet_move_state(fseg, foff) & ~FLEET_STATE_PHASE_BITS));
-    if ((FLEET(fseg, foff)->flags & FLEET_FLAG_EMPTY) == 0 && (fleet_move_state(fseg, foff) & FLEET_STATE_ORDERS_DONE_maybe) == 0)
-      run_waypoint_order(phase, fseg, foff, &index);
-    index++;
+  enum { FRAME = 366, ORDERS_DONE = 128, DONE_IN_PHASE = 96 }; /* the last two: Fleet.last_move */
+  FRAME_ENTER_REGS(FRAME, 2);
+  uint32_t at;
+  for (uint16_t n = 0; (at = fleet_at(n)) != 0; n++) {
+    struct Fleet *fleet = FAR_AT(struct Fleet, at);
+    if (phase == PHASE_FIRST) fleet->last_move &= (uint8_t)~DONE_IN_PHASE;
+    if ((fleet->flags & FLEET_FLAG_EMPTY) == 0 && (fleet->last_move & ORDERS_DONE) == 0) run_waypoint_order(phase, at, &n);
   }
   FRAME_LEAVE();
 }

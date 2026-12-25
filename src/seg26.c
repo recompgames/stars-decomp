@@ -35,7 +35,7 @@ static bool is_auto_alchemy(uint32_t entry) { return prod_entry_class(entry) == 
 static bool same_item(uint32_t a, uint32_t b) { return prod_entry_class(a) == prod_entry_class(b) && prod_entry_item(a) == prod_entry_item(b); }
 static uint16_t smaller(uint16_t a, uint16_t b) { return a < b ? a : b; }
 
-static struct ProdQueueHdr *edited_queue(void) { return FAR_AT(struct ProdQueueHdr, g_production_list); }
+static struct ListHeader *edited_queue(void) { return FAR_AT(struct ListHeader, g_production_list); }
 static uint32_ua *edited_entry(uint16_t n) { return &PROD_QUEUE_ENTRY(g_production_list, n); }
 static uint16_t available_at(uint16_t n) { return (uint16_t)(g_available_items + n * sizeof(uint32_t)); }
 static uint32_ua *available_item(uint16_t n) { return &NEAR_AT(uint32_ua, available_at(n)); }
@@ -213,7 +213,7 @@ void production_open_queue(uint16_t items)
   g_ui_flags_a_maybe = (uint8_t)((g_ui_flags_a_maybe & ~LEFTOVERS_ONLY_BEFORE) | (gives_leftovers_only() ? LEFTOVERS_ONLY_BEFORE : 0));
   if (items == 0) items = g_available_items;
   uint32_t queue = planet->queue;
-  uint16_t count = queue != 0 ? FAR_AT(struct ProdQueueHdr, queue)->count : 0;
+  uint16_t count = queue != 0 ? FAR_AT(struct ListHeader, queue)->count : 0;
   g_production_list = CALL(typed_array_alloc, sizeof(uint32_t), queue != 0 ? count : ROOM_FOR_FIRST, QUEUE_HEAP);
   for (uint16_t n = 0; n < count; n++) *edited_entry(n) = PROD_QUEUE_ENTRY(queue, n);
   edited_queue()->count = (uint8_t)count;
@@ -336,7 +336,7 @@ void production_init_lists(uint16_t dialog)
 {
   enum { FRAME = 94, TITLE_AT = -92, QUEUE_TITLE = 813 };
   FRAME_ENTER_REGS(FRAME, 2);
-  uint16_t name = CALL16(table_string_text, cursor_planet()->id);
+  uint16_t name = CALL16(planet_name_text, cursor_planet()->id);
   uint16_t format = game_text(QUEUE_TITLE);
   push32(ds_far(name));
   _wsprintf(bp_far(TITLE_AT), ds_far(format), MK_FP(rt_ss, rt_sp));
@@ -382,10 +382,10 @@ static void add_installations(struct Planet *planet, uint32_t entry, int16_t bui
 }
 /* One year of the simulation: spend the stock on the queue. True when the entry `target` got its answer. */
 static bool work_on_queue(struct Planet *planet, int16_t target, int16_t year, uint16_ua *first_year, uint16_ua *last_year) {
-  const int16_t count = FAR_AT(struct ProdQueueHdr, planet->queue)->count;
+  const int16_t count = FAR_AT(struct ListHeader, planet->queue)->count;
   uint16_t with_alchemy = 0;
   for (int16_t n = THE_REMAINDER; n < count; n++) {
-    uint32_t entry_at = n == THE_REMAINDER ? bp_far(REMAINDER_AT) : MK_FP(FP_SEG(planet->queue), (uint16_t)(FP_OFF(planet->queue) + sizeof(struct ProdQueueHdr) + n * sizeof(uint32_t)));
+    uint32_t entry_at = n == THE_REMAINDER ? bp_far(REMAINDER_AT) : MK_FP(FP_SEG(planet->queue), (uint16_t)(FP_OFF(planet->queue) + sizeof(struct ListHeader) + n * sizeof(uint32_t)));
     uint32_ua *entry = FAR_AT(uint32_ua, entry_at);
     if (prod_entry_quantity(*entry) == 0) continue;
     if (is_auto_alchemy(*entry)) {
@@ -435,9 +435,9 @@ void production_simulate_queue(uint32_t planet_at, uint32_t queue, int16_t targe
   uint16_ua *first_year = &NEAR_AT(uint16_ua, first_year_at), *last_year = &NEAR_AT(uint16_ua, last_year_at);
   *planet = *FAR_AT(struct Planet, planet_at);
   if (queue == 0) queue = planet->queue;
-  const struct ProdQueueHdr *original = FAR_AT(struct ProdQueueHdr, queue);
+  const struct ListHeader *original = FAR_AT(struct ListHeader, queue);
   planet->queue = CALL(typed_array_alloc, sizeof(uint32_t), original->capacity, QUEUE_HEAP);
-  struct ProdQueueHdr *copy = FAR_AT(struct ProdQueueHdr, planet->queue);
+  struct ListHeader *copy = FAR_AT(struct ListHeader, planet->queue);
   memcpy(copy + 1, original + 1, original->count * sizeof(uint32_t));
   copy->count = original->count;
   BP_LOCAL(uint32_ua, REMAINDER_AT) = with_quantity(BP_LOCAL(uint32_ua, REMAINDER_AT), 0);
@@ -494,7 +494,7 @@ static void take_off_old_starbase(uint16_t player, const struct ShipDesign *desi
   const uint32_t old_at = MK_FP(FP_SEG(designs), (uint16_t)(FP_OFF(designs) + old_number * sizeof(struct ShipDesign)));
   const struct ShipDesign *old = FAR_AT(struct ShipDesign, old_at);
   uint16_ua *cost = price_at(COST_AT);
-  CALL(design_cost_words_maybe, player, ARG32(old_at), bp_near(OLD_DESIGN_COST_AT));
+  CALL(copy_design_cost, player, ARG32(old_at), bp_near(OLD_DESIGN_COST_AT));
   if (design->hull != old->hull) {
     for (uint16_t k = 0; k < COST_KINDS; k++) {
       int16_t half = (int16_t)(cost[k] >> 1);
@@ -534,7 +534,7 @@ static bool price_design(const struct Planet *planet, uint16_t number, uint16_t 
     return false;
   }
   uint16_ua *cost = price_at(COST_AT);
-  CALL(design_cost_words_maybe, player, ARG32(design_at), bp_near(COST_AT));
+  CALL(copy_design_cost, player, ARG32(design_at), bp_near(COST_AT));
   if (starbase) {
     if (has_starbase(planet)) take_off_old_starbase(player, design, starbase_design_number(planet));
     const bool cheaper = has_trait(player, IMPROVED_STARBASES) || primary_trait(player) == PRIMARY_TRAIT_ALTERNATE_REALITY;
@@ -822,7 +822,7 @@ DECOMP(26, 0x08e2, production_dialog_proc, FAR_PASCAL)
 uint16_t production_dialog_proc(uint16_t dialog, uint16_t message, uint16_t wParam, uint32_t lParam)
 {
   enum {
-    FRAME = DIALOG_FRAME, NO_ITEM = 0xffff, FOCUS_OF_NOTHING = -2, LINE_INSET = 4, LINE_GAP = 2, DS_PLACE = 3290, NOT_PLACED = -1, DS_LONG_TEXT = 19590,
+    FRAME = DIALOG_FRAME, NO_ITEM = 0xffff, FOCUS_OF_NOTHING = -2, LINE_INSET = 4, LINE_GAP = 2, DS_PLACE = 3290, NOT_PLACED = -1,
     TEMPLATE_HELP = 207, HELP_WIDTH = 180
   };
   FRAME_ENTER_REGS(FRAME, 2);
@@ -934,7 +934,7 @@ static bool insert_entry(uint32_t entry, int16_t at) {
   }
   if (edited_queue()->capacity == count) g_production_list = CALL(typed_array_resize, ARG32(g_production_list), (uint16_t)(count + ROOM_FOR_MORE));
   if (count != at) {
-    const uint16_t from = (uint16_t)(FP_OFF(g_production_list) + sizeof(struct ProdQueueHdr) + at * (int16_t)sizeof(uint32_t));
+    const uint16_t from = (uint16_t)(FP_OFF(g_production_list) + sizeof(struct ListHeader) + at * (int16_t)sizeof(uint32_t));
     CALL(crt_far_memmove, (uint16_t)(from + sizeof(uint32_t)), FP_SEG(g_production_list), from, FP_SEG(g_production_list), (uint16_t)((count - at) * (int16_t)sizeof(uint32_t)));
   }
   *edited_entry((uint16_t)at) = entry;
@@ -990,7 +990,7 @@ static void remove_item(uint16_t dialog) {
     if (selected + 1 >= count) {
       selected--;
     } else {
-      const uint16_t at = (uint16_t)(FP_OFF(g_production_list) + sizeof(struct ProdQueueHdr) + (uint16_t)selected * sizeof(uint32_t));
+      const uint16_t at = (uint16_t)(FP_OFF(g_production_list) + sizeof(struct ListHeader) + (uint16_t)selected * sizeof(uint32_t));
       CALL(crt_far_memmove, at, FP_SEG(g_production_list), (uint16_t)(at + sizeof(uint32_t)), FP_SEG(g_production_list),
            (uint16_t)((count - (uint16_t)selected - 1) * (int16_t)sizeof(uint32_t)));
     }
@@ -1007,7 +1007,7 @@ static void load_preset(uint16_t dialog, uint16_t number) {
   uint16_t room = (uint16_t)(preset->count + edited_queue()->count);
   if (room == 0) room = 1;
   const uint32_t fresh = CALL(typed_array_alloc, sizeof(uint32_t), room, QUEUE_HEAP);
-  memset(FAR_AT(struct ProdQueueHdr, fresh) + 1, 0, room * sizeof(uint32_t));
+  memset(FAR_AT(struct ListHeader, fresh) + 1, 0, room * sizeof(uint32_t));
   uint16_t count = 0;
   for (uint16_t n = 0; n < edited_queue()->count; n++) {
     if (!is_automatic(*edited_entry(n))) PROD_QUEUE_ENTRY(fresh, count++) = *edited_entry(n);
@@ -1016,7 +1016,7 @@ static void load_preset(uint16_t dialog, uint16_t number) {
     const uint16_t item = preset->items[n] & ZIP_ITEM_MASK;
     if (!is_useless_item(item)) PROD_QUEUE_ENTRY(fresh, count++) = prod_entry(item, preset->items[n] >> ZIP_QUANTITY_SHIFT, PROD_CLASS_PLANET);
   }
-  FAR_AT(struct ProdQueueHdr, fresh)->count = (uint8_t)count;
+  FAR_AT(struct ListHeader, fresh)->count = (uint8_t)count;
   CALL(typed_array_free, ARG32(g_production_list));
   g_production_list = fresh;
   set_leftovers_only((preset->kind & 1) != 0);
@@ -1181,7 +1181,7 @@ void zip_prod_fill_preset_list(uint16_t dialog, uint16_t preset_at)
 
 enum { ZIP_FRAME = 64, FRAMED_AT = -58, ZIP_PAINT_AT = -42, ZIP_PLACE_AT = -8, DS_ZIP_PLACE = 3332, UNUSED_NAME = 1197, CUSTOM_NAME = 1198 };
 
-static void show_selected_preset(uint16_t dialog) { CALL(zip_prod_fill_preset_list, dialog, zip_preset_at(g_zip_selected_preset)); }
+static void show_selected_preset(uint16_t dialog) { CALL(zip_prod_fill_preset_list, dialog, zip_preset_at(g_dialog_choice)); }
 /* Copy a text for a button: its '&' are doubled, or they would underline the next letter. */
 static void copy_label(uint16_t to, uint16_t from) {
   const uint8_t *text = LINN(from);
@@ -1212,7 +1212,7 @@ static void paint_zip_dialog(uint16_t dialog) {
   SetBkColor(dc, g_color_btnface);
   uint16_t length = load_value(HEADING);
   TextOut(dc, (int16_t)(framed->left + HEADING_INDENT), (int16_t)(framed->top - (line >> 1)), ds_far(DS_TEXT_BUFFER), (int16_t)length);
-  const struct ZipPreset *preset = zip_preset(g_zip_selected_preset);
+  const struct ZipPreset *preset = zip_preset(g_dialog_choice);
   if (preset->in_use != 0) {
     length = load_value((uint16_t)(FIRST_RESEARCH_TEXT + preset->kind));
     TextOut(dc, framed->left, (int16_t)g_zip_production_text_y, ds_far(DS_TEXT_BUFFER), (int16_t)length);
@@ -1232,7 +1232,7 @@ static void init_zip_dialog(uint16_t dialog) {
   SetWindowPos(dialog, 0, 0, 0, (int16_t)(window->right - window->left), (int16_t)(border + inside->bottom + g_text_line_height + MARGIN), NOT_MOVED);
   CheckRadioButton(dialog, ID_FIRST_PRESET, ID_LAST_PRESET, ID_FIRST_PRESET);
   CALL(zip_prod_enable_buttons, dialog, 0);
-  g_zip_selected_preset = 0;
+  g_dialog_choice = 0;
   show_selected_preset(dialog);
   for (uint16_t n = 0; n < ZIP_PRESETS; n++) {
     if (zip_preset(n)->in_use == 0) print_value(UNUSED_NAME, (uint16_t)(n + 1));
@@ -1245,7 +1245,7 @@ static void init_zip_dialog(uint16_t dialog) {
 /* Ask for the name of the selected template, false = cancelled. The first one has a name that stays. */
 static bool rename_preset(uint16_t dialog, uint32_t procedure) {
   enum { DS_LABEL = 22694 };
-  const uint16_t selected = g_zip_selected_preset;
+  const uint16_t selected = g_dialog_choice;
   if (selected == 0) return true;
   if (DialogBox(g_app_instance, IDD_RENAME_BATTLE_PLAN, g_main_window, procedure) == 0) return false;
   if (NEAR_AT(uint8_t, DS_TEXT_BUFFER) == 0) print_value(CUSTOM_NAME, selected);
@@ -1256,7 +1256,7 @@ static bool rename_preset(uint16_t dialog, uint32_t procedure) {
 }
 /* Keep the automatic items of the edited queue in the selected template. */
 static void store_queue_in_preset(void) {
-  struct ZipPreset *preset = zip_preset(g_zip_selected_preset);
+  struct ZipPreset *preset = zip_preset(g_dialog_choice);
   preset->in_use = 1;
   uint8_t stored = 0;
   for (uint16_t n = 0; n < edited_queue()->count && stored < ZIP_ITEMS; n++) {
@@ -1268,15 +1268,15 @@ static void store_queue_in_preset(void) {
 }
 /* The button "rename", and with `store` the one that also stores the queue in the template. */
 static void change_preset(uint16_t dialog, bool store) {
-  if (zip_preset(g_zip_selected_preset)->in_use != 0) copy_value(ds_far(zip_preset_at(g_zip_selected_preset)));
-  else print_value(CUSTOM_NAME, g_zip_selected_preset);
+  if (zip_preset(g_dialog_choice)->in_use != 0) copy_value(ds_far(zip_preset_at(g_dialog_choice)));
+  else print_value(CUSTOM_NAME, g_dialog_choice);
   const uint32_t procedure = MakeProcInstance((uint32_t)FN_RENAMEZIPDLG, g_app_instance);
   if (rename_preset(dialog, procedure)) {
     if (store) {
       store_queue_in_preset();
       show_selected_preset(dialog);
     }
-    CALL(zip_prod_enable_buttons, dialog, g_zip_selected_preset);
+    CALL(zip_prod_enable_buttons, dialog, g_dialog_choice);
   }
   FreeProcInstance(procedure);
   SetFocus(dialog);
@@ -1285,8 +1285,8 @@ static void change_preset(uint16_t dialog, bool store) {
 static uint16_t zip_dialog_command(uint16_t dialog, uint16_t id, uint16_t notification) {
   enum { HELP_TEMPLATES = 1106, CLOSED = 0xffff };
   if (notification == BN_CLICKED && id >= ID_FIRST_PRESET && id <= ID_LAST_PRESET) {
-    g_zip_selected_preset = (uint16_t)(id - ID_FIRST_PRESET);
-    CALL(zip_prod_enable_buttons, dialog, g_zip_selected_preset);
+    g_dialog_choice = (uint16_t)(id - ID_FIRST_PRESET);
+    CALL(zip_prod_enable_buttons, dialog, g_dialog_choice);
     show_selected_preset(dialog);
     return 0;
   }
@@ -1303,9 +1303,9 @@ static uint16_t zip_dialog_command(uint16_t dialog, uint16_t id, uint16_t notifi
       change_preset(dialog, id == ID_PRESET);
       return 0;
     case ID_RESET:
-      zip_preset(g_zip_selected_preset)->in_use = 0;
-      print_value(UNUSED_NAME, (uint16_t)(g_zip_selected_preset + 1));
-      SetWindowText(GetDlgItem(dialog, (uint16_t)(ID_FIRST_PRESET + g_zip_selected_preset)), ds_far(DS_TEXT_BUFFER));
+      zip_preset(g_dialog_choice)->in_use = 0;
+      print_value(UNUSED_NAME, (uint16_t)(g_dialog_choice + 1));
+      SetWindowText(GetDlgItem(dialog, (uint16_t)(ID_FIRST_PRESET + g_dialog_choice)), ds_far(DS_TEXT_BUFFER));
       show_selected_preset(dialog);
       g_ui_flags_e_maybe |= SETTINGS_TO_SAVE;
       return 0;

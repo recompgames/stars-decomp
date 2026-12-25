@@ -501,7 +501,7 @@ void draw_fleet_location_tile(uint16_t dc, uint16_t tile_at, uint16_t thing)
   FRAME_ENTER_REGS(FRAME, 2);
   struct PaneTile *tile = &NEAR_AT(struct PaneTile, tile_at);
   const struct Fleet *fleet = &NEAR_AT(struct Fleet, thing);
-  uint16_t title = fleet->planet_id != NOBODY ? CALL16(table_string_text, fleet->planet_id | PLANET_NAME) : game_text(DEEP_SPACE);
+  uint16_t title = fleet->planet_id != NOBODY ? CALL16(planet_name_text, fleet->planet_id | PLANET_NAME) : game_text(DEEP_SPACE);
   if ((tile->flags & TILE_HIDE) != 0) {
     show_button(PANE_GOTO, SW_HIDE);
     show_button(PANE_JETTISON, SW_HIDE);
@@ -755,7 +755,7 @@ enum { KIND_SPACE = 4, SHIP_LIST_MARGIN = 10 };
 static bool picked_thing_here(void) {
   uint32_t line = SendMessage(g_fleets_combo, CB_GETCURSEL, 0, 0);
   if (line == UINT32_MAX) return false;
-  return CALL16(nth_object_at_goto_place_maybe, g_cursor_planet_maybe, (uint16_t)line, bp_near(FOUND_AT), g_current_fleet_id) != 0;
+  return CALL16(nth_object_at_place, g_cursor_planet_maybe, (uint16_t)line, bp_near(FOUND_AT), g_current_fleet_id) != 0;
 }
 
 /* Reload the current fleet and redraw what a change of its ships touches. */
@@ -1414,7 +1414,7 @@ void draw_fleet_picture(uint32_t fleet, uint16_t dc, int16_t x, int16_t y, uint1
     y = (int16_t)(y + BORDER);
   }
   if (picture < 0) {
-    uint16_t slot = CALL16(fleet_main_design_slot_maybe, ARG32(fleet), bp_near(KINDS_ARGUMENT_AT));
+    uint16_t slot = CALL16(fleet_main_design, ARG32(fleet), bp_near(KINDS_ARGUMENT_AT));
     kinds = (int16_t)BP_LOCAL(uint16_ua, KINDS_ARGUMENT_AT);
     uint32_t designs = NEAR_AT(uint32_ua, (uint16_t)(DS_SHIP_DESIGNS + fleet_at(fleet)->owner * sizeof(FARPTR)));
     picture = (int16_t)FAR_REC(struct ShipDesign, FP_SEG(designs), (uint16_t)(FP_OFF(designs) + slot * sizeof(struct ShipDesign)))->picture;
@@ -2227,7 +2227,7 @@ void draw_planet_side(uint16_t dc, uint16_t place_at, uint16_t planet_near, int1
   copy_as_square(RECT_AT, place);
   int16_t y = (int16_t)(begin_side(dc, RECT_AT, which) + 3), left = (int16_t)(place->left + SIDE_MARGIN);
   if (which == DRAW_EVERYTHING) {
-    uint16_t title = planet->id != NOBODY ? CALL16(table_string_text, planet->id) : game_text(SPACE_TITLE);
+    uint16_t title = planet->id != NOBODY ? CALL16(planet_name_text, planet->id) : game_text(SPACE_TITLE);
     CALL(draw_text_in_rect, dc, bp_near(RECT_AT), title, 0);
     use_bold(dc);
     for (uint16_t row = 0; row < KINDS; row++) draw_caption(dc, left, (int16_t)(y + (row + FIRST_ROW) * row_height()), FIRST_CARGO_CAPTION + row);
@@ -2413,7 +2413,7 @@ static void transfer_with_picked_thing(void) {
   uint32_t line = SendMessage(g_fleets_combo, CB_GETCURSEL, 0, 0);
   if (line == UINT32_MAX) return;
   uint16_t shown = fleet_is_shown() ? g_current_fleet_id : NOBODY;
-  if (CALL16(nth_object_at_goto_place_maybe, g_cursor_planet_maybe, (uint16_t)line, bp_near(OTHER_THING_AT), shown) == 0) return;
+  if (CALL16(nth_object_at_place, g_cursor_planet_maybe, (uint16_t)line, bp_near(OTHER_THING_AT), shown) == 0) return;
   CALL(open_cargo_dialog, g_selected_object_id_maybe, g_selection_kind_maybe, BP_LOCAL(uint16_ua, OTHER_THING_AT), BP_LOCAL(uint16_ua, OTHER_THING_AT + 2), 0);
 }
 
@@ -2422,7 +2422,7 @@ static bool start_fuel_drag(struct GaugeDrag *drag) {
   bool two_fleets = fleet_is_shown();
   uint16_t place = two_fleets ? current_fleet()->planet_id : g_cursor_planet_maybe, shown = two_fleets ? g_current_fleet_id : NOBODY;
   uint16_t line = (uint16_t)SendMessage(g_fleets_combo, CB_GETCURSEL, 0, 0);
-  CALL(nth_object_at_goto_place_maybe, place, line, bp_near(OTHER_THING_AT), shown);
+  CALL(nth_object_at_place, place, line, bp_near(OTHER_THING_AT), shown);
   if (BP_LOCAL(uint16_ua, OTHER_THING_AT + 2) != KIND_FLEET || other_fleet()->owner != g_current_player) return false;
   drag->spot = SPOT_OTHER_FUEL;
   drag->gauge = GAUGE_FUEL;
@@ -2565,7 +2565,7 @@ static uint16_t run_drag(struct GaugeDrag *drag) {
 DECOMP(10, 0x4e38, fleet_pane_mouse, FAR_CDECL)
 uint16_t fleet_pane_mouse(uint16_t x, uint16_t y, uint16_t keys, uint16_t asking, uint16_t right)
 {
-  enum { DIAMOND_HELP = 393, DS_LONG_TEXT = 19590, HELP_WIDTH = 180 };
+  enum { DIAMOND_HELP = 393, HELP_WIDTH = 180 };
   (void)x, (void)y, (void)keys;
   FRAME_ENTER_REGS(MOUSE_FRAME, 2);
   uint16_t answer = 0;
@@ -2798,7 +2798,7 @@ void fill_battle_plan_combo(uint16_t line)
 
 /* The far address of waypoint n of a list. */
 static inline uint32_t waypoint_address(uint32_t list, int16_t n) {
-  return MK_FP(FP_SEG(list), (uint16_t)(FP_OFF(list) + sizeof(struct WaypointListHdr) + n * sizeof(struct Waypoint)));
+  return MK_FP(FP_SEG(list), (uint16_t)(FP_OFF(list) + sizeof(struct ListHeader) + n * sizeof(struct Waypoint)));
 }
 /* Move the waypoints behind number n one place down. */
 static void close_waypoint_gap(const struct Fleet *fleet, int16_t n) {
@@ -2807,7 +2807,7 @@ static void close_waypoint_gap(const struct Fleet *fleet, int16_t n) {
 }
 static void count_one_waypoint_less(struct Fleet *fleet) {
   fleet->waypoint_count--;
-  FAR_AT(struct WaypointListHdr, fleet->waypoints)->count--;
+  FAR_AT(struct ListHeader, fleet->waypoints)->count--;
 }
 
 /* delete_selected_waypoint: delete the selected waypoint of the fleet, and the next one too when the fleet would then go from a place to the same
@@ -3059,7 +3059,7 @@ int16_t fleet_best_warp(uint32_t fleet_far, uint16_t fastest)
 /* The fuel a fleet makes in a year at a warp: its ram scoops, and its fuel transports. */
 static int32_t fuel_made_per_year(uint32_t fleet_far, uint16_t warp) {
   enum { FUEL_TRANSPORT = 25, SUPER_FUEL_TRANSPORT = 26, MADE_BY_TRANSPORT = 200 };
-  int32_t made = (int32_t)CALL(fleet_hull_term_total_maybe, ARG32(fleet_far), warp, ARG32((uint32_t)(int32_t)(int16_t)(warp * warp)));
+  int32_t made = (int32_t)CALL(fleet_fuel_made, ARG32(fleet_far), warp, ARG32((uint32_t)(int32_t)(int16_t)(warp * warp)));
   for (uint16_t n = 0; n < DESIGNS; n++) {
     int16_t ships = fleet_ships(fleet_at(fleet_far), n);
     if (ships == 0) continue;
@@ -3327,7 +3327,7 @@ void remove_design_from_fleets(int16_t design, uint16_t player)
   FRAME_LEAVE();
 }
 
-static inline uint8_t *queue_count(uint32_t queue) { return &FAR_AT(struct ProdQueueHdr, queue)->count; }
+static inline uint8_t *queue_count(uint32_t queue) { return &FAR_AT(struct ListHeader, queue)->count; }
 static bool has_queue(const struct Planet *planet) { return planet->queue != 0 && *queue_count(planet->queue) != 0; }
 static bool builds_design(uint32_t entry, uint16_t design) { return prod_entry_class(entry) == PROD_CLASS_STARBASE && prod_entry_item(entry) == design; }
 

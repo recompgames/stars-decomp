@@ -96,6 +96,7 @@ type first (Ghidra GUI, or the GhidraMCP plugin from a Claude session), then:
 analyzeHeadless re/ghidra stars -process stars26i.exe -noanalysis -scriptPath ghidra \
   -postScript ExportGlobals.java
 python3 tools/gen_globals.py          # re/globals.csv -> src/globals.h
+python3 tools/gen_gamefn.py           # DECOMP lines of src/ -> src/gamefn.h
 ```
 
 See docs/CONVENTIONS.md for the rules on 16/32-bit globals.
@@ -151,6 +152,7 @@ review. Captures show real screens: look at each one before sharing it, and neve
 | `runtime/win16_api.inc` | `tools/gen_imports.py` | `tools/winespec/*.spec` |
 | `build/registry.c` | `tools/gen_registry.py` | `src/*.c`, `docs/functions.csv` |
 | `src/globals.h` | `tools/gen_globals.py` | `re/globals.csv` |
+| `src/gamefn.h` (the FN_ lists) | `tools/gen_gamefn.py` | `DECOMP` lines in `src/seg*.c` |
 | `docs/functions.csv` | `ghidra/ExportInventory.java` | Ghidra project |
 | `docs/inventory.md` GEN blocks | `tools/gen_inventory.py` | `docs/functions.csv`, `re/facts.txt`, the exe, `build/nedump` |
 | `re/decomp/`, `re/facts.txt`, `re/globals.csv` | `ghidra/*.java` | Ghidra project |

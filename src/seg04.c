@@ -16,8 +16,8 @@ enum {
   DS_LEGEND_FORT = 890 /* "|" */, DS_LEGEND_STARBASE = 892 /* "+" */, DS_LEGEND_PLAYER = 894 /* "2" */, DS_FORT = 896 /* "|" */, DS_STARBASE = 898 /* "+" */,
   DS_FORCE_CAPTION = 900, DS_FIRST_ORDERS = 907 /* ".x1" */, DS_WAITING = 911, DS_CLOSED_TITLE = 934, DS_HST_BEFORE = 941 /* "hst" */, DS_HST_AFTER = 945,
   DS_HOST_TITLE = 949, DS_ONLY_STATE = 956 /* " %s" */, DS_HOST_PLACE = 962, DS_HOST_FORCE_CAPTION = 966, DS_PLURAL = 973 /* "s" */, DS_LONG_HEX = 975, DS_FILE_AND_PLAYER = 979 /* "%s,%d" */, DS_REGISTERED_COMPUTER_ID = 21378,
-  DS_BUTTON = 998, DS_BIG_TITLE = 1005, DS_RIGHTS = 1012, DS_STANDARD_RACE = 3554, DS_RACE_PASSWORD = 5172, DS_RACE_FILE_NAME = 5188,
-  DS_CHOSEN_RACE = 20916, DS_BLOCK_DATA = 19890, DS_GAME_FILE_NAME = 22372, DS_SELECTION = 19316, DS_SELECTED_ID = 19320, DS_SELECTED_FLEET_ID = 19334,
+  DS_BUTTON = 998, DS_BIG_TITLE = 1005, DS_RIGHTS = 1012,
+  DS_SELECTION = 19316, DS_SELECTED_ID = 19320, DS_SELECTED_FLEET_ID = 19334,
   DS_GOTO_PLACE = 19312
 };
 enum { DIVIDER = 8 /* pixels between the panes */, DIVIDER_X = 1, DIVIDER_Y1 = 2, DIVIDER_Y2 = 4, LEFT_LEAST = 198, LEFT_MOST = 396, TOOLBAR_HEIGHT = 36 };
@@ -2050,7 +2050,7 @@ static void print_planets(const struct MapPrint *map) {
     CALL(draw_position_marker, map->dc, x, y, 0);
     if ((g_view_flags & VIEW_PLANET_NAMES) != 0) {
       push16(0); /* the last argument of draw_text_centred is on the stack already */
-      uint16_t name = CALL16(table_string_text, id);
+      uint16_t name = CALL16(planet_name_text, id);
       drop_words(1);
       CALL(draw_text_centred, map->dc, x, (uint16_t)(y + BELOW), name, 0);
     }
@@ -2228,7 +2228,7 @@ static bool do_command(uint16_t hwnd, uint16_t id) {
     case IDM_FILE_SAVE_SUBMIT: save_command(true); break;
     case IDM_FILE_CLOSE: close_command(); break;
     case IDM_FILE_RACE_WIZARD:
-      NEAR_AT(struct Player, DS_CHOSEN_RACE) = NEAR_AT(struct Player, DS_STANDARD_RACE);
+      NEAR_AT(struct Player, DS_CHOSEN_RACE) = NEAR_AT(struct Player, DS_STANDARD_RACES);
       CALL(run_race_wizard, hwnd, 0, 0);
       break;
     case IDM_FILE_PRINT_MAP:

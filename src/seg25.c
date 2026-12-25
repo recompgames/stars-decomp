@@ -23,7 +23,7 @@ enum {
 
 /* DGROUP data without a type of its own. */
 enum {
-  DS_EDITED_DESIGN = 9910, DS_CARGO_BOX = 9790, DS_SLOT_PLACES = 10562, DS_BACK_ARROW = 23016, DS_NEXT_ARROW = 23024, DS_PART_BITMAPS = 10248,
+  DS_EDITED_DESIGN = 9910, DS_CARGO_BOX = 9790, DS_SLOT_PLACES = 10562, DS_PART_BITMAPS = 10248,
   DS_INFO_TEXT = 19590, DS_WINDOW_PLACE = 3192, DS_DONE = 3200
 };
 
@@ -1402,7 +1402,7 @@ static uint16_t write_title(RectUA *area) {
 static void read_design_costs(void) {
   enum { IMPROVED_STARBASES = 3, FIFTH = 5 };
   uint16_ua *costs = &BP_LOCAL(uint16_ua, DESIGN_COSTS_AT);
-  CALL(design_cost_words_maybe, g_current_player, ARG32(g_design_shown), bp_near(DESIGN_COSTS_AT));
+  CALL(copy_design_cost, g_current_player, ARG32(g_design_shown), bp_near(DESIGN_COSTS_AT));
   if (g_designing_starbases == 0) return;
   bool cheaper = CALL16(race_has_trait, DS_PLAYERS + g_current_player * sizeof(struct Player), IMPROVED_STARBASES) != 0 || is_alternate_reality(g_current_player);
   for (uint16_t n = 0; n < COSTS; n++) {
@@ -1448,7 +1448,7 @@ static void draw_design_strength(uint16_t dc, RectUA *area) {
   uint16_t format = shields != 0 ? DS_SHIELDS_FORMAT : game_text(NONE_LEFT);
   draw_number(dc, area, (uint16_t)print_long(ds_far(DS_TEXT_BUFFER), format, shields), WIDER);
   draw_caption(dc, area, SHIELDS, 8);
-  uint32_t rating = CALL(ship_design_rating_maybe, ARG32(g_design_shown));
+  uint32_t rating = CALL(design_battle_rating, ARG32(g_design_shown));
   shown_design()->rating = rating;
   if (rating == 0) return;
   draw_number(dc, area, (uint16_t)print_long(ds_far(DS_TEXT_BUFFER), g_fmt_long, rating), 0);
@@ -1458,7 +1458,7 @@ static void draw_design_strength(uint16_t dc, RectUA *area) {
 /* The ranges of the scanners of a ship; nothing without a scanner. */
 static void draw_scanner(uint16_t dc, RectUA *area) {
   enum { LONG_CAPTION = 1182, TWO_NUMBERS = 1184, THREE_NUMBERS = 1185, ANYONE = -1, ALL = 100, WIDER = 40 };
-  int16_t range = CALLS(design_ratings_maybe, ARG32(g_design_shown), g_designer_view == VIEW_ENEMY ? ANYONE : g_current_player, bp_near(SECOND_RATING_AT),
+  int16_t range = CALLS(design_scanner_ranges, ARG32(g_design_shown), g_designer_view == VIEW_ENEMY ? ANYONE : g_current_player, bp_near(SECOND_RATING_AT),
                         bp_near(PERCENT_RATING_AT), 0);
   if (range <= 0) return;
   uint16_t second = BP_LOCAL(uint16_ua, SECOND_RATING_AT), percent = BP_LOCAL(uint16_ua, PERCENT_RATING_AT), length;
@@ -1475,7 +1475,7 @@ static void draw_scanner(uint16_t dc, RectUA *area) {
 
 /* How many people live in a starbase of a race with alternate reality. */
 static void draw_population(uint16_t dc, RectUA *area) {
-  enum { LONG_CAPTION = 1256, DS_PEOPLE_IN_HULL = 2196, HUNDREDS = 100, WIDER = 16 };
+  enum { LONG_CAPTION = 1256, HUNDREDS = 100, WIDER = 16 };
   if (!is_alternate_reality(g_current_player)) return;
   uint32_t people = NEAR_AT(uint32_ua, (uint16_t)(DS_PEOPLE_IN_HULL + (shown_design()->hull - FIRST_STARBASE) * sizeof(uint32_t))) * HUNDREDS;
   draw_number(dc, area, CALL16(format_with_commas, DS_TEXT_BUFFER, ARG32(people)), WIDER);
@@ -1568,7 +1568,7 @@ static void draw_numbers(uint16_t dc, RectUA *area) {
     any_ships = read_token();
   } else {
     BP_LOCAL(uint32_ua, ARMOR_AT) = shown_design()->strength;
-    BP_LOCAL(uint32_ua, SHIELDS_AT) = CALL(design_shield_strength_maybe, ARG32(g_design_shown), g_current_player);
+    BP_LOCAL(uint32_ua, SHIELDS_AT) = CALL(design_shield_strength, ARG32(g_design_shown), g_current_player);
   }
   if (any_ships) {
     draw_design_costs(dc, area, names_width, kt_width);
@@ -2026,7 +2026,7 @@ static uint32_t started_anew(uint32_t entry) {
 static void drop_queued(uint32_t planet_at, bool ships) {
   struct Planet *planet = FAR_AT(struct Planet, planet_at);
   if (planet->queue == 0) return;
-  struct ProdQueueHdr *queue = FAR_AT(struct ProdQueueHdr, planet->queue);
+  struct ListHeader *queue = FAR_AT(struct ListHeader, planet->queue);
   if (queue->count == 0) return;
   uint16_t kept = 0;
   for (uint16_t n = 0; n < queue->count; n++) {

@@ -1,933 +1,711 @@
-/* Decompiled code segment 13 (NE segment 13, selector 0x0068).
- * Original: stars26i.exe. Oracle: the original machine code, diffed by
- * tests/scenarios/test_seg13.c; Ghidra's pseudo-C in re/decomp/seg13 is only a reading aid.
- *
- * Segment 13 is the toolbar of the main window and its tooltip:
- *   13:0x0000  TBWNDPROC, the toolbar window procedure
- *   13:0x053e  toolbar_paint_bar: paint every button of the bar
- *   13:0x05a4  toolbar_paint_button: paint one button
- *   13:0x0844  toolbar_hit_test: which item is under a point
- *   13:0x08b0  toolbar_item_width: width of a toolbar item
- *   13:0x0902  toolbar_item_is_on: is a toolbar item switched on
- *   13:0x09ae  toolbar_set_item: set a toolbar item on or off (or choose from its pop-up menu)
- *   13:0x0fb8  toolbar_zoom_update: read or set the percentage of the zoom box
- *   13:0x109e  tooltip_update: show or hide the tooltip
- *   13:0x1224  TOOLTIPWNDPROC, the tooltip window procedure
- *   13:0x14bc  FAKECOMBOPROC and 13:0x1508 FAKECEPROC, subclass procedures of the zoom combo box
- * Names: TBWNDPROC, TOOLTIPWNDPROC, FAKECOMBOPROC and FAKECEPROC are the export names and are kept.
- * Ghidra's names for the others are generic (FUN_1060_<off>) and none of them wraps a single Win16
- * API, so their C names describe what each function does (CONVENTIONS rule f); they are descriptive,
- * not the game's. The old fn_13_<off> names are kept as aliases in the comment above each function.
- *
- * The code segment also holds data the functions read through CS: the byte table at 13:0x0521 (29
- * toolbar items in bar order, -1 = gap, -2 = narrow gap, -3 = the zoom box) and 9 words at 13:0x050f
- * (the zoom presets 25, 38, 50, 75, 100, 125, 150, 200, 400 of the menu of 13:0x09ae item 0x10). Both
- * are kept as static const tables below; the diff tests check them through 13:0x0844, 13:0x053e and 13:0x09ae.
- * Near calls inside the segment are PUSH CS; CALL near, so they are far calls with a 4-byte return
- * address; a callee that mirrors a frame (rule d) is reached through rt_call_far, a leaf (13:0x08b0
- * toolbar_item_width, 13:0x0902 toolbar_item_is_on) by its C name.
- *
- * The functions mirror their original frames (CONVENTIONS rule d): FRAME_ENTER_REGS(n, pushes) with
- * n the ENTER size and one push for each PUSH SI / PUSH DI. Memory is read and written in 16-bit
- * pieces: an offset is a uint16_t and wraps like the original's. DS = SS = DGROUP in every function
- * here. The generated globals.h types some DGROUP words by Ghidra's guess, so words are accessed with
- * the helpers below at the original offsets, named in the comments. */
+/* Decompiled code segment 13 (NE segment 13, selector 0x0068): the toolbar of the main window and its tooltip.
+ * Original: stars26i.exe. Oracle: the original machine code, diffed by tests/scenarios/test_seg13.c.
+ * Near calls inside the segment are PUSH CS; CALL near, so they are far calls with a 4-byte return address. */
 #include <string.h>
 
-#include "src/stars.h"
+#include "src/pane.h"
 
-static inline uint8_t rd8(uint16_t seg, uint16_t off) { return *(uint8_t *)LIN(MK_FP(seg, off)); }
-static inline void wr8(uint16_t seg, uint16_t off, uint8_t v) { *(uint8_t *)LIN(MK_FP(seg, off)) = v; }
-static inline uint16_t rd16(uint16_t seg, uint16_t off) {
-  uint16_t v;
-  memcpy(&v, LIN(MK_FP(seg, off)), 2);
-  return v;
-}
-static inline void wr16(uint16_t seg, uint16_t off, uint16_t v) { memcpy(LIN(MK_FP(seg, off)), &v, 2); }
-static inline uint32_t rd32(uint16_t seg, uint16_t off) {
-  uint32_t v;
-  memcpy(&v, LIN(MK_FP(seg, off)), 4);
-  return v;
-}
-static inline void wr32(uint16_t seg, uint16_t off, uint32_t v) { memcpy(LIN(MK_FP(seg, off)), &v, 4); }
-/* DGROUP (DS) bytes, words and dwords. */
-static inline uint8_t drd8(uint16_t off) { return rd8(MEM_SEL_DGROUP, off); }
-static inline void dwr8(uint16_t off, uint8_t v) { wr8(MEM_SEL_DGROUP, off, v); }
-static inline uint16_t drd16(uint16_t off) { return rd16(MEM_SEL_DGROUP, off); }
-static inline void dwr16(uint16_t off, uint16_t v) { wr16(MEM_SEL_DGROUP, off, v); }
-static inline uint32_t drd32(uint16_t off) { return rd32(MEM_SEL_DGROUP, off); }
-static inline void dwr32(uint16_t off, uint32_t v) { wr32(MEM_SEL_DGROUP, off, v); }
-/* A pointer to a DGROUP offset, as the far pointer the APIs take. */
-static inline uint32_t dsfp(uint16_t off) { return MK_FP(MEM_SEL_DGROUP, off); }
+/* The items of the toolbar. The first six pick what the planets show and are the values of the mode in g_view_flags. */
+enum {
+  TOOL_LAST_MODE = 5,
+  TOOL_ADD_WAYPOINTS = 6,
+  TOOL_SCANNER_RANGES = 7,
+  TOOL_MINEFIELDS = 8,       /* a menu: the fields of whom */
+  TOOL_FLEET_PATHS = 9,
+  TOOL_IDLE_FLEETS = 10,
+  TOOL_PLANET_NAMES = 11,
+  TOOL_DESIGN_FILTER = 12,
+  TOOL_DESIGN_MENU = 13,     /* the narrow button behind it: which designs */
+  TOOL_ENEMY_FILTER = 14,
+  TOOL_ENEMY_MENU = 15,      /* the narrow button behind it: which classes */
+  TOOL_ZOOM = 16,            /* a menu */
+  TOOL_SHIP_COUNTS = 17,
+  GAP = -1, NARROW_GAP = -2, ZOOM_BOX = -3
+};
+/* The bar: the buttons are 28 pixels high and start 4 pixels from its corner. */
+enum { BAR_MARGIN = 4, BUTTON_HEIGHT = 28, BAR_ITEMS = 29 };
+/* The messages the windows of this segment send each other, and the timer of the tooltip. */
+enum { SHOW_TOOLTIP = 1523 /* wParam 0 = after a while */, ZOOM_ENTERED = 1524, TOOLTIP_TIMER = 926, NO_TIMER = 0xffff, NO_ITEM = 0xffff };
+enum { VIEW_CHANGED = 64 /* of g_ui_flags_e_maybe */, TUTORIAL = 8 /* of g_ui_flags_b_maybe */ };
+enum { DS_TOOLTIP_CLASS = 522, DS_COMBO_CLASS = 6340, DS_TOOLTIP_PLACE = 10696 /* the item on the screen, a rectangle */, TOOLTIP_MARGIN = 3 };
 
-/* The toolbar items in bar order (13:0x0521, 29 bytes, read as signed bytes). */
-static const int8_t tb_items[0x1d] = {0, 1, 2, 3, 4, 5, -1, 6, -1, 7, -2, -3, -1, 8, -1,
-                                      9, -1, 0xb, 0x11, -1, 0xa, -1, 0xc, 0xd, -1, 0xe, 0xf, -1, 0x10};
+/* The toolbar items in bar order (29 bytes at 13:0x0521). */
+static const int8_t bar_items[BAR_ITEMS] = {0, 1, 2, 3, 4, TOOL_LAST_MODE, GAP, TOOL_ADD_WAYPOINTS, GAP, TOOL_SCANNER_RANGES, NARROW_GAP, ZOOM_BOX, GAP,
+                                            TOOL_MINEFIELDS, GAP, TOOL_FLEET_PATHS, GAP, TOOL_PLANET_NAMES, TOOL_SHIP_COUNTS, GAP, TOOL_IDLE_FLEETS, GAP,
+                                            TOOL_DESIGN_FILTER, TOOL_DESIGN_MENU, GAP, TOOL_ENEMY_FILTER, TOOL_ENEMY_MENU, GAP, TOOL_ZOOM};
 
-/* toolbar_item_width: 13:0x08b0 (Ghidra FUN_1060_08b0, alias fn_13_08b0).
- * 81 bytes. PUSH BP; MOV BP,SP (a leaf: no locals, no pushes).
- * Width in pixels of toolbar item `item` (FAR CDECL, [BP+6]): 0x1d for a button, 0x0b for items 0xd
- * and 0xf, 6 for the gap -1, 2 for the narrow gap -2, 0x3c (0x46 when the cell height DS:0x267a is
- * 0x10 or more, a signed compare) for the zoom box -3, 0 for any other negative value. */
+/* toolbar_item_width: the width in pixels of a button, of a gap or of the zoom box, which is wider with a large font.
+ * Tag: 13:0x08b0 FUN_1060_08b0, FAR CDECL (item); AX = the width. */
 DECOMP(13, 0x08b0, toolbar_item_width, FAR_CDECL)
 uint16_t toolbar_item_width(int16_t item)
 {
-  if (item >= 0) return (item == 0xd || item == 0xf) ? 0x0b : 0x1d;
-  if (item == -1) return 6;
-  if (item == -2) return 2;
-  if (item != -3) return 0;
-  return ((int16_t)drd16(0x267a) < 0x10) ? 0x3c : 0x46;
+  enum { BUTTON = 29, MENU_BUTTON = 11, LARGE_FONT = 16 };
+  switch (item) {
+    case TOOL_DESIGN_MENU:
+    case TOOL_ENEMY_MENU: return MENU_BUTTON;
+    case GAP: return 6;
+    case NARROW_GAP: return 2;
+    case ZOOM_BOX: return (int16_t)g_text_line_height < LARGE_FONT ? 60 : 70;
+    default: return item >= 0 ? BUTTON : 0;
+  }
 }
 
-/* toolbar_item_is_on: 13:0x0902 (Ghidra FUN_1060_0902, alias fn_13_0902).
- * 172 bytes (the inventory counted only the 21 bytes before the jump table). PUSH BP; MOV BP,SP
- * (a leaf). Jump table at 13:0x0918, 18 words.
- * Is toolbar item `item` (FAR CDECL, [BP+6]) switched on: AX = 1 or 0. Items 0 to 5 are the values of
- * the low nibble of the view flags DS:0x055e; 6, 7, 9 are its bits 4, 5, 7; 0xa, 0xc, 0xb, 0xe, 0x11
- * are bits 8, 9, 10, 11, 12; 8 needs bit 6 and DS:0x4c76 == 0xf. Items 0xd, 0xf, 0x10 and anything
- * above 0x11 (unsigned compare) are never on. */
-DECOMP(13, 0x0902, toolbar_item_is_on, FAR_CDECL)
-uint16_t toolbar_item_is_on(uint16_t item)
+/* The bit of g_view_flags that a tool switches, 0 = it does not switch one. */
+static uint16_t view_bit(uint16_t item)
 {
-  uint16_t flags = drd16(0x055e);
-  if (item > 0x11) return 0;
   switch (item) {
-    case 0: case 1: case 2: case 3: case 4: case 5:
-      return (uint16_t)((flags & 0x0f) == item);
-    case 6:  return (flags & 0x0010) != 0;
-    case 7:  return (flags & 0x0020) != 0;
-    case 8:
-      if ((flags & 0x0040) == 0) return 0;
-      return drd16(0x4c76) == 0x000f;
-    case 9:  return (flags & 0x0080) != 0;
-    case 10: return (flags & 0x0100) != 0;
-    case 11: return (flags & 0x0400) != 0;
-    case 12: return (flags & 0x0200) != 0;
-    case 14: return (flags & 0x0800) != 0;
-    case 17: return (flags & 0x1000) != 0;
+    case TOOL_ADD_WAYPOINTS: return VIEW_ADDING_WAYPOINTS;
+    case TOOL_SCANNER_RANGES: return VIEW_SCANNER_RANGES;
+    case TOOL_FLEET_PATHS: return VIEW_FLEET_PATHS;
+    case TOOL_IDLE_FLEETS: return VIEW_IDLE_FLEETS_ONLY;
+    case TOOL_PLANET_NAMES: return VIEW_PLANET_NAMES;
+    case TOOL_DESIGN_FILTER: return VIEW_DESIGN_FILTER;
+    case TOOL_ENEMY_FILTER: return VIEW_ENEMY_CLASS_FILTER;
+    case TOOL_SHIP_COUNTS: return VIEW_SHIP_COUNTS;
     default: return 0;
   }
 }
 
-/* toolbar_hit_test: 13:0x0844 (Ghidra FUN_1060_0844, alias fn_13_0844).
- * 107 bytes. ENTER 2,0; PUSH DI; PUSH SI. Its only callee is the leaf 13:0x08b0 (toolbar_item_width),
- * which exposes no stack address, so ordinary C locals stand for the frame.
- * Hit test: FAR CDECL, [BP+6] is a near pointer to a POINT {x, y} in DGROUP. A point with x < 4,
- * y < 4 or y >= 0x20 (signed compares) hits nothing (AX = -1). Otherwise it walks the bar from x = 4,
- * adding each item's width; the first item whose end lies beyond x is hit: the point is rewritten to
- * {left edge of the item, 4} and AX is the item (a signed byte of the table). Past the end of the bar
- * the point is left alone and AX = -1. */
-/* lint: leaf-frame-ok the only callee is the leaf toolbar_item_width, which takes a value and exposes no stack address, so the original's ENTER 2,0 frame (locals left/px/py) is plain C locals and no SP is mirrored. Pass 2: convert to FRAME_ENTER/FRAME_LEAVE. */
-DECOMP(13, 0x0844, toolbar_hit_test, FAR_CDECL)
-int16_t toolbar_hit_test(uint16_t pt)
+enum { ALL_MINEFIELDS = 15, MINEFIELD_SETS = 4 };
+
+/* toolbar_item_is_on: is a toolbar item switched on? The minefields only count as on when those of everybody are shown.
+ * Tag: 13:0x0902 FUN_1060_0902, FAR CDECL (item); AX = 1 or 0. */
+DECOMP(13, 0x0902, toolbar_item_is_on, FAR_CDECL)
+uint16_t toolbar_item_is_on(uint16_t item)
 {
-  int16_t left = 4;
-  int16_t px = (int16_t)drd16(pt);
-  int16_t py = (int16_t)drd16((uint16_t)(pt + 2));
-  if (px < 4 || py < 4 || py >= 0x20) return -1;
-  for (int16_t i = 0; i < 0x1d; i++) {
-    int16_t w = (int16_t)toolbar_item_width(tb_items[i]);
-    if ((int16_t)(w + left) > px) {
-      dwr16(pt, (uint16_t)left);
-      dwr16((uint16_t)(pt + 2), 4);
-      return tb_items[i];
-    }
-    left = (int16_t)(w + left);
-  }
-  return -1;
+  if (item <= TOOL_LAST_MODE) return (g_view_flags & VIEW_MODE_MASK) == item;
+  if (item == TOOL_MINEFIELDS) return (g_view_flags & VIEW_MINEFIELDS) != 0 && g_map_set_mask == ALL_MINEFIELDS;
+  return (g_view_flags & view_bit(item)) != 0;
 }
 
-#define ROP_PAT 0x00F00021u /* PATCOPY-style raster operation used by every PatBlt of the bar */
-
-/* toolbar_paint_button: 13:0x05a4 (Ghidra FUN_1060_05a4, alias fn_13_05a4).
- * 672 bytes. ENTER 0x16,0; PUSH DI; PUSH SI.
- * Paints one button: FAR CDECL (hdc [BP+6], x [BP+8], y [BP+0xA], item [BP+0xC], state [BP+0xE]).
- * The button is di = width(item) wide and 0x1c high: a bevel of 1-pixel PatBlts (light brush DS:0x14,
- * dark brush DS:0x16, swapped when state is not 0; face brush DS:0x10), a pressed/selected inset
- * of `state` pixels when state is not 0, then the glyph from 8:0xaa4e (a DIB blit, or a PatBlt when the
- * DIB handle DS:0x5a4e is 0) at the offset (state, state), with the glyph width 7 when the item is
- * narrower than 0x18 and 0x18 otherwise. With state > 1 it ends with one more dark pixel. Returns
- * nothing (AX is left over). */
-DECOMP(13, 0x05a4, toolbar_paint_button, FAR_CDECL)
-void toolbar_paint_button(uint16_t hdc, uint16_t x, uint16_t y, uint16_t item, uint16_t state)
+/* toolbar_hit_test: which item is under a point of the bar? The point becomes the upper left corner of the item.
+ * Tag: 13:0x0844 FUN_1060_0844, FAR CDECL (point: near pointer); AX = the item or gap, -1 when nothing is there. */
+DECOMP(13, 0x0844, toolbar_hit_test, FAR_CDECL)
+int16_t toolbar_hit_test(uint16_t point_at)
 {
-  FRAME_ENTER_REGS(0x16, 2);
-  uint16_t di = toolbar_item_width((int16_t)item);
-  uint16_t gw = ((int16_t)di < 0x18) ? 7 : 0x18;          /* [BP-2] */
-  uint16_t b4, b6;                                          /* [BP-4], [BP-6] */
-  if (state != 0) {
-    b4 = drd16(0x16);
-    b6 = drd16(0x14);
-  } else {
-    b4 = drd16(0x14);
-    b6 = drd16(0x16);
+  enum { FRAME = 2 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  PointUA *point = &NEAR_AT(PointUA, point_at);
+  int16_t hit = GAP;
+  if (point->x >= BAR_MARGIN && point->y >= BAR_MARGIN && point->y < BAR_MARGIN + BUTTON_HEIGHT) {
+    int16_t left = BAR_MARGIN;
+    for (uint16_t i = 0; i < BAR_ITEMS; i++) {
+      int16_t right = (int16_t)(left + toolbar_item_width(bar_items[i]));
+      if (right > point->x) {
+        *point = (PointUA){left, BAR_MARGIN};
+        hit = bar_items[i];
+        break;
+      }
+      left = right;
+    }
   }
-  (void)SelectObject(hdc, b4);
-  uint16_t x2 = (uint16_t)(x + 2);                          /* [BP-8] */
-  uint16_t w4 = (uint16_t)(di - 4);
-  (void)PatBlt(hdc, (int16_t)x2, (int16_t)y, (int16_t)w4, 1, ROP_PAT);
-  uint16_t y2 = (uint16_t)(y + 2);                          /* [BP-0xA] */
-  (void)PatBlt(hdc, (int16_t)x, (int16_t)y2, 1, 0x18, ROP_PAT);
-  uint16_t x1 = (uint16_t)(x + 1);                          /* [BP-0xC] */
-  uint16_t y1 = (uint16_t)(y + 1);                          /* [BP-0xE] */
-  (void)PatBlt(hdc, (int16_t)x1, (int16_t)y1, 1, 1, ROP_PAT);
-  uint16_t y1a = (uint16_t)(y + 0x1a);                      /* [BP-0x10] */
-  (void)PatBlt(hdc, (int16_t)x1, (int16_t)y1a, 1, 1, ROP_PAT);
-  (void)SelectObject(hdc, b6);
-  (void)PatBlt(hdc, (int16_t)x2, (int16_t)(uint16_t)(y + 0x1b), (int16_t)w4, 1, ROP_PAT);
-  uint16_t xe = (uint16_t)(x + di);                         /* [BP-0x12] */
-  (void)PatBlt(hdc, (int16_t)(uint16_t)(xe - 1), (int16_t)y2, 1, 0x18, ROP_PAT);
-  uint16_t xe2 = (uint16_t)(xe - 2);                        /* [BP-0x14] */
-  (void)PatBlt(hdc, (int16_t)xe2, (int16_t)y1, 1, 1, ROP_PAT);
-  (void)PatBlt(hdc, (int16_t)xe2, (int16_t)y1a, 1, 1, ROP_PAT);
-  (void)SelectObject(hdc, drd16(0x10));
-  (void)PatBlt(hdc, (int16_t)x2, (int16_t)y1, (int16_t)w4, 1, ROP_PAT);
-  (void)PatBlt(hdc, (int16_t)x1, (int16_t)y2, 1, 0x18, ROP_PAT);
-  if (state != 0) {
-    (void)PatBlt(hdc, (int16_t)x2, (int16_t)y2, (int16_t)w4, (int16_t)state, ROP_PAT);
-    (void)PatBlt(hdc, (int16_t)x2, (int16_t)y2, (int16_t)state, 0x18, ROP_PAT);
-    if (state == 1) {
-      (void)PatBlt(hdc, (int16_t)x2, (int16_t)y1a, (int16_t)w4, 1, ROP_PAT);
-      (void)PatBlt(hdc, (int16_t)(uint16_t)(xe - 2), (int16_t)y2, 1, 0x18, ROP_PAT);
+  FRAME_LEAVE();
+  return hit;
+}
+
+/* toolbar_paint_button: draw a button of the bar with its picture; pressed moves the picture by that many pixels (2: the mouse is down on a tool that is on).
+ * Tag: 13:0x05a4 FUN_1060_05a4, FAR CDECL (dc, x, y, item, pressed). */
+DECOMP(13, 0x05a4, toolbar_paint_button, FAR_CDECL)
+void toolbar_paint_button(uint16_t dc, uint16_t x, uint16_t y, uint16_t item, uint16_t pressed)
+{
+  enum { FRAME = 22, GLYPH = 24, GLYPH_ROWS = 23, NARROW_GLYPH = 7, SIDE = BUTTON_HEIGHT - 4 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  int16_t width = (int16_t)toolbar_item_width((int16_t)item), inner = (int16_t)(width - 4);
+  int16_t left = (int16_t)x, top = (int16_t)y, right = (int16_t)(x + width);
+  int16_t bottom = (int16_t)(y + BUTTON_HEIGHT);
+  uint16_t glyph_width = width < GLYPH ? NARROW_GLYPH : GLYPH;
+  uint16_t upper = pressed != 0 ? g_brush_btnshadow : g_brush_btnhighlight;
+  uint16_t lower = pressed != 0 ? g_brush_btnhighlight : g_brush_btnshadow;
+
+  SelectObject(dc, upper);
+  fill_box(dc, (int16_t)(left + 2), top, inner, 1);
+  fill_box(dc, left, (int16_t)(top + 2), 1, SIDE);
+  fill_box(dc, (int16_t)(left + 1), (int16_t)(top + 1), 1, 1);
+  fill_box(dc, (int16_t)(left + 1), (int16_t)(bottom - 2), 1, 1);
+  SelectObject(dc, lower);
+  fill_box(dc, (int16_t)(left + 2), (int16_t)(bottom - 1), inner, 1);
+  fill_box(dc, (int16_t)(right - 1), (int16_t)(top + 2), 1, SIDE);
+  fill_box(dc, (int16_t)(right - 2), (int16_t)(top + 1), 1, 1);
+  fill_box(dc, (int16_t)(right - 2), (int16_t)(bottom - 2), 1, 1);
+  SelectObject(dc, g_brush_btnface);
+  fill_box(dc, (int16_t)(left + 2), (int16_t)(top + 1), inner, 1);
+  fill_box(dc, (int16_t)(left + 1), (int16_t)(top + 2), 1, SIDE);
+  if (pressed != 0) {
+    fill_box(dc, (int16_t)(left + 2), (int16_t)(top + 2), inner, (int16_t)pressed);
+    fill_box(dc, (int16_t)(left + 2), (int16_t)(top + 2), (int16_t)pressed, SIDE);
+    if (pressed == 1) {
+      fill_box(dc, (int16_t)(left + 2), (int16_t)(bottom - 2), inner, 1);
+      fill_box(dc, (int16_t)(right - 2), (int16_t)(top + 2), 1, SIDE);
     }
   } else {
-    (void)PatBlt(hdc, (int16_t)x2, (int16_t)(uint16_t)(y + 0x19), (int16_t)w4, 2, ROP_PAT);
-    (void)PatBlt(hdc, (int16_t)(uint16_t)(xe - 3), (int16_t)y2, 2, 0x18, ROP_PAT);
+    fill_box(dc, (int16_t)(left + 2), (int16_t)(bottom - 3), inner, 2);
+    fill_box(dc, (int16_t)(right - 3), (int16_t)(top + 2), 2, SIDE);
   }
-  CALL(draw_bitmap, hdc, (uint16_t)(state + x + 2), (uint16_t)(state + y + 2), gw, 0x17, drd16(0x5a4e), (uint16_t)((int16_t)item * 0x18), 0, gw, 0x17, 0x0020, 0x00cc);
-  if ((int16_t)state > 1) {
-    (void)SelectObject(hdc, drd16(0x14));
-    (void)PatBlt(hdc, (int16_t)xe2, (int16_t)y1a, 1, 1, ROP_PAT);
+  CALL(draw_bitmap, dc, (uint16_t)(pressed + x + 2), (uint16_t)(pressed + y + 2), glyph_width, GLYPH_ROWS, g_toolbar_glyph_dib, (uint16_t)(item * GLYPH), 0,
+       glyph_width, GLYPH_ROWS, ARG32(SRCCOPY));
+  if ((int16_t)pressed > 1) {
+    SelectObject(dc, g_brush_btnhighlight);
+    fill_box(dc, (int16_t)(right - 2), (int16_t)(bottom - 2), 1, 1);
   }
   FRAME_LEAVE();
 }
 
-/* toolbar_paint_bar: 13:0x053e (Ghidra FUN_1060_053e, alias fn_13_053e).
- * 102 bytes. ENTER 6,0; PUSH DI; PUSH SI.
- * Paints the whole bar: FAR CDECL (hdc [BP+6]; the rectangle pointer at [BP+8] is not used). Selects
- * and realizes the palette DS:0x54f8 (background 0), then walks the 29 items from x = y = 4 (the POINT
- * at BP-6) and paints each real item (id >= 0) with 13:0x05a4 (state = 13:0x0902 of the item),
- * stepping x by 13:0x08b0 of every item, gaps included. */
+/* toolbar_paint_bar: draw every button of the bar.
+ * Tag: 13:0x053e FUN_1060_053e, FAR CDECL (dc, rectangle: not used). */
 DECOMP(13, 0x053e, toolbar_paint_bar, FAR_CDECL)
-void toolbar_paint_bar(uint16_t hdc, uint16_t rect)
+void toolbar_paint_bar(uint16_t dc, uint16_t rect)
 {
-  FRAME_ENTER_REGS(6, 2);
+  enum { FRAME = 6 };
+  FRAME_ENTER_REGS(FRAME, 2);
   (void)rect;
-  (void)SelectPalette(hdc, drd16(0x54f8), 0);
-  (void)RealizePalette(hdc);
-  uint16_t x = 4, y = 4;                                    /* the POINT at [BP-6], [BP-4] */
-  for (uint16_t i = 0; i < 0x1d; i++) {
-    int16_t item = tb_items[i];                             /* [BP-2] */
-    if (item >= 0) {
-      uint16_t on = toolbar_item_is_on((uint16_t)item);
-      const uint16_t a[] = {hdc, x, y, (uint16_t)item, on};
-      (void)rt_call_far((uint32_t)FN_toolbar_paint_button, FAR_CDECL, a, 5);
-    }
+  SelectPalette(dc, g_palette, 0);
+  RealizePalette(dc);
+  uint16_t x = BAR_MARGIN;
+  for (uint16_t i = 0; i < BAR_ITEMS; i++) {
+    int16_t item = bar_items[i];
+    if (item >= 0) CALL(toolbar_paint_button, dc, x, BAR_MARGIN, (uint16_t)item, toolbar_item_is_on((uint16_t)item));
     x = (uint16_t)(x + toolbar_item_width(item));
   }
   FRAME_LEAVE();
 }
 
-/* _wsprintf with one variable word: the original pushes the argument below the two far pointers, so
- * the variable part is a word on the emulated stack; the by-name wrapper (harness/byname.h) takes a
- * far pointer to it and logs only the fixed part, as the import thunk does. */
-static int16_t wsprintf_w(uint16_t out, uint16_t fmt, uint16_t arg)
+/* The number in the text buffer, with or without a percent sign behind it; 0 when it is something else. */
+static uint16_t typed_percentage(void)
 {
-  uint16_t at = (uint16_t)(rt_sp - 2);
-  wr16(rt_ss, at, arg);
-  return _wsprintf(dsfp(out), dsfp(fmt), MK_FP(rt_ss, at));
+  const uint8_t *text = LINN(DS_TEXT_BUFFER);
+  uint16_t percent = 0;
+  for (; *text >= '0' && *text <= '9'; text++) percent = (uint16_t)(percent * 10 + *text - '0');
+  return *text == 0 || *text == '%' ? percent : 0;
 }
 
-/* toolbar_zoom_update: 13:0x0fb8 (Ghidra FUN_1060_0fb8, alias fn_13_0fb8).
- * 229 bytes. PUSH BP; MOV BP,SP; PUSH DI; PUSH SI.
- * Zoom box: FAR CDECL (mode [BP+6]), returns nothing. Sets the "dirty" bit 0x40 in DS:0x0794. With
- * mode 0 the percentage is parsed from the text of the combo box DS:0x18be (GetWindowText into
- * DS:0x5866, 20 bytes): decimal digits, then end of text or '%', else 0; otherwise it is DS:0x0560.
- * It is clamped to 3..100 (signed), the combo selection is set to (100 - percent) / 10, the box text
- * is rewritten with the format at DS:[0x178] ("%d%%"), and when the percentage differs from DS:0x0560
- * that is updated, the window DS:0x015a is invalidated (only when bit 0x20 of DS:0x055e is clear),
- * bit 0x20 is set and the window DS:0x0150 is invalidated. The focus goes to DS:0x2806. */
+/* toolbar_zoom_update: the box for the range of the scanners: take the percentage that was typed (keep 0) or show the present one again, keep it in
+ * 3 to 100 and redraw the map when it is new. A new percentage switches the scanner ranges on.
+ * Tag: 13:0x0fb8 FUN_1060_0fb8, FAR CDECL (keep: 0 = read the box). */
 DECOMP(13, 0x0fb8, toolbar_zoom_update, FAR_CDECL)
-void toolbar_zoom_update(uint16_t mode)
+void toolbar_zoom_update(uint16_t keep)
 {
+  enum { TEXT_LENGTH = 20, LEAST = 3, MOST = 100, LIST_STEP = 10 };
   FRAME_ENTER_REGS(0, 2);
-  dwr8(0x0794, (uint8_t)(drd8(0x0794) | 0x40));
-  uint16_t pct;                                             /* DI */
-  if (mode == 0) {
-    (void)GetWindowText(drd16(0x18be), dsfp(0x5866), 0x14);
-    pct = 0;
-    uint16_t at = 0x5866;                                   /* SI */
-    while ((int8_t)drd8(at) >= 0x30 && (int8_t)drd8(at) <= 0x39) {
-      pct = (uint16_t)(pct * 10 + (uint16_t)(int16_t)(int8_t)drd8(at) - 0x30);
-      at = (uint16_t)(at + 1);
-    }
-    if (drd8(at) != 0 && drd8(at) != 0x25) pct = 0;
-  } else {
-    pct = drd16(0x0560);
+  g_ui_flags_e_maybe |= VIEW_CHANGED;
+  int16_t percent = (int16_t)g_zoom_percent;
+  if (keep == 0) {
+    GetWindowText(g_hwnd_zoom_combo, ds_far(DS_TEXT_BUFFER), TEXT_LENGTH);
+    percent = (int16_t)typed_percentage();
   }
-  if ((int16_t)pct < 3) {
-    pct = 3;
-  } else if ((int16_t)pct > 0x64) {
-    pct = 0x64;
+  if (percent < LEAST) percent = LEAST;
+  if (percent > MOST) percent = MOST;
+  SendMessage(g_hwnd_zoom_combo, CB_SETCURSEL, (uint16_t)((MOST - percent) / LIST_STEP), 0);
+  print_int(ds_far(DS_TEXT_BUFFER), g_fmt_percent, (uint16_t)percent);
+  SetWindowText(g_hwnd_zoom_combo, ds_far(DS_TEXT_BUFFER));
+  if ((int16_t)g_zoom_percent != percent) {
+    g_zoom_percent = (uint16_t)percent;
+    if ((g_view_flags & VIEW_SCANNER_RANGES) == 0) InvalidateRect(g_hwnd_toolbar_maybe, 0, 1);
+    g_view_flags |= VIEW_SCANNER_RANGES;
+    InvalidateRect(g_hwnd_map, 0, 1);
   }
-  (void)SendMessage(drd16(0x18be), 0x040e, (uint16_t)((int16_t)(0x64 - (int16_t)pct) / 10), 0);
-  (void)wsprintf_w(0x5866, drd16(0x0178), pct);
-  SetWindowText(drd16(0x18be), dsfp(0x5866));
-  if (drd16(0x0560) != pct) {
-    dwr16(0x0560, pct);
-    if ((drd8(0x055e) & 0x20) == 0) InvalidateRect(drd16(0x015a), 0, 1);
-    dwr8(0x055e, (uint8_t)(drd8(0x055e) | 0x20));
-    InvalidateRect(drd16(0x0150), 0, 1);
-  }
-  (void)SetFocus(drd16(0x2806));
+  SetFocus(g_main_window);
   FRAME_LEAVE();
 }
 
-/* The 9 zoom presets in the code segment (13:0x050f, 9 words), the menu entries of 13:0x09ae item 0x10. */
-static const uint16_t tb_zoom[9] = {25, 38, 50, 75, 100, 125, 150, 200, 400};
+/* A menu that a tool opens, as popup_menu_choose takes it: a near pointer to the text and a dword (1 = checked) for each entry, both in the frame. */
+struct ToolMenu { int16_t texts_at, checks_at, point_at; uint16_t count; };
+enum { ALL_TEXT = 1260, FILTER_FIRST = 4 /* the first entry behind All, Invert, None and the line */, NOT_CHOSEN = -1 };
 
-/* `SHL AX,CL`: the count is the low byte of CX masked to 5 bits, a count of 16 or more clears AX. */
-static uint16_t shl16(uint16_t v, uint16_t cx) { return (uint16_t)((uint32_t)v << (cx & 0x1f)); }
-
-/* FAR pointer to the stack slot at BP + off. */
-#define BPFP(off) MK_FP(rt_ss, (uint16_t)(rt_bp + (off)))
-
-/* toolbar_set_item: 13:0x09ae (Ghidra FUN_1060_09ae, alias fn_13_09ae).
- * 1546 bytes (the inventory counted only 31). ENTER 0x86,0; PUSH DI; PUSH SI. Jump table at 13:0x09ce,
- * 18 words. The name says "set" because the function sets the item to `flag`; its callers (TBWNDPROC,
- * 3:0x0f90) pass 1 for an item that is off and 0 for one that is on, so for them it toggles the item.
- * Set toolbar item `item` ([BP+6]) to `flag` ([BP+8]), FAR CDECL, returns nothing. Sets bit 0x40 of
- * DS:0x0794. Items 0 to 5 are the view modes (low nibble of the view flags DS:0x055e, set when flag is
- * not 0, else nothing happens); 6, 7, 9, 0xa, 0xb, 0xc, 0xe, 0x11 set (flag) or clear (no flag) the
- * bit 0x10, 0x20, 0x80, 0x100, 0x400, 0x200, 0x800, 0x1000. Items 8, 0xd, 0xf and 0x10 open a pop-up menu
- * through 24:0x0e24 (hwnd DS:0x015a, the mouse position in client coordinates, the item count, a dword
- * flag array, a near pointer array to the strings, 0xfffe, 0) built in the frame at BP-0x56/-0x26 (8),
- * BP-0x86/-0x36 (0xd), BP-0x54/-0x24 (0xf) and BP-0x42/-0x1e (0x10); strings come from 8:0x8dc0.
- * Item 8 chooses the sets DS:0x4c76 (bit mask of 4 values, entries 0 to 2 are the all/none/invert of 0xf),
- * 0xd the layers DS:0x54ec (16 bits), 0xf the bits DS:0x538e (8); item 0x10 picks a zoom preset and hands
- * it to 4:0x1f40. Common tail: invalidate DS:0x0150 unless item 6, then 31:0x61b0 when bit 3 of
- * DS:0x0791 is set. */
-DECOMP(13, 0x09ae, toolbar_set_item, FAR_CDECL)
-void toolbar_set_item(uint16_t item, uint16_t flag)
+static void add_entry(struct ToolMenu *menu, uint16_t text, uint16_t checked)
 {
-  FRAME_ENTER_REGS(0x86, 2);
-  dwr8(0x0794, (uint8_t)(drd8(0x0794) | 0x40));
-  uint16_t mask = 0;
-  if (item > 0x11) goto out;
+  BP_LOCAL(uint32_ua, menu->checks_at + menu->count * 4) = checked;
+  BP_LOCAL(uint16_ua, menu->texts_at + menu->count * 2) = text;
+  menu->count++;
+}
+static void add_string(struct ToolMenu *menu, uint16_t number, uint16_t text, uint16_t checked)
+{
+  add_entry(menu, text, checked);
+  CALL(load_string_near, number, text);
+}
+static void add_line(struct ToolMenu *menu, uint16_t text)
+{
+  NEAR_AT(uint8_t, text) = 0xff;
+  NEAR_AT(uint8_t, text + 1) = 0;
+  add_entry(menu, text, 0);
+}
+/* "All", "Invert" and "None" and a line. */
+static void add_filter_entries(struct ToolMenu *menu, uint16_t texts, uint16_t line)
+{
+  enum { TEXT_SIZE = 20 };
+  for (uint16_t i = 0; i < FILTER_FIRST - 1; i++) add_string(menu, (uint16_t)(ALL_TEXT + i), (uint16_t)(texts + i * TEXT_SIZE), 0);
+  add_line(menu, line);
+}
+/* The number of the entry that is chosen, or NOT_CHOSEN. */
+static int16_t choose(const struct ToolMenu *menu)
+{
+  enum { CHECKS_IN_LIST = 0xfffe };
+  GetCursorPos(bp_far(menu->point_at));
+  ScreenToClient(g_hwnd_toolbar_maybe, bp_far(menu->point_at));
+  return CALLS(popup_menu_choose, g_hwnd_toolbar_maybe, ARG32(BP_LOCAL(uint32_ua, menu->point_at)), menu->count, bp_near(menu->checks_at),
+               bp_near(menu->texts_at), CHECKS_IN_LIST, 0);
+}
+/* After a choice in the menu of a filter: the filter goes on when `chosen` is not empty. Is it on now? */
+static bool filter_is_on(uint16_t bit, uint16_t chosen)
+{
+  if ((g_view_flags & bit) == 0 && chosen != 0) {
+    g_view_flags |= bit;
+    InvalidateRect(g_hwnd_toolbar_maybe, 0, 1);
+  }
+  return (g_view_flags & bit) != 0;
+}
+
+/* The processor takes a shift count modulo 32. */
+static uint16_t shift_count(int16_t n) { return (uint16_t)n % 32; }
+
+/* The menu of the minefields: All, None and one for each set of owners. Did the map change? */
+static bool choose_minefields(void)
+{
+  enum { ALL_FIELDS_TEXT = 1263, NO_FIELDS_TEXT = 1264, FIRST_SET_TEXT = 1265, TEXT_SIZE = 30, DS_FIRST_TEXTS = DS_TEXT_BUFFER + 160, DS_LINE = DS_TEXT_BUFFER + 250,
+         ALL = 0, FIRST_SET = 3 };
+  struct ToolMenu menu = {-38, -86, -14, 0};
+  if ((g_view_flags & VIEW_MINEFIELDS) == 0) g_map_set_mask = 0;
+  add_string(&menu, ALL_FIELDS_TEXT, DS_FIRST_TEXTS, g_map_set_mask == ALL_MINEFIELDS);
+  add_string(&menu, NO_FIELDS_TEXT, DS_FIRST_TEXTS + TEXT_SIZE, g_map_set_mask == 0);
+  add_line(&menu, DS_LINE);
+  for (uint16_t set = 0; set < MINEFIELD_SETS; set++) {
+    add_string(&menu, (uint16_t)(FIRST_SET_TEXT + set), (uint16_t)(DS_TEXT_BUFFER + set * TEXT_SIZE), g_map_set_mask >> set & 1);
+  }
+  int16_t choice = choose(&menu);
+  if (choice == NOT_CHOSEN) return false;
+  if (choice >= FIRST_SET) g_map_set_mask ^= (uint16_t)(1u << shift_count(choice - FIRST_SET));
+  else g_map_set_mask = choice == ALL ? ALL_MINEFIELDS : 0;
+  if (g_map_set_mask != 0) g_view_flags |= VIEW_MINEFIELDS;
+  else g_view_flags &= (uint16_t)~VIEW_MINEFIELDS;
+  InvalidateRect(g_hwnd_toolbar_maybe, 0, 1);
+  return true;
+}
+
+static bool design_in_use(uint16_t design) { return (own_ship_design(design)->flags & DESIGN_FLAG_FREE) == 0; }
+
+/* The menu of the own designs. Did the map change? */
+static bool choose_designs(void)
+{
+  enum { ALL_DESIGNS = 0xffff, DS_LINE = DS_TEXT_BUFFER + 200, ALL = 0, INVERT = 1 };
+  struct ToolMenu menu = {-54, -134, -14, 0};
+  add_filter_entries(&menu, DS_TEXT_BUFFER, DS_LINE);
+  for (uint16_t design = 0; design < SHIP_DESIGNS_PER_PLAYER; design++) {
+    uint16_t name = (uint16_t)(DS_DEFAULT_SHIP_DESIGNS + design * sizeof(struct ShipDesign) + offsetof(struct ShipDesign, name));
+    if (design_in_use(design)) add_entry(&menu, name, g_filter_own_designs >> design & 1);
+  }
+  int16_t choice = choose(&menu);
+  if (choice == NOT_CHOSEN) return false;
+  uint16_t changed = ALL_DESIGNS;
+  if (choice >= FILTER_FIRST) {
+    uint16_t design = 0;
+    for (int16_t left = (int16_t)(choice - FILTER_FIRST); design < SHIP_DESIGNS_PER_PLAYER; design++) {
+      if (design_in_use(design) && --left < 0) break;
+    }
+    changed = (uint16_t)(1u << design);
+    g_filter_own_designs ^= changed;
+  } else if (choice == INVERT) {
+    g_filter_own_designs = (uint16_t)~g_filter_own_designs;
+  } else {
+    g_filter_own_designs = choice == ALL ? ALL_DESIGNS : 0;
+  }
+  return filter_is_on(VIEW_DESIGN_FILTER, g_filter_own_designs & changed);
+}
+
+/* The menu of the classes of enemy ships. Did the map change? */
+static bool choose_enemy_classes(void)
+{
+  enum { CLASSES = 8, ALL_CLASSES = 255, FIRST_CLASS_TEXT = 377, TEXT_SIZE = 20, DS_FIRST_TEXTS = DS_TEXT_BUFFER + 160, DS_LINE = DS_TEXT_BUFFER + 250,
+         ALL = 0, INVERT = 1 };
+  struct ToolMenu menu = {-36, -84, -12, 0};
+  add_filter_entries(&menu, DS_FIRST_TEXTS, DS_LINE);
+  for (uint16_t i = 0; i < CLASSES; i++) {
+    add_string(&menu, (uint16_t)(FIRST_CLASS_TEXT + i), (uint16_t)(DS_TEXT_BUFFER + i * TEXT_SIZE), g_filter_enemy_classes >> i & 1);
+  }
+  int16_t choice = choose(&menu);
+  if (choice == NOT_CHOSEN) return false;
+  uint16_t changed = 0xffff;
+  if (choice >= FILTER_FIRST) {
+    changed = (uint16_t)(1u << shift_count(choice - FILTER_FIRST));
+    g_filter_enemy_classes ^= changed;
+  } else if (choice == INVERT) {
+    g_filter_enemy_classes ^= ALL_CLASSES;
+  } else {
+    g_filter_enemy_classes = choice == ALL ? ALL_CLASSES : 0;
+  }
+  return filter_is_on(VIEW_ENEMY_CLASS_FILTER, g_filter_enemy_classes & changed);
+}
+
+/* The menu of the zoom: the main window carries the choice out, as from its own menu. */
+static void choose_zoom(void)
+{
+  enum { ZOOMS = 9, TEXT_SIZE = 8, PRESET_OF_FIRST = -4 };
+  static const uint16_t percentages[ZOOMS] = {25, 38, 50, 75, 100, 125, 150, 200, 400}; /* 13:0x050f */
+  struct ToolMenu menu = {-30, -66, -12, 0};
+  for (uint16_t i = 0; i < ZOOMS; i++) {
+    uint16_t text = (uint16_t)(DS_TEXT_BUFFER + i * TEXT_SIZE);
+    add_entry(&menu, text, (int16_t)(g_zoom_preset - i) == PRESET_OF_FIRST);
+    print_int(ds_far(text), g_fmt_percent, percentages[i]);
+  }
+  int16_t choice = choose(&menu);
+  if (choice != NOT_CHOSEN) CALL(frame_on_command, g_main_window, (uint16_t)(IDM_VIEW_ZOOM_25 + choice));
+}
+
+/* Does what the item is for. Did the map change? */
+static bool use_tool(uint16_t item, uint16_t on)
+{
+  enum { OTHER_VIEW_BITS = 0x3fff & ~VIEW_MODE_MASK };
+  if (item <= TOOL_LAST_MODE) {
+    if (on != 0) g_view_flags = (uint16_t)((g_view_flags & OTHER_VIEW_BITS) + item);
+    return on != 0;
+  }
   switch (item) {
-    case 0: case 1: case 2: case 3: case 4: case 5:
-      if (flag == 0) goto out;
-      dwr16(0x055e, (uint16_t)((drd16(0x055e) & 0x3ff0) + item));
-      goto tail;
-    case 6: mask = 0x0010; goto setbit;
-    case 7: mask = 0x0020; goto setbit;
-    case 9: mask = 0x0080; goto setbit;
-    case 10: mask = 0x0100; goto setbit;
-    case 11: mask = 0x0400; goto setbit;
-    case 12: mask = 0x0200; goto setbit;
-    case 14: mask = 0x0800; goto setbit;
-    case 17: mask = 0x1000; goto setbit;
-    case 8: {
-      /* sets: strings 0x4ef, 0x4f0, a separator, then 4 more (0x4f1..) */
-      if ((drd8(0x055e) & 0x40) == 0) dwr16(0x4c76, 0);
-      uint16_t pp = (uint16_t)(rt_bp - 0x26), fp = (uint16_t)(rt_bp - 0x56);   /* [BP-8], [BP-4] */
-      uint16_t sb = 0x5906;                                                       /* [BP-6] */
-      for (uint16_t id = 0x4ef; (int16_t)id <= 0x4f0; id++) {
-        uint16_t v = (id == 0x4ef) ? (drd16(0x4c76) == 0x0f ? 1 : 0) : (drd16(0x4c76) == 0 ? 1 : 0);
-        wr32(rt_ss, fp, v);
-        (void)CALL(load_string_near, id, sb);
-        wr16(rt_ss, pp, sb);
-        sb = (uint16_t)(sb + 0x1e);
-        pp = (uint16_t)(pp + 2);
-        fp = (uint16_t)(fp + 4);
-      }
-      uint16_t cnt = 2;                                                           /* [BP-0xA] */
-      wr32(rt_ss, (uint16_t)(rt_bp - 0x56 + 4 * cnt), 0);
-      dwr8(0x5960, 0xff);
-      dwr8(0x5961, 0);
-      wr16(rt_ss, (uint16_t)(rt_bp - 0x26 + 2 * cnt), 0x5960);
-      cnt = (uint16_t)(cnt + 1);
-      pp = (uint16_t)(rt_bp - 0x26 + 2 * cnt);
-      fp = (uint16_t)(rt_bp - 0x56 + 4 * cnt);
-      cnt = (uint16_t)(cnt + 4);
-      uint16_t st = 0x5866;
-      for (uint16_t k = 0; st < 0x58de; k++) {
-        uint16_t on = (shl16(1, k) & drd16(0x4c76)) != 0;
-        wr32(rt_ss, fp, on);
-        (void)CALL(load_string_near, (uint16_t)(k + 0x4f1), st);
-        wr16(rt_ss, pp, st);
-        pp = (uint16_t)(pp + 2);
-        st = (uint16_t)(st + 0x1e);
-        fp = (uint16_t)(fp + 4);
-      }
-      GetCursorPos(BPFP(-0xe));
-      ScreenToClient(drd16(0x015a), BPFP(-0xe));
-      const uint16_t a[] = {drd16(0x015a), rd16(rt_ss, (uint16_t)(rt_bp - 0xe)), rd16(rt_ss, (uint16_t)(rt_bp - 0xc)), cnt,
-                            (uint16_t)(rt_bp - 0x56), (uint16_t)(rt_bp - 0x26), 0xfffe, 0};
-      int16_t sel = (int16_t)rt_call_far((uint32_t)FN_popup_menu_choose, FAR_CDECL, a, 8);
-      if (sel == -1) goto out;
-      if (sel < 3) dwr16(0x4c76, (sel == 0) ? 0x000f : 0);
-      else dwr16(0x4c76, (uint16_t)(drd16(0x4c76) ^ shl16(1, (uint16_t)(sel - 3))));
-      if (drd16(0x4c76) == 0) dwr8(0x055e, (uint8_t)(drd8(0x055e) & 0xbf));
-      else dwr8(0x055e, (uint8_t)(drd8(0x055e) | 0x40));
-      InvalidateRect(drd16(0x015a), 0, 1);
-      goto tail;
-    }
-    case 13: {
-      /* layers: strings 0x4ec..0x4ee, a separator, then one entry per table row whose flag bit 1 is clear */
-      uint16_t pp = (uint16_t)(rt_bp - 0x36), fp = (uint16_t)(rt_bp - 0x86);       /* [BP-4], [BP-2] */
-      uint16_t sb = 0x5866;
-      for (uint16_t id = 0x4ec; (int16_t)id <= 0x4ee; id++) {
-        wr32(rt_ss, fp, 0);
-        (void)CALL(load_string_near, id, sb);
-        wr16(rt_ss, pp, sb);
-        pp = (uint16_t)(pp + 2);
-        sb = (uint16_t)(sb + 0x14);
-        fp = (uint16_t)(fp + 4);
-      }
-      uint16_t cnt = 3;                                                            /* [BP-0xA] */
-      wr32(rt_ss, (uint16_t)(rt_bp - 0x86 + 4 * cnt), 0);
-      dwr8(0x592e, 0xff);
-      dwr8(0x592f, 0);
-      wr16(rt_ss, (uint16_t)(rt_bp - 0x36 + 2 * cnt), 0x592e);
-      uint16_t bit = 1;
-      cnt = (uint16_t)(cnt + 1);
-      pp = (uint16_t)(rt_bp - 0x36 + 2 * cnt);                                     /* [BP-6] */
-      fp = (uint16_t)(rt_bp - 0x86 + 4 * cnt);                                     /* [BP-8] */
-      for (uint16_t e = 0x41f5; e < 0x4ac5; e = (uint16_t)(e + 0x8d)) {
-        if ((drd8((uint16_t)(e + 1)) & 2) == 0) {
-          wr32(rt_ss, fp, (drd16(0x54ec) & bit) != 0);
-          fp = (uint16_t)(fp + 4);
-          wr16(rt_ss, pp, (uint16_t)(e - 0x73));
-          pp = (uint16_t)(pp + 2);
-          cnt = (uint16_t)(cnt + 1);
-        }
-        bit = (uint16_t)(bit + bit);
-      }
-      GetCursorPos(BPFP(-0xe));
-      ScreenToClient(drd16(0x015a), BPFP(-0xe));
-      int16_t sel = CALLS(popup_menu_choose, drd16(0x015a), rd16(rt_ss, (uint16_t)(rt_bp - 0xe)), rd16(rt_ss, (uint16_t)(rt_bp - 0xc)), cnt, (uint16_t)(rt_bp - 0x86), (uint16_t)(rt_bp - 0x36), 0xfffe, 0);
-      if (sel == -1) goto out;
-      uint16_t m;                                                                  /* the layer bit chosen, for the last test */
-      if (sel < 4) {
-        if (sel == 0) dwr16(0x54ec, 0xffff);
-        else dwr16(0x54ec, (sel == 1) ? (uint16_t)~drd16(0x54ec) : 0);
-        m = drd16(0x54ec);
-        if ((drd8(0x055f) & 2) == 0) goto layer_set;
-      } else {
-        int16_t left = (int16_t)(sel - 4);
-        uint16_t n = 0;
-        for (uint16_t e = 0x41f5; e < 0x4ac5; e = (uint16_t)(e + 0x8d)) {
-          if ((drd8((uint16_t)(e + 1)) & 2) == 0) {
-            left = (int16_t)(left - 1);
-            if (left < 0) break;
-          }
-          n = (uint16_t)(n + 1);
-        }
-        dwr16(0x54ec, (uint16_t)(drd16(0x54ec) ^ shl16(1, n)));
-        if ((drd8(0x055f) & 2) == 0) {
-          m = (uint16_t)(drd16(0x54ec) & shl16(1, n));
-          goto layer_set;
-        }
-      }
-      goto layer_tail;
-    layer_set:
-      if (m != 0) {
-        dwr8(0x055f, (uint8_t)(drd8(0x055f) | 2));
-        InvalidateRect(drd16(0x015a), 0, 1);
-      }
-    layer_tail:
-      if ((drd8(0x055f) & 2) != 0) goto tail;
-      goto out;
-    }
-    case 15: {
-      /* bits of DS:0x538e: strings 0x4ec..0x4ee, a separator, then 8 entries 0x179.. */
-      uint16_t pp = (uint16_t)(rt_bp - 0x24), fp = (uint16_t)(rt_bp - 0x54);
-      uint16_t sb = 0x5906;
-      for (uint16_t id = 0x4ec; (int16_t)id <= 0x4ee; id++) {
-        wr32(rt_ss, fp, 0);
-        (void)CALL(load_string_near, id, sb);
-        wr16(rt_ss, pp, sb);
-        pp = (uint16_t)(pp + 2);
-        sb = (uint16_t)(sb + 0x14);
-        fp = (uint16_t)(fp + 4);
-      }
-      uint16_t cnt = 3;                                                            /* [BP-8] */
-      wr32(rt_ss, (uint16_t)(rt_bp - 0x54 + 4 * cnt), 0);
-      dwr8(0x5960, 0xff);
-      dwr8(0x5961, 0);
-      wr16(rt_ss, (uint16_t)(rt_bp - 0x24 + 2 * cnt), 0x5960);
-      cnt = (uint16_t)(cnt + 1);
-      pp = (uint16_t)(rt_bp - 0x24 + 2 * cnt);
-      fp = (uint16_t)(rt_bp - 0x54 + 4 * cnt);
-      cnt = (uint16_t)(cnt + 8);
-      uint16_t st = 0x5866;
-      for (uint16_t k = 0; st < 0x5906; k++) {
-        wr32(rt_ss, fp, (shl16(1, k) & drd16(0x538e)) != 0);
-        (void)CALL(load_string_near, (uint16_t)(k + 0x179), st);
-        wr16(rt_ss, pp, st);
-        pp = (uint16_t)(pp + 2);
-        st = (uint16_t)(st + 0x14);
-        fp = (uint16_t)(fp + 4);
-      }
-      GetCursorPos(BPFP(-0xc));
-      ScreenToClient(drd16(0x015a), BPFP(-0xc));
-      int16_t sel = CALLS(popup_menu_choose, drd16(0x015a), rd16(rt_ss, (uint16_t)(rt_bp - 0xc)), rd16(rt_ss, (uint16_t)(rt_bp - 0xa)), cnt, (uint16_t)(rt_bp - 0x54), (uint16_t)(rt_bp - 0x24), 0xfffe, 0);
-      if (sel == -1) goto out;
-      uint16_t m;
-      uint16_t cl = 0;
-      if (sel < 4) {
-        if (sel == 0) dwr16(0x538e, 0x00ff);
-        else if (sel == 1) dwr8(0x538e, (uint8_t)(drd8(0x538e) ^ 0xff));
-        else dwr16(0x538e, 0);
-        m = drd16(0x538e);
-        if ((drd8(0x055f) & 8) == 0) goto bits_set;
-      } else {
-        cl = (uint16_t)(sel - 4);
-        dwr16(0x538e, (uint16_t)(drd16(0x538e) ^ shl16(1, cl)));
-        if ((drd8(0x055f) & 8) == 0) {
-          m = (uint16_t)(drd16(0x538e) & shl16(1, cl));
-          goto bits_set;
-        }
-      }
-      goto bits_tail;
-    bits_set:
-      if (m != 0) {
-        dwr8(0x055f, (uint8_t)(drd8(0x055f) | 8));
-        InvalidateRect(drd16(0x015a), 0, 1);
-      }
-    bits_tail:
-      if ((drd8(0x055f) & 8) != 0) goto tail;
-      goto out;
-    }
-    case 16: {
-      /* zoom presets: 9 entries "%d%%" of tb_zoom, the current one (DS:0x0576 - index == -4) marked */
-      uint16_t pp = (uint16_t)(rt_bp - 0x1e), fp = (uint16_t)(rt_bp - 0x42);
-      uint16_t sb = 0x5866;
-      for (uint16_t k = 0; k < 9; k++) {
-        wr32(rt_ss, fp, ((uint16_t)(drd16(0x0576) - k) == 0xfffc) ? 1 : 0);
-        (void)wsprintf_w(sb, drd16(0x0178), tb_zoom[k]);
-        wr16(rt_ss, pp, sb);
-        pp = (uint16_t)(pp + 2);
-        sb = (uint16_t)(sb + 8);
-        fp = (uint16_t)(fp + 4);
-      }
-      GetCursorPos(BPFP(-0xc));
-      ScreenToClient(drd16(0x015a), BPFP(-0xc));
-      int16_t sel = CALLS(popup_menu_choose, drd16(0x015a), rd16(rt_ss, (uint16_t)(rt_bp - 0xc)), rd16(rt_ss, (uint16_t)(rt_bp - 0xa)), 9, (uint16_t)(rt_bp - 0x42), (uint16_t)(rt_bp - 0x1e), 0xfffe, 0);
-      if (sel == -1) goto out;
-      {
-        const uint16_t a[2] = {drd16(0x2806), (uint16_t)(sel + 0xf3d)};
-        (void)rt_call_far((uint32_t)FN_frame_on_command, FAR_CDECL, a, 2);
-      }
-      goto out;
-    }
-    default:
-      goto out;
+    case TOOL_MINEFIELDS: return choose_minefields();
+    case TOOL_DESIGN_MENU: return choose_designs();
+    case TOOL_ENEMY_MENU: return choose_enemy_classes();
+    case TOOL_ZOOM: choose_zoom(); return false;
+    default: break;
   }
-setbit:
-  if (flag != 0) dwr16(0x055e, (uint16_t)(drd16(0x055e) | mask));
-  else dwr16(0x055e, (uint16_t)(drd16(0x055e) & (uint16_t)~mask));
-tail:
-  if (item != 6) InvalidateRect(drd16(0x0150), 0, 1);
-  if ((drd8(0x0791) & 8) != 0) CALL(next_tutorial_step);
-out:
+  uint16_t bit = view_bit(item);
+  if (on != 0) g_view_flags |= bit;
+  else g_view_flags &= (uint16_t)~bit;
+  return bit != 0;
+}
+
+/* toolbar_set_item: switch a toolbar item on or off, or open its menu, and redraw the map.
+ * Tag: 13:0x09ae FUN_1060_09ae, FAR CDECL (item, on). */
+DECOMP(13, 0x09ae, toolbar_set_item, FAR_CDECL)
+void toolbar_set_item(uint16_t item, uint16_t on)
+{
+  enum { FRAME = 134 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  g_ui_flags_e_maybe |= VIEW_CHANGED;
+  if (use_tool(item, on)) {
+    if (item != TOOL_ADD_WAYPOINTS) InvalidateRect(g_hwnd_map, 0, 1);
+    if ((g_ui_flags_b_maybe & TUTORIAL) != 0) CALL(next_tutorial_step);
+  }
   FRAME_LEAVE();
 }
 
-/* tooltip_update: 13:0x109e (Ghidra FUN_1060_109e, alias fn_13_109e).
- * 390 bytes. ENTER 8,0; PUSH DI; PUSH SI.
- * Show or hide the tooltip: FAR CDECL (id [BP+6], rect [BP+8] a near pointer to a RECT, the screen
- * rectangle of the item). `vis` = the tooltip window DS:0x18ce exists and is visible. With id < 0 or
- * no rectangle the tooltip window is destroyed and, if it was visible, the time is kept in DS:0x18d2.
- * With the id and rectangle already shown (DS:0x4da6, DS:0x29c8) nothing is done. Otherwise it fetches the
- * text of `id` (8:0x8dc0 into DS:0x5866), keeps the id and rectangle, measures the text in the font
- * DS:0x292e (DS:0x4d86 = width), creates the tooltip window of the class DS:0x020a (WS_POPUP, parent
- * DS:0x015a) or invalidates it, positions it topmost and sends it the message 0x5f3 with wParam 1 when the
- * last tooltip left less than 400 ms ago or one is visible, else 0 (which starts the show timer). */
+/* tooltip_update: show the tooltip of a string for an item of the screen, or take it away (text below 0 or no rectangle). It comes at once
+ * when another one was there less than 0.4 seconds ago, else after a while.
+ * Tag: 13:0x109e FUN_1060_109e, FAR CDECL (string number, rectangle on the screen: near pointer). */
 DECOMP(13, 0x109e, tooltip_update, FAR_CDECL)
-void tooltip_update(uint16_t id, uint16_t rect)
+void tooltip_update(uint16_t text, uint16_t rect)
 {
-  FRAME_ENTER_REGS(8, 2);
-  uint16_t vis = 0;                                         /* [BP-4] */
-  if (drd16(0x18ce) != 0 && IsWindowVisible(drd16(0x18ce)) != 0) vis = 1;
-  if ((int16_t)id < 0 || rect == 0) {
-    if (drd16(0x18ce) != 0) (void)DestroyWindow(drd16(0x18ce));
-    if (vis != 0) dwr32(0x18d2, GetTickCount());
-    FRAME_LEAVE();
-    return;
-  }
-  if (id == drd16(0x4da6) && EqualRect(dsfp(rect), dsfp(0x29c8)) != 0) {
-    FRAME_LEAVE();
-    return;
-  }
-  dwr16(0x4da6, id);
-  uint16_t len = CALL16(load_string_near, id, 0x5866);   /* [BP-6] */
-  dwr32(0x29c8, drd32(rect));
-  dwr32(0x29cc, drd32((uint16_t)(rect + 4)));
-  uint16_t hdc = GetDC(0);                                  /* [BP-2] */
-  uint16_t old = SelectObject(hdc, drd16(0x292e));          /* [BP-8] */
-  dwr16(0x4d86, (uint16_t)GetTextExtent(hdc, dsfp(0x5866), (int16_t)len));
-  (void)SelectObject(hdc, old);
-  (void)ReleaseDC(0, hdc);
-  if (drd16(0x18ce) == 0) {
-    (void)CreateWindow(dsfp(0x020a), 0, 0x80000000u, 0x0064, 0x0064, (int16_t)(uint16_t)(drd16(0x4d86) + 6),
-                       (int16_t)(uint16_t)(drd16(0x267a) + 6), drd16(0x015a), 0, drd16(0x54f4), 0);
-  } else {
-    InvalidateRect(drd16(0x18ce), 0, 1);
-  }
-  (void)SetWindowPos(drd16(0x18ce), 0xffff, 0, 0, (int16_t)(uint16_t)(drd16(0x4d86) + 6),
-                     (int16_t)(uint16_t)(drd16(0x267a) + 6), 0x0216);
-  uint32_t tick = GetTickCount();
-  uint32_t limit = (uint32_t)(drd32(0x18d2) + 0x190u);
-  uint16_t wp = (tick > limit && vis == 0) ? 0 : 1;
-  const uint16_t a[] = {drd16(0x18ce), 0x05f3, wp, 0, 0};
-  (void)rt_call_far((uint32_t)FN_TOOLTIPWNDPROC, FAR_PASCAL, a, 5);
-  FRAME_LEAVE();
-}
-
-/* 13:0x1224 TOOLTIPWNDPROC, 664 bytes. ENTER 0x30,0; PUSH DI; PUSH SI.
- * FAR PASCAL (hwnd [BP+0xE], msg [BP+0xC], wParam [BP+0xA], lParam [BP+6]), returns DX:AX.
- * WM_CREATE (1) keeps the window in DS:0x18ce; WM_DESTROY (2) clears it, kills the timer DS:0x18d0 (-1 =
- * none) and forgets the shown id DS:0x4da6 (-1); both go on to DefWindowProc. WM_PAINT (0xf) frames the
- * client rectangle (PAINTSTRUCT at BP-0x30, RECT at BP-0x10) with the brush DS:0x1c and draws the text of
- * DS:0x4da6 (8:0x8dc0 into DS:0x5866) in the font DS:0x292e, transparent, colour DS:0x4ac0, at (3, 3);
- * returns 0. WM_ERASEBKGND (0x14) fills the client rectangle with DS:0x29d4 and returns 1. WM_MOUSEMOVE,
- * WM_LBUTTONDOWN and WM_LBUTTONDBLCLK (0x200, 0x201, 0x203) destroy the window; returns 0.
- * 0x5f3 (private: show) with wParam 0 restarts the 700 ms timer 0x39e; with another wParam, and WM_TIMER
- * (0x113) with wParam 0x39e, it checks the cursor against the item rectangle DS:0x29c8: outside, or a
- * timer tick when it stayed there more than 10 s (DS:0x5a44 + 10000), destroys the window; inside it moves
- * the window just under the item (keeping it on screen, DS:0x264a is the right limit), updates it and starts
- * a 50 ms timer. Everything else goes to DefWindowProc. DS:0x18d0 gets 0x39e when the timer was created,
- * else -1. */
-DECOMP(13, 0x1224, TOOLTIPWNDPROC, FAR_PASCAL)
-uint32_t TOOLTIPWNDPROC(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lParam)
-{
-  FRAME_ENTER_REGS(0x30, 2);
-  if (msg == 0x14) {
-    GetClientRect(hwnd, BPFP(-0x10));
-    (void)FillRect(wParam, BPFP(-0x10), drd16(0x29d4));
-    FRAME_LEAVE();
-    return 1;
-  }
-  if (msg == 0x0f) {
-    uint16_t dc = BeginPaint(hwnd, BPFP(-0x30));
-    GetClientRect(hwnd, BPFP(-0x10));
-    (void)FrameRect(dc, BPFP(-0x10), drd16(0x001c));
-    (void)SelectObject(dc, drd16(0x292e));
-    uint16_t len = CALL16(load_string_near, drd16(0x4da6), 0x5866);
-    int16_t oldmode = SetBkMode(dc, 1);
-    (void)SetTextColor(dc, drd32(0x4ac0));
-    (void)ExtTextOut(dc, 3, 3, 0, 0, dsfp(0x5866), len, 0);
-    (void)SetBkMode(dc, oldmode);
-    EndPaint(hwnd, BPFP(-0x30));
-    FRAME_LEAVE();
-    return 0;
-  }
-  if (msg == 1) {
-    dwr16(0x18ce, hwnd);
-    goto deflt;
-  }
-  if (msg == 2) {
-    dwr16(0x18ce, 0);
-    if (drd16(0x18d0) != 0xffff) {
-      (void)KillTimer(hwnd, drd16(0x18d0));
-      dwr16(0x18d0, 0xffff);
-    }
-    dwr16(0x4da6, 0xffff);
-    goto deflt;
-  }
-  if (msg == 0x200 || msg == 0x201 || msg == 0x203) {
-    (void)DestroyWindow(hwnd);
-    FRAME_LEAVE();
-    return 0;
-  }
-  if (msg == 0x5f3) {
-    if (wParam == 0) {
-      if (drd16(0x18d0) != 0xffff) (void)KillTimer(hwnd, drd16(0x18d0));
-      uint16_t t = SetTimer(hwnd, 0x039e, 0x02bc, 0);
-      dwr16(0x18d0, (uint16_t)(((t == 0) ? 0xfc61 : 0) + 0x039e));
-      FRAME_LEAVE();
-      return 0;
-    }
-    wParam = 0x039e;
-  } else if (msg != 0x113) {
-    goto deflt;
-  }
-  if (wParam != 0x039e) goto deflt;
-  {
-    if (msg == 0x113 && IsWindowVisible(hwnd) != 0) {
-      dwr32(0x18d2, GetTickCount());
-      GetCursorPos(BPFP(-8));
-      if (PtInRect(dsfp(0x29c8), rd32(rt_ss, (uint16_t)(rt_bp - 8))) != 0 &&
-          (uint32_t)(drd32(0x5a44) + 0x2710u) >= drd32(0x18d2)) {
-        FRAME_LEAVE();
-        return 0;
-      }
-      (void)DestroyWindow(hwnd);
-      FRAME_LEAVE();
-      return 0;
-    }
-    uint32_t t = GetTickCount();
-    dwr32(0x5a44, t);
-    GetCursorPos(BPFP(-8));
-    if (PtInRect(dsfp(0x29c8), rd32(rt_ss, (uint16_t)(rt_bp - 8))) == 0) {
-      (void)DestroyWindow(hwnd);
-      FRAME_LEAVE();
-      return 0;
-    }
-    ScreenToClient(drd16(0x2806), BPFP(-8));
-    if ((int16_t)(rd16(rt_ss, (uint16_t)(rt_bp - 8)) + drd16(0x4d86)) > (int16_t)drd16(0x264a))
-      wr16(rt_ss, (uint16_t)(rt_bp - 8), (uint16_t)(drd16(0x264a) - drd16(0x4d86) - 5));
-    ClientToScreen(drd16(0x2806), BPFP(-8));
-    int32_t h3 = (int16_t)(uint16_t)(drd16(0x267a) * 3);                 /* h + h + h in 16 bits */
-    int16_t h32 = (int16_t)((h3 + (h3 < 0 ? 1 : 0)) >> 1);               /* CDQ; SUB AX,DX; SAR AX,1 */
-    (void)SetWindowPos(hwnd, 0xffff, (int16_t)rd16(rt_ss, (uint16_t)(rt_bp - 8)),
-                       (int16_t)(uint16_t)(h32 + rd16(rt_ss, (uint16_t)(rt_bp - 6))), 0, 0, 0x0251);
-    UpdateWindow(hwnd);
-    if (drd16(0x18d0) != 0xffff) (void)KillTimer(hwnd, drd16(0x18d0));
-    uint16_t tm = SetTimer(hwnd, 0x039e, 0x0032, 0);
-    dwr16(0x18d0, (uint16_t)(((tm == 0) ? 0xfc61 : 0) + 0x039e));
-    FRAME_LEAVE();
-    return 0;
-  }
-deflt:
-  {
-    uint32_t r = DefWindowProc(hwnd, msg, wParam, lParam);
-    FRAME_LEAVE();
-    return r;
-  }
-}
-
-/* 13:0x14bc FAKECOMBOPROC and 13:0x1508 FAKECEPROC, 76 bytes each. PUSH BP; MOV BP,SP (no locals).
- * FAR PASCAL (hwnd, msg, wParam, lParam): window procedures that the toolbar puts in front of the zoom
- * combo box (FAKECOMBOPROC) and of its edit control (FAKECEPROC). WM_MOUSEMOVE (0x200) is first shown to
- * TBWNDPROC (its result is dropped); WM_LBUTTONDOWN and WM_LBUTTONDBLCLK (0x201, 0x203) hide the tooltip
- * (13:0x109e with id 0xffff and no rectangle). Every message is then passed to the previous procedure
- * (DS:0x2668 for the combo box, DS:0x31b6 for the edit control) with CallWindowProc, whose DX:AX is returned. */
-static void fake_pre(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lParam)
-{
-  if (msg == 0x200) {
-    const uint16_t a[] = {hwnd, msg, wParam, (uint16_t)(lParam >> 16), (uint16_t)lParam};
-    (void)rt_call_far((uint32_t)FN_TBWNDPROC, FAR_PASCAL, a, 5);
-  } else if (msg == 0x201 || msg == 0x203) {
-    const uint16_t a[] = {0xffff, 0};
-    (void)rt_call_far((uint32_t)FN_tooltip_update, FAR_CDECL, a, 2);
-  }
-}
-
-DECOMP(13, 0x14bc, FAKECOMBOPROC, FAR_PASCAL)
-uint32_t FAKECOMBOPROC(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lParam)
-{
-  FRAME_ENTER(0);
-  fake_pre(hwnd, msg, wParam, lParam);
-  uint32_t r = CallWindowProc(drd32(0x2668), hwnd, msg, wParam, lParam);
-  FRAME_LEAVE();
-  return r;
-}
-
-DECOMP(13, 0x1508, FAKECEPROC, FAR_PASCAL)
-uint32_t FAKECEPROC(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lParam)
-{
-  FRAME_ENTER(0);
-  fake_pre(hwnd, msg, wParam, lParam);
-  uint32_t r = CallWindowProc(drd32(0x31b6), hwnd, msg, wParam, lParam);
-  FRAME_LEAVE();
-  return r;
-}
-
-/* 13:0x0000 TBWNDPROC, 1295 bytes. ENTER 0x3e,0; PUSH DI; PUSH SI.
- * The toolbar window procedure, FAR PASCAL (hwnd [BP+0xE], msg [BP+0xC], wParam [BP+0xA], lParam
- * [BP+6]), returns DX:AX. The frame holds, by BP offset: -0x3e PAINTSTRUCT (0x20 bytes), -0x1e RECT,
- * -0x16 and -0x12 POINTs, and the temporaries named below. WM_CREATE builds the zoom combo box; WM_PAINT
- * paints the border and the bar; WM_MOUSEMOVE shows the tooltip of the item under the mouse; WM_LBUTTONDOWN
- * and WM_LBUTTONDBLCLK track a click (below); WM_COMMAND forwards the combo box notification 8 (CBN_...) to
- * itself as 0x5f4 (zoom entered); WM_ERASEBKGND (0x14) fills the client area with DS:0x10; WM_CTLCOLOR (0x19)
- * sets the background colour DS:0x253a on the DC and returns DS:0x10; WM_SETCURSOR (0x20) sets the arrow.
- * AX = 1 for WM_ERASEBKGND and WM_SETCURSOR with DX left as it was on entry (the code jumps past its
- * XOR DX,DX; the C version returns DX = 0, which is what a call with DX = 0 gives); DefWindowProc's DX:AX
- * for everything unhandled; 0:0 for the rest.
- * Click tracking (item >= 0): hides the tooltip first; items 0 to 5 that are on beep; the toggles 8, 0xd, 0xf,
- * 0x10 call 13:0x09ae at once with flag = (item was off); others capture the mouse, paint the item pressed
- * while the mouse is inside its rectangle and not otherwise, driven by the message pump 8:0xa2c6 (returns 0
- * when the button was released; it fills the POINT at BP-0x12). On release, if the last position was
- * inside ([BP-2] is the last PtInRect result; it is read from the stack even when the pump returned 0 the
- * first time, in which case it is whatever the stack held) 13:0x09ae toggles the item; then the bar (item
- * <= 5, 13:0x053e) or the item (13:0x05a4) is redrawn with the new state. */
-DECOMP(13, 0x0000, TBWNDPROC, FAR_PASCAL)
-uint32_t TBWNDPROC(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lParam)
-{
-  FRAME_ENTER_REGS(0x3e, 2);
-  uint32_t ret = 0;
-  uint16_t lpl = (uint16_t)lParam, lph = (uint16_t)(lParam >> 16);
-  if (msg == 0x20) {
-    (void)SetCursor(LoadCursor(0, 0x7f00));
-    ret = 1;
-    goto done;
-  }
-  if (msg > 0x20) {
-    if (msg == 0x111) {
-      if (lpl == drd16(0x18be) && lph == 8) (void)PostMessage(hwnd, 0x05f4, 0, 0);
-    } else if (msg == 0x200) {
-      wr16(rt_ss, (uint16_t)(rt_bp - 0x12), lpl);
-      wr16(rt_ss, (uint16_t)(rt_bp - 0x10), lph);
-      if (drd16(0x015a) != hwnd) MapWindowPoints(hwnd, drd16(0x015a), BPFP(-0x12), 1);
-      if (rd32(rt_ss, (uint16_t)(rt_bp - 0x12)) != drd32(0x18c0)) {
-        dwr32(0x18c0, rd32(rt_ss, (uint16_t)(rt_bp - 0x12)));
-        int16_t hit = toolbar_hit_test((uint16_t)(rt_bp - 0x12));
-        uint16_t tip;
-        if (hit < 0) {
-          if (hit != -3) goto zero;
-          tip = 0x178;
-        } else {
-          tip = (uint16_t)(hit + 0x166);
-        }
-        wr16(rt_ss, (uint16_t)(rt_bp - 0x1e), rd16(rt_ss, (uint16_t)(rt_bp - 0x12)));
-        wr16(rt_ss, (uint16_t)(rt_bp - 0x1c), rd16(rt_ss, (uint16_t)(rt_bp - 0x10)));
-        wr16(rt_ss, (uint16_t)(rt_bp - 0x1a),
-             (uint16_t)(toolbar_item_width(hit) + rd16(rt_ss, (uint16_t)(rt_bp - 0x1e))));
-        wr16(rt_ss, (uint16_t)(rt_bp - 0x18), 0x1c);
-        MapWindowPoints(drd16(0x015a), 0, BPFP(-0x1e), 2);
-        const uint16_t a[] = {tip, (uint16_t)(rt_bp - 0x1e)};
-        (void)rt_call_far((uint32_t)FN_tooltip_update, FAR_CDECL, a, 2);
-      }
-    } else if (msg == 0x201 || msg == 0x203) {
-      const uint16_t hide[] = {0xffff, 0};
-      (void)rt_call_far((uint32_t)FN_tooltip_update, FAR_CDECL, hide, 2);
-      wr16(rt_ss, (uint16_t)(rt_bp - 0x12), lpl);
-      wr16(rt_ss, (uint16_t)(rt_bp - 0x10), lph);
-      wr32(rt_ss, (uint16_t)(rt_bp - 0x16), rd32(rt_ss, (uint16_t)(rt_bp - 0x12)));
-      int16_t item = toolbar_hit_test((uint16_t)(rt_bp - 0x16));    /* DI */
-      if (item < 0) goto zero;
-      uint16_t on = toolbar_item_is_on((uint16_t)item);              /* [BP-0xA] */
-      if (on != 0 && item <= 5) {
-        MessageBeep(0);
-        goto zero;
-      }
-      if (item == 0xd || item == 0xf || item == 0x10 || item == 8) {
-        const uint16_t a[] = {(uint16_t)item, (uint16_t)(on == 0 ? 1 : 0)};
-        (void)rt_call_far((uint32_t)FN_toolbar_set_item, FAR_CDECL, a, 2);
-        goto zero;
-      }
-      uint16_t width = toolbar_item_width(item);                     /* [BP-0xC] */
-      wr16(rt_ss, (uint16_t)(rt_bp - 0x1e), rd16(rt_ss, (uint16_t)(rt_bp - 0x16)));
-      wr16(rt_ss, (uint16_t)(rt_bp - 0x1a),
-           (uint16_t)(rd16(rt_ss, (uint16_t)(rt_bp - 0x16)) + width));
-      wr16(rt_ss, (uint16_t)(rt_bp - 0x1c), rd16(rt_ss, (uint16_t)(rt_bp - 0x14)));
-      wr16(rt_ss, (uint16_t)(rt_bp - 0x18), (uint16_t)(rd16(rt_ss, (uint16_t)(rt_bp - 0x14)) + 0x1c));
-      uint16_t dc = GetDC(hwnd);                                     /* [BP-6] */
-      (void)SelectPalette(dc, drd16(0x54f8), 0);
-      (void)RealizePalette(dc);
-      (void)SetCapture(hwnd);
-      uint16_t last = 0xffff;                                        /* [BP-8] */
-      uint16_t cur = 0;                                              /* SI */
-      if (CALL16(left_button_down, (uint16_t)(rt_bp - 0x12)) != 0) {
-        do {
-          cur = PtInRect(BPFP(-0x1e), rd32(rt_ss, (uint16_t)(rt_bp - 0x12)));
-          if (cur != last) {
-            const uint16_t a[] = {dc, rd16(rt_ss, (uint16_t)(rt_bp - 0x16)), rd16(rt_ss, (uint16_t)(rt_bp - 0x14)),
-                                  (uint16_t)item, (uint16_t)(on + cur)};
-            (void)rt_call_far((uint32_t)FN_toolbar_paint_button, FAR_CDECL, a, 5);
-            last = cur;
-          }
-        } while (CALL16(left_button_down, (uint16_t)(rt_bp - 0x12)) != 0);
-        BP_LOCAL(uint16_ua, -2) = cur;
-      }
-      ReleaseCapture();
-      if (BP_LOCAL(uint16_ua, -2) != 0) {
-        const uint16_t a[] = {(uint16_t)item, (uint16_t)(on == 0 ? 1 : 0)};
-        (void)rt_call_far((uint32_t)FN_toolbar_set_item, FAR_CDECL, a, 2);
-        on = toolbar_item_is_on((uint16_t)item);
-      }
-      if (item <= 5) {
-        GetClientRect(hwnd, BPFP(-0x1e));
-        const uint16_t a[] = {dc, (uint16_t)(rt_bp - 0x1e)};
-        (void)rt_call_far((uint32_t)FN_toolbar_paint_bar, FAR_CDECL, a, 2);
-      } else {
-        const uint16_t a[] = {dc, rd16(rt_ss, (uint16_t)(rt_bp - 0x16)), rd16(rt_ss, (uint16_t)(rt_bp - 0x14)),
-                              (uint16_t)item, on};
-        (void)rt_call_far((uint32_t)FN_toolbar_paint_button, FAR_CDECL, a, 5);
-      }
-      (void)ReleaseDC(hwnd, dc);
-    } else if (msg == 0x5f4) {
-      const uint16_t a[] = {0};
-      (void)rt_call_far((uint32_t)FN_toolbar_zoom_update, FAR_CDECL, a, 1);
+  enum { FRAME = 8, ANY_PLACE = 100, SOON_AFTER = 400, KEEP_PLACE = SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE };
+  FRAME_ENTER_REGS(FRAME, 2);
+  bool visible = g_hwnd_tooltip != 0 && IsWindowVisible(g_hwnd_tooltip) != 0;
+  if ((int16_t)text < 0 || rect == 0) {
+    if (g_hwnd_tooltip != 0) DestroyWindow(g_hwnd_tooltip);
+    if (visible) g_tooltip_hide_tick = GetTickCount();
+  } else if (text != g_tooltip_item_id || EqualRect(ds_far(rect), ds_far(DS_TOOLTIP_PLACE)) == 0) {
+    g_tooltip_item_id = text;
+    uint16_t length = load_value(text);
+    NEAR_AT(RectUA, DS_TOOLTIP_PLACE) = NEAR_AT(RectUA, rect);
+    uint16_t dc = GetDC(0);
+    uint16_t old_font = SelectObject(dc, g_font_arial_8pt);
+    g_tooltip_width = (uint16_t)text_width(dc, DS_TEXT_BUFFER, length);
+    SelectObject(dc, old_font);
+    ReleaseDC(0, dc);
+    int16_t width = (int16_t)(g_tooltip_width + 2 * TOOLTIP_MARGIN), height = (int16_t)(g_text_line_height + 2 * TOOLTIP_MARGIN);
+    if (g_hwnd_tooltip == 0) {
+      CreateWindow(ds_far(DS_TOOLTIP_CLASS), 0, WS_POPUP, ANY_PLACE, ANY_PLACE, width, height, g_hwnd_toolbar_maybe, 0, g_app_instance, 0);
     } else {
-      goto deflt;
+      InvalidateRect(g_hwnd_tooltip, 0, 1);
     }
-    goto zero;
+    SetWindowPos(g_hwnd_tooltip, HWND_TOPMOST, 0, 0, width, height, KEEP_PLACE);
+    bool at_once = GetTickCount() <= g_tooltip_hide_tick + SOON_AFTER || visible;
+    const uint16_t show[] = {g_hwnd_tooltip, SHOW_TOOLTIP, at_once, 0, 0};
+    rt_call_far((uint32_t)FN_TOOLTIPWNDPROC, FAR_PASCAL, show, 5);
   }
-  if (msg == 0x19) {
-    (void)SetBkColor(wParam, drd32(0x253a));
-    ret = drd16(0x0010);
-    goto done;
-  }
-  if (msg > 0x19) goto deflt;
-  if (msg == 1) {
-    uint16_t x = 4;                                                /* [BP-0xA] */
-    for (uint16_t i = 0; (int16_t)i < 0x1d; i++) {                 /* [BP-0xE] */
-      int16_t it = tb_items[i];                                    /* SI */
-      uint16_t w = toolbar_item_width(it);                         /* [BP-0xC] */
-      if (it == -3) {
-        int16_t h = (int16_t)drd16(0x267a);
-        int32_t v = (int16_t)(uint16_t)(0x14 - h);
-        int16_t y = (int16_t)(((v + (v < 0 ? 1 : 0)) >> 1) + 4);   /* CDQ; SUB AX,DX; SAR AX,1; ADD AX,4 */
-        uint16_t cy = (uint16_t)(h * 11 + 0x1c);
-        uint16_t cb = CreateWindow(dsfp(0x18c4), 0, 0x50200042u, (int16_t)x, y, (int16_t)w, (int16_t)cy, hwnd, 0,
-                                   drd16(0x54f4), 0);
-        dwr16(0x18be, cb);
-        (void)SendMessage(cb, 0x30, drd16(0x2930), 0);
-        uint16_t sel = 0xffff;                                     /* [BP-8] */
-        uint16_t idx = 0;
-        uint16_t pct = 100;
-        do {
-          if (pct == drd16(0x0560)) sel = idx;
-          (void)wsprintf_w(0x5866, drd16(0x0178), pct);
-          (void)SendMessage(drd16(0x18be), 0x0403, 0, dsfp(0x5866));
-          idx = (uint16_t)(idx + 1);
-          pct = (uint16_t)(pct - 10);
-        } while ((int16_t)pct > 0);
-        (void)SendMessage(drd16(0x18be), 0x0415, 4, 0);
-        (void)SendMessage(drd16(0x18be), 0x040e, sel, 0);
-        (void)wsprintf_w(0x5866, drd16(0x0178), drd16(0x0560));
-        SetWindowText(drd16(0x18be), dsfp(0x5866));
-        dwr32(0x2668, GetWindowLong(drd16(0x18be), -4));
-        (void)SetWindowLong(drd16(0x18be), -4, drd32(0x27be));
-        uint16_t child = GetWindow(drd16(0x18be), 5);
-        if (child != 0) {
-          dwr32(0x31b6, GetWindowLong(child, -4));
-          (void)SetWindowLong(child, -4, drd32(0x29c2));
-        }
-      }
-      x = (uint16_t)(x + w);
-    }
-    goto zero;
-  }
-  if (msg == 0x0f) {
-    uint16_t dc = BeginPaint(hwnd, BPFP(-0x3e));
-    GetClientRect(hwnd, BPFP(-0x1e));
-    uint16_t right = rd16(rt_ss, (uint16_t)(rt_bp - 0x1a));
-    uint16_t bottom = rd16(rt_ss, (uint16_t)(rt_bp - 0x18));
-    (void)PatBlt(dc, 0, 0, (int16_t)right, 1, 0x42);
-    (void)PatBlt(dc, 0, (int16_t)(uint16_t)(bottom - 1), (int16_t)right, 1, 0x42);
-    if (drd16(0x255e) == 0) (void)PatBlt(dc, 0, 0, 1, (int16_t)bottom, 0x42);
-    const uint16_t a[] = {dc, (uint16_t)(rt_bp - 0x1e)};
-    (void)rt_call_far((uint32_t)FN_toolbar_paint_bar, FAR_CDECL, a, 2);
-    EndPaint(hwnd, BPFP(-0x3e));
-    goto zero;
-  }
-  if (msg == 0x14) {
-    GetClientRect(hwnd, BPFP(-0x1e));
-    (void)FillRect(wParam, BPFP(-0x1e), drd16(0x0010));
-    ret = 1;
-    goto done;
-  }
-deflt:
-  ret = DefWindowProc(hwnd, msg, wParam, lParam);
-  goto done;
-zero:
-  ret = 0;
-done:
   FRAME_LEAVE();
-  return ret;
+}
+
+enum { TIP_PAINT_AT = -48, TIP_CLIENT_AT = -16, TIP_CURSOR_AT = -8 }; /* in the frame of TOOLTIPWNDPROC */
+
+static void stop_tooltip_timer(uint16_t window)
+{
+  if (g_tooltip_timer != NO_TIMER) KillTimer(window, g_tooltip_timer);
+}
+static void start_tooltip_timer(uint16_t window, uint16_t milliseconds)
+{
+  stop_tooltip_timer(window);
+  g_tooltip_timer = SetTimer(window, TOOLTIP_TIMER, milliseconds, 0) != 0 ? TOOLTIP_TIMER : NO_TIMER;
+}
+
+static void paint_tooltip(uint16_t window)
+{
+  uint16_t dc = BeginPaint(window, bp_far(TIP_PAINT_AT));
+  GetClientRect(window, bp_far(TIP_CLIENT_AT));
+  FrameRect(dc, bp_far(TIP_CLIENT_AT), g_brush_windowframe);
+  use_plain(dc);
+  uint16_t length = load_value(g_tooltip_item_id);
+  int16_t old_mode = SetBkMode(dc, TRANSPARENT);
+  SetTextColor(dc, g_color_windowtext);
+  ExtTextOut(dc, TOOLTIP_MARGIN, TOOLTIP_MARGIN, 0, 0, ds_far(DS_TEXT_BUFFER), length, 0);
+  SetBkMode(dc, old_mode);
+  EndPaint(window, bp_far(TIP_PAINT_AT));
+}
+
+/* Shows the tooltip under the mouse, or checks one that is there: it goes when the mouse leaves the item, or after ten seconds. */
+static void show_tooltip(uint16_t window, bool tick)
+{
+  enum { LONGEST = 10000, CHECK_AFTER = 50, FROM_RIGHT = 5, SHOW_THERE = SWP_NOOWNERZORDER | SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOSIZE };
+  bool visible = tick && IsWindowVisible(window) != 0;
+  uint32_t now = GetTickCount();
+  if (visible) g_tooltip_hide_tick = now;
+  else g_tooltip_last_move_tick = now;
+  GetCursorPos(bp_far(TIP_CURSOR_AT));
+  bool stays = PtInRect(ds_far(DS_TOOLTIP_PLACE), BP_LOCAL(uint32_ua, TIP_CURSOR_AT)) != 0;
+  if (visible && stays && g_tooltip_last_move_tick + LONGEST >= g_tooltip_hide_tick) return;
+  if (visible || !stays) {
+    DestroyWindow(window);
+    return;
+  }
+  ScreenToClient(g_main_window, bp_far(TIP_CURSOR_AT));
+  PointUA *cursor = &BP_LOCAL(PointUA, TIP_CURSOR_AT);
+  if ((int16_t)(cursor->x + g_tooltip_width) > (int16_t)g_client_width) cursor->x = (int16_t)(g_client_width - g_tooltip_width - FROM_RIGHT);
+  ClientToScreen(g_main_window, bp_far(TIP_CURSOR_AT));
+  int16_t below = (int16_t)((int16_t)(g_text_line_height * 3) / 2);
+  SetWindowPos(window, HWND_TOPMOST, cursor->x, (int16_t)(below + cursor->y), 0, 0, SHOW_THERE);
+  UpdateWindow(window);
+  start_tooltip_timer(window, CHECK_AFTER);
+}
+
+/* TOOLTIPWNDPROC: the window procedure of the tooltip. SHOW_TOOLTIP with wParam 0 waits 0.7 seconds first; a click or a move of the mouse on
+ * the tooltip takes it away.
+ * Tag: 13:0x1224, FAR PASCAL (window, message, wParam, lParam); DX:AX = the result. */
+DECOMP(13, 0x1224, TOOLTIPWNDPROC, FAR_PASCAL)
+uint32_t TOOLTIPWNDPROC(uint16_t window, uint16_t message, uint16_t wParam, uint32_t lParam)
+{
+  enum { FRAME = 48, SHOW_AFTER = 700 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  uint32_t result = 0;
+  switch (message) {
+    case WM_ERASEBKGND:
+      GetClientRect(window, bp_far(TIP_CLIENT_AT));
+      FillRect(wParam, bp_far(TIP_CLIENT_AT), g_brush_tooltip_bg);
+      result = 1;
+      break;
+    case WM_PAINT:
+      paint_tooltip(window);
+      break;
+    case WM_CREATE:
+      g_hwnd_tooltip = window;
+      result = DefWindowProc(window, message, wParam, lParam);
+      break;
+    case WM_DESTROY:
+      g_hwnd_tooltip = 0;
+      stop_tooltip_timer(window);
+      g_tooltip_timer = NO_TIMER;
+      g_tooltip_item_id = NO_ITEM;
+      result = DefWindowProc(window, message, wParam, lParam);
+      break;
+    case WM_MOUSEMOVE:
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDBLCLK:
+      DestroyWindow(window);
+      break;
+    case SHOW_TOOLTIP:
+      if (wParam != 0) show_tooltip(window, false);
+      else start_tooltip_timer(window, SHOW_AFTER);
+      break;
+    default:
+      if (message == WM_TIMER && wParam == TOOLTIP_TIMER) show_tooltip(window, true);
+      else result = DefWindowProc(window, message, wParam, lParam);
+  }
+  FRAME_LEAVE();
+  return result;
+}
+
+/* The zoom box and its edit control show their mouse messages to the toolbar first, for the tooltip. */
+static uint32_t pass_to_control(uint32_t procedure, uint16_t window, uint16_t message, uint16_t wParam, uint32_t lParam)
+{
+  if (message == WM_MOUSEMOVE) {
+    const uint16_t words[] = {window, message, wParam, FP_SEG(lParam), FP_OFF(lParam)};
+    rt_call_far((uint32_t)FN_TBWNDPROC, FAR_PASCAL, words, 5);
+  } else if (message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK) {
+    CALL(tooltip_update, NO_ITEM, 0);
+  }
+  return CallWindowProc(procedure, window, message, wParam, lParam);
+}
+
+/* FAKECOMBOPROC: the window procedure in front of that of the zoom box.
+ * Tag: 13:0x14bc, FAR PASCAL (window, message, wParam, lParam); DX:AX = the result. */
+DECOMP(13, 0x14bc, FAKECOMBOPROC, FAR_PASCAL)
+uint32_t FAKECOMBOPROC(uint16_t window, uint16_t message, uint16_t wParam, uint32_t lParam)
+{
+  FRAME_ENTER(0);
+  uint32_t result = pass_to_control(g_combo_old_wndproc, window, message, wParam, lParam);
+  FRAME_LEAVE();
+  return result;
+}
+
+/* FAKECEPROC: the window procedure in front of that of the edit control in the zoom box.
+ * Tag: 13:0x1508, FAR PASCAL (window, message, wParam, lParam); DX:AX = the result. */
+DECOMP(13, 0x1508, FAKECEPROC, FAR_PASCAL)
+uint32_t FAKECEPROC(uint16_t window, uint16_t message, uint16_t wParam, uint32_t lParam)
+{
+  FRAME_ENTER(0);
+  uint32_t result = pass_to_control(g_edit_old_wndproc, window, message, wParam, lParam);
+  FRAME_LEAVE();
+  return result;
+}
+
+/* In the frame of TBWNDPROC. */
+enum { BAR_PAINT_AT = -62, BAR_RECT_AT = -30, BAR_ITEM_AT = -22 /* the corner of the item */, BAR_MOUSE_AT = -18, BAR_INSIDE_AT = -2 };
+
+static void create_zoom_box(uint16_t window, int16_t x, uint16_t width)
+{
+  enum { LINES = 11, FULL = 100, STEP = 10, NOT_LISTED = 0xffff, INNER_HEIGHT = 20, HEIGHT_ABOVE_LINES = 28, LIST_LINES = 4 };
+  int16_t line = (int16_t)g_text_line_height;
+  int16_t y = (int16_t)((int16_t)(INNER_HEIGHT - line) / 2 + BAR_MARGIN);
+  g_hwnd_zoom_combo = CreateWindow(ds_far(DS_COMBO_CLASS), 0, WS_CHILD | WS_VISIBLE | WS_VSCROLL | CBS_AUTOHSCROLL | CBS_DROPDOWN, x, y, (int16_t)width,
+                                   (int16_t)(line * LINES + HEIGHT_ABOVE_LINES), window, 0, g_app_instance, 0);
+  SendMessage(g_hwnd_zoom_combo, WM_SETFONT, g_font_arial_bold_8pt, 0);
+  uint16_t selected = NOT_LISTED, row = 0;
+  for (uint16_t percent = FULL; percent > 0; percent = (uint16_t)(percent - STEP), row++) {
+    if (percent == g_zoom_percent) selected = row;
+    print_int(ds_far(DS_TEXT_BUFFER), g_fmt_percent, percent);
+    SendMessage(g_hwnd_zoom_combo, CB_ADDSTRING, 0, ds_far(DS_TEXT_BUFFER));
+  }
+  SendMessage(g_hwnd_zoom_combo, CB_SETEXTENDEDUI, LIST_LINES, 0);
+  SendMessage(g_hwnd_zoom_combo, CB_SETCURSEL, selected, 0);
+  print_int(ds_far(DS_TEXT_BUFFER), g_fmt_percent, g_zoom_percent);
+  SetWindowText(g_hwnd_zoom_combo, ds_far(DS_TEXT_BUFFER));
+  g_combo_old_wndproc = GetWindowLong(g_hwnd_zoom_combo, GWL_WNDPROC);
+  SetWindowLong(g_hwnd_zoom_combo, GWL_WNDPROC, g_fake_combo_proc_instance);
+  uint16_t edit = GetWindow(g_hwnd_zoom_combo, GW_CHILD);
+  if (edit != 0) {
+    g_edit_old_wndproc = GetWindowLong(edit, GWL_WNDPROC);
+    SetWindowLong(edit, GWL_WNDPROC, g_fake_ce_proc_instance);
+  }
+}
+
+static void paint_toolbar(uint16_t window)
+{
+  uint16_t dc = BeginPaint(window, bp_far(BAR_PAINT_AT));
+  GetClientRect(window, bp_far(BAR_RECT_AT));
+  int16_t right = BP_LOCAL(RectUA, BAR_RECT_AT).right, bottom = BP_LOCAL(RectUA, BAR_RECT_AT).bottom;
+  PatBlt(dc, 0, 0, right, 1, BLACKNESS);
+  PatBlt(dc, 0, (int16_t)(bottom - 1), right, 1, BLACKNESS);
+  if (g_panel_layout_mode == 0) PatBlt(dc, 0, 0, 1, bottom, BLACKNESS);
+  CALL(toolbar_paint_bar, dc, bp_near(BAR_RECT_AT));
+  EndPaint(window, bp_far(BAR_PAINT_AT));
+}
+
+/* The mouse moved to a point of a window (the bar or the zoom box): show the tooltip of the item there. */
+static void show_item_tooltip(uint16_t window, uint32_t point)
+{
+  enum { FIRST_TOOL_TEXT = 358, ZOOM_BOX_TEXT = 376 };
+  BP_LOCAL(uint32_ua, BAR_MOUSE_AT) = point;
+  if (g_hwnd_toolbar_maybe != window) MapWindowPoints(window, g_hwnd_toolbar_maybe, bp_far(BAR_MOUSE_AT), 1);
+  if (BP_LOCAL(uint32_ua, BAR_MOUSE_AT) == g_toolbar_last_pos_maybe) return;
+  g_toolbar_last_pos_maybe = BP_LOCAL(uint32_ua, BAR_MOUSE_AT);
+  int16_t item = CALLS(toolbar_hit_test, bp_near(BAR_MOUSE_AT));
+  if (item < 0 && item != ZOOM_BOX) return;
+  PointUA *corner = &BP_LOCAL(PointUA, BAR_MOUSE_AT);
+  BP_LOCAL(RectUA, BAR_RECT_AT) = (RectUA){corner->x, corner->y, (int16_t)(corner->x + toolbar_item_width(item)), BUTTON_HEIGHT};
+  MapWindowPoints(g_hwnd_toolbar_maybe, 0, bp_far(BAR_RECT_AT), 2);
+  CALL(tooltip_update, item == ZOOM_BOX ? ZOOM_BOX_TEXT : (uint16_t)(FIRST_TOOL_TEXT + item), bp_near(BAR_RECT_AT));
+}
+
+/* A click on the bar. The button follows the mouse until it is let go; the tool is switched when that happens on the button. When the button is
+ * up already at the first look, the original decides with what the stack held at BAR_INSIDE_AT. */
+static void click_toolbar(uint16_t window, uint32_t point)
+{
+  enum { NOT_DRAWN = 0xffff };
+  CALL(tooltip_update, NO_ITEM, 0);
+  BP_LOCAL(uint32_ua, BAR_MOUSE_AT) = point;
+  BP_LOCAL(uint32_ua, BAR_ITEM_AT) = point;
+  int16_t item = CALLS(toolbar_hit_test, bp_near(BAR_ITEM_AT));
+  if (item < 0) return;
+  uint16_t on = toolbar_item_is_on((uint16_t)item);
+  if (on != 0 && item <= TOOL_LAST_MODE) {
+    MessageBeep(0);
+    return;
+  }
+  if (item == TOOL_DESIGN_MENU || item == TOOL_ENEMY_MENU || item == TOOL_ZOOM || item == TOOL_MINEFIELDS) {
+    CALL(toolbar_set_item, (uint16_t)item, on == 0);
+    return;
+  }
+  uint16_t x = (uint16_t)BP_LOCAL(PointUA, BAR_ITEM_AT).x, y = (uint16_t)BP_LOCAL(PointUA, BAR_ITEM_AT).y;
+  BP_LOCAL(RectUA, BAR_RECT_AT) = (RectUA){(int16_t)x, (int16_t)y, (int16_t)(x + toolbar_item_width(item)), (int16_t)(y + BUTTON_HEIGHT)};
+  uint16_t dc = GetDC(window);
+  SelectPalette(dc, g_palette, 0);
+  RealizePalette(dc);
+  SetCapture(window);
+  uint16_t drawn = NOT_DRAWN;
+  while (CALL16(left_button_down, bp_near(BAR_MOUSE_AT)) != 0) {
+    uint16_t inside = PtInRect(bp_far(BAR_RECT_AT), BP_LOCAL(uint32_ua, BAR_MOUSE_AT));
+    if (inside != drawn) CALL(toolbar_paint_button, dc, x, y, (uint16_t)item, (uint16_t)(on + inside));
+    drawn = inside;
+    BP_LOCAL(uint16_ua, BAR_INSIDE_AT) = inside;
+  }
+  ReleaseCapture();
+  if (BP_LOCAL(uint16_ua, BAR_INSIDE_AT) != 0) {
+    CALL(toolbar_set_item, (uint16_t)item, on == 0);
+    on = toolbar_item_is_on((uint16_t)item);
+  }
+  if (item <= TOOL_LAST_MODE) {
+    GetClientRect(window, bp_far(BAR_RECT_AT));
+    CALL(toolbar_paint_bar, dc, bp_near(BAR_RECT_AT));
+  } else {
+    CALL(toolbar_paint_button, dc, x, y, (uint16_t)item, on);
+  }
+  ReleaseDC(window, dc);
+}
+
+/* TBWNDPROC: the window procedure of the toolbar.
+ * Tag: 13:0x0000, FAR PASCAL (window, message, wParam, lParam); DX:AX = the result (for WM_ERASEBKGND and WM_SETCURSOR the original leaves DX as
+ * it was on entry; here it is 0). */
+DECOMP(13, 0x0000, TBWNDPROC, FAR_PASCAL)
+uint32_t TBWNDPROC(uint16_t window, uint16_t message, uint16_t wParam, uint32_t lParam)
+{
+  enum { FRAME = 62, CBN_LIST_CLOSED = 8 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  uint32_t result = 0;
+  switch (message) {
+    case WM_CREATE: {
+      uint16_t x = BAR_MARGIN;
+      for (uint16_t i = 0; i < BAR_ITEMS; i++) {
+        uint16_t width = toolbar_item_width(bar_items[i]);
+        if (bar_items[i] == ZOOM_BOX) create_zoom_box(window, (int16_t)x, width);
+        x = (uint16_t)(x + width);
+      }
+      break;
+    }
+    case WM_PAINT:
+      paint_toolbar(window);
+      break;
+    case WM_ERASEBKGND:
+      GetClientRect(window, bp_far(BAR_RECT_AT));
+      FillRect(wParam, bp_far(BAR_RECT_AT), g_brush_btnface);
+      result = 1;
+      break;
+    case WM_CTLCOLOR:
+      SetBkColor(wParam, g_color_btnface);
+      result = g_brush_btnface;
+      break;
+    case WM_SETCURSOR:
+      SetCursor(LoadCursor(0, IDC_ARROW_ID));
+      result = 1;
+      break;
+    case WM_COMMAND:
+      if (FP_OFF(lParam) == g_hwnd_zoom_combo && FP_SEG(lParam) == CBN_LIST_CLOSED) PostMessage(window, ZOOM_ENTERED, 0, 0);
+      break;
+    case WM_MOUSEMOVE:
+      show_item_tooltip(window, lParam);
+      break;
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDBLCLK:
+      click_toolbar(window, lParam);
+      break;
+    case ZOOM_ENTERED:
+      CALL(toolbar_zoom_update, 0);
+      break;
+    default:
+      result = DefWindowProc(window, message, wParam, lParam);
+  }
+  FRAME_LEAVE();
+  return result;
 }

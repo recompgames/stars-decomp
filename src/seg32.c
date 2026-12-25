@@ -153,7 +153,7 @@ static uint32_t ships_in_battle(uint32_t which, uint16_t column)
 /* The name of a planet, or the coordinates of a place in space, which are written to `out`. */
 static uint16_t place_text(uint16_t planet_id, uint32_t xy, uint32_t out)
 {
-  if (planet_id != PLANET_NONE) return CALL16(table_string_text, planet_id);
+  if (planet_id != PLANET_NONE) return CALL16(planet_name_text, planet_id);
   print_long(out, game_text(SPACE_TEXT), xy);
   return FP_OFF(out);
 }
@@ -218,7 +218,7 @@ static void destroy_report(uint16_t window, int16_t box_at)
   report()->width = (int16_t)(box->right - box->left);
   report()->height = (int16_t)(box->bottom - box->top);
   g_report_window = 0;
-  g_tech_pending_flag_maybe = 0;
+  g_browser_shows_item = 0;
   uint16_t menu = CALL16(get_main_submenu, g_main_window, REPORT_MENU);
   CheckMenuItem(menu, items[report()->kind], MF_UNCHECKED);
   g_report = 0;
@@ -599,12 +599,12 @@ static void draw_starbase_marks(const struct Cell *cell, uint32_t which)
   uint32_t hull = CALL(hull_by_number, FAR_AT(struct ShipDesign, starbase_design_at(planet(which), g_current_player))->hull);
   draw_mark(cell, 0, size, FAR_AT(struct HullRecord, hull)->hold == 0 ? g_brush_dark_blue : g_brush_yellow);
   if (CALLS(planet_mass_driver_warp, ARG32(which), 0) > 0) draw_mark(cell, 1, size, g_brush_purple);
-  if (CALLS(starbase_driver_item_maybe, ARG32(which)) != -1) draw_mark(cell, 2, size, g_brush_dark_green);
+  if (CALLS(planet_stargate, ARG32(which)) != -1) draw_mark(cell, 2, size, g_brush_dark_green);
 }
 static void draw_planet_name(const struct Cell *cell, uint32_t which)
 {
   if (g_selection_kind_maybe == KIND_PLANET && planet(which)->id == cursor_planet()->id) SetTextColor(cell->dc, DARK_RED);
-  draw_clipped(cell, ds_far(CALL16(table_string_text, planet(which)->id)));
+  draw_clipped(cell, ds_far(CALL16(planet_name_text, planet(which)->id)));
   draw_starbase_marks(cell, which);
 }
 static void draw_population(const struct Cell *cell, uint32_t which)
@@ -708,7 +708,7 @@ static void draw_resources(const struct Cell *cell, uint32_t which)
 static uint16_t target_text(uint16_t word)
 {
   uint16_t target = word & PLANET_ROUTE_TARGET_MASK;
-  return target == 0 ? g_none_text : CALL16(table_string_text, target - 1);
+  return target == 0 ? g_none_text : CALL16(planet_name_text, target - 1);
 }
 static void draw_planet_cell(const struct Cell *cell, uint32_t which)
 {
@@ -771,7 +771,7 @@ static int16_t place_of_plus(const struct Cell *cell, int16_t room)
 static void draw_composition(const struct Cell *cell, uint32_t which, bool other)
 {
   int16_t room = (int16_t)(6 * cell->digit);
-  uint16_t slot = CALL16(fleet_main_design_slot_maybe, ARG32(which), bp_near(KINDS_AT));
+  uint16_t slot = CALL16(fleet_main_design, ARG32(which), bp_near(KINDS_AT));
   if (!other && fleet(which)->damage[slot] != 0) SetTextColor(cell->dc, RED);
   box_of(cell)->right = (int16_t)(box_of(cell)->right - room);
   draw_clipped(cell, composition_name(which, slot, other));
@@ -1279,8 +1279,8 @@ static int16_t compare_planets(const struct RowPair *rows, uint16_t column, uint
 {
   switch (column) {
     case PLANET_NAME:
-      keep_first_text(CALL16(table_string_text, planet(rows->first)->id));
-      return compare_with_first(CALL16(table_string_text, planet(rows->second)->id));
+      keep_first_text(CALL16(planet_name_text, planet(rows->first)->id));
+      return compare_with_first(CALL16(planet_name_text, planet(rows->second)->id));
     case PLANET_STARBASE: return compare_starbases(rows);
     case PLANET_PRODUCTION: return compare_production(rows);
     case PLANET_DEFENSES: return compare_coverage(rows);
@@ -1300,8 +1300,8 @@ static int16_t compare_planets(const struct RowPair *rows, uint16_t column, uint
 /* The main designs by name, then by the number of ships, the slot and the number of other designs. */
 static int16_t compare_compositions(const struct RowPair *rows, bool other)
 {
-  uint16_t first = CALL16(fleet_main_design_slot_maybe, ARG32(rows->first), bp_near(FIRST_VALUE_AT));
-  uint16_t second = CALL16(fleet_main_design_slot_maybe, ARG32(rows->second), bp_near(SECOND_VALUE_AT));
+  uint16_t first = CALL16(fleet_main_design, ARG32(rows->first), bp_near(FIRST_VALUE_AT));
+  uint16_t second = CALL16(fleet_main_design, ARG32(rows->second), bp_near(SECOND_VALUE_AT));
   int16_t result = 0;
   if (first != second) result = text_order(LIN(composition_name(rows->first, first, other)), LIN(composition_name(rows->second, second, other)));
   if (result == 0) result = diff16(fleet(rows->first)->ship_count[first], fleet(rows->second)->ship_count[second]);
@@ -2315,7 +2315,7 @@ static const struct TextFile universe_file = {.name_format = 6143, .written_text
 static const struct TextFile planet_file = {6198, 6191, 1229, 1225, 6233, 6240};
 static const struct TextFile fleet_file = {6254, 6247, 1232, 1227, 6263, 6270};
 enum { NEW_TEXT_FILE = 4114 /* OF_CREATE and OF_READWRITE, the others may read it */, NEW_LINE_LENGTH = 2 };
-enum { DS_GAME_FILE_NAME = 22372, DS_NEW_LINE = 6140, DS_UNIVERSE_CAPTIONS = 6150, DS_UNIVERSE_LINE = 6163, DS_DEFENSE_FORMAT = 6205, DS_GUESS_FORMAT = 6221 };
+enum { DS_NEW_LINE = 6140, DS_UNIVERSE_CAPTIONS = 6150, DS_UNIVERSE_LINE = 6163, DS_DEFENSE_FORMAT = 6205, DS_GUESS_FORMAT = 6221 };
 enum { DS_PERCENT = 6226, DS_NO_GATE = 6228, DS_POINT = 6261 };
 
 /* The bit of g_report_flags_maybe that asks for more columns, and for the number of the player in the name of the file. */
@@ -2543,13 +2543,13 @@ static void write_target(uint16_t word)
 {
   uint16_t target = word & PLANET_ROUTE_TARGET_MASK;
   if (target == 0) write_empty_column(PLANET_LINE_AT);
-  else write_column(PLANET_LINE_AT, CALL16(table_string_text, target - 1));
+  else write_column(PLANET_LINE_AT, CALL16(planet_name_text, target - 1));
 }
 /* The range and the greatest mass of the stargate of a starbase. In the record of a gate they stand where a hull has its fuel and its hold. */
 static void write_stargate(uint32_t at)
 {
   enum { GATES = 512 };
-  int16_t gate = has_starbase(at) ? CALLS(starbase_driver_item_maybe, ARG32(at)) : -1;
+  int16_t gate = has_starbase(at) ? CALLS(planet_stargate, ARG32(at)) : -1;
   if (gate == -1) {
     write_text(ds_far(DS_NO_GATE), text_length(DS_NO_GATE));
     return;
@@ -2674,7 +2674,7 @@ static void write_abilities(uint32_t which)
 {
   write_long(FLEET_LINE_AT, CALL(fleet_total_mass, ARG32(which)));
   write_number(FLEET_LINE_AT, CALL16(fleet_cloak_percent, ARG32(which)));
-  int16_t range = CALLS(fleet_ratings_slow_maybe, ARG32(which), bp_near(EXTRA_VALUE_AT), 0, 0);
+  int16_t range = CALLS(fleet_scanner_ranges_slow, ARG32(which), bp_near(EXTRA_VALUE_AT), 0, 0);
   write_number(FLEET_LINE_AT, range == -1 ? 0 : (uint16_t)range);
   write_number(FLEET_LINE_AT, BP_LOCAL(uint16_t, EXTRA_VALUE_AT));
   if (fleet(which)->version == ALL_KNOWN) write_column(FLEET_LINE_AT, CALL16(fleet_task_text, ARG32(which), bp_near(EXTRA_VALUE_AT)));
@@ -2696,7 +2696,7 @@ static void write_fleet_line(uint32_t which)
   write_number(FLEET_LINE_AT, fleet(which)->x);
   write_number(FLEET_LINE_AT, fleet(which)->y);
   if (fleet(which)->planet_id == PLANET_NONE) write_empty_column(FLEET_LINE_AT);
-  else write_column(FLEET_LINE_AT, CALL16(table_string_text, fleet(which)->planet_id));
+  else write_column(FLEET_LINE_AT, CALL16(planet_name_text, fleet(which)->planet_id));
   write_destination(which);
   write_battle_plan(which);
   write_long(FLEET_LINE_AT, ship_count(which));

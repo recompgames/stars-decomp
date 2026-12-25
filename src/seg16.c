@@ -1,1434 +1,1078 @@
-/* Decompiled code segment 16 (NE segment 16, selector 0x0080).
- * Original: stars26i.exe. Oracle: the original machine code, diffed by
- * tests/scenarios/test_seg16.c; Ghidra's pseudo-C in re/decomp/seg16 is only a reading aid.
- *
- * Segment 16 holds four dialog procedures and the fleet code around waypoint tasks, stargates and the
- * sums over a fleet's ship designs:
- *   16:0x0000 ZIPORDERDLG    the ZIP order dialog (four presets, radio buttons 0x431 to 0x434)
- *   16:0x0606 zip_enable_preset_buttons  enable or disable the two preset buttons of ZIPORDERDLG
- *   16:0x063e RENAMEZIPDLG   the preset-name dialog of ZIPORDERDLG
- *   16:0x0794 RENAMEDLG      a second name dialog (the same shape, a 31-character name)
- *   16:0x0962 apply_stargate_losses  the ship losses of a fleet's stargate jump, with the messages
- *   16:0x0e10 stargate_jump_loss  can a design of a given mass go a given distance through two gates,
- *             and at what loss percentage
- *   16:0x1060 update_fleet_waypoints  every fleet: resolve fleet targets, move a reached waypoint 1 into slot 0
- *   16:0x133e freeze_waypoints_aimed_at_fleet  other players' waypoints that target a fleet keep its position
- *   16:0x13f8 route_fleet_from_planet  a one-leg course to the planet a planet names, with a warp speed
- *   16:0x16f6 fleet_has_colony_hull / 16:0x175c fleet_has_scout_frigate_destroyer  hull tests
- *   16:0x17c2 set_mining_waypoint_task  the task of waypoint 0 of a fleet with mining robots
- *   16:0x193e fleet_mining_rate / 16:0x1a34 fleet_orbital_adjusters / 16:0x1aea fleet_mine_laying_rate /
- *   16:0x1ca2 fleet_beam_rating / 16:0x1d1c design_beam_rating / 16:0x1e02 fleet_cloak_percent /
- *   16:0x20c8 slot_cloak_units  sums over the component slots of a fleet's (or one design's) designs
- *   16:0x21bc MERGEFLEETSDLG the dialog that picks the fleets to merge
- *   16:0x244c tally_design_parts  a design's maximum tech requirements and its special-part counts
- * Names: the export names ZIPORDERDLG, RENAMEZIPDLG, RENAMEDLG and MERGEFLEETSDLG are kept. Ghidra's
- * other names are all generic (FUN_1078_<off>) and none of them wraps a single Win16 API, so their C
- * names describe what each function does (CONVENTIONS rule f); they are descriptive, not the game's.
- * The component meanings come from the item tables of segment 2 (2:0x50f8 check_item_usable), whose
- * records carry the item names: category 0x10 is the beam weapons (+0x34 range, +0x36 power, +0x3a bit
- * 0 on the sappers, bit 1 on the gatling guns), 0x80 the mining robots (items 0 to 6, +0x34 the mining
- * rate; item 7 the Orbital Adjuster), 0x100 the mine dispensers (0 to 3 standard, 4 to 6 heavy, 7 to 9
- * speed trap; +0x34 the mines laid / 10), 0x200 the stargates (items 0 to 6 "Stargate mass/range": +0x34
- * the mass limit, +0x36 the range, -1 for "any") and mass drivers, 0x800 items 0 to 4 the cloaks and
- * the Multi Function Pod (+0x34 the cloak units, 300 for Transport Cloaking), and 0x4000 the hulls
- * (4 Scout, 5 Frigate, 6 Destroyer, 14 Mini-Colony Ship, 15 Colony Ship, 27 / 28 Mini / Super Mine
- * Layer; from 0x20 up the starbase hulls of 2:0x0000). The six bytes at +2 of a record are its tech
- * requirements. A design's word +0x28 is compared with the stargates' mass limits, so it is the design's
- * mass. route_fleet_from_planet is a placeholder name: that the planet word +0x30 names the planet new
- * fleets are routed to is read from the code (waypoint task 8), not confirmed. The old fn_16_<off>
- * names are kept as aliases in the comment above each function.
- * The functions mirror their original frames (CONVENTIONS rule d): FRAME_ENTER_REGS(n, pushes) with
- * n the ENTER size and one push for each PUSH SI / PUSH DI. Locals whose address goes to a callee
- * live at their original BP offsets (BP_LOCAL); the other locals are ordinary C variables. Callees
- * in other segments are not decompiled yet: CALL_ORIG. Near calls inside the segment are
- * PUSH CS; CALL near, i.e. far calls with a 4-byte return address; a callee that mirrors a frame is
- * reached through rt_call_far. Memory is read and written in 16-bit pieces: an offset is a uint16_t
- * and wraps like the original's. DS = SS = DGROUP at every call. */
-#include <stdio.h>
-#include <stdlib.h>
+/* Decompiled code segment 16 (NE segment 16, selector 0x0080): the dialogs for zip orders, names and merging fleets, stargate jumps, waypoints that
+ * follow a fleet, and what the parts of a fleet add up to (mining, mine laying, beams, cloaking).
+ * Original: stars26i.exe. Oracle: the original machine code, diffed by tests/scenarios/test_seg16.c.
+ * Near calls inside the segment are PUSH CS; CALL near, i.e. far calls with a 4-byte return address. */
 #include <string.h>
 
 #include "runtime/fp80.h"
-#include "src/stars.h"
+#include "src/pane.h"
 
-static inline uint8_t rd8(uint16_t seg, uint16_t off) { return *(uint8_t *)LIN(MK_FP(seg, off)); }
-static inline void wr8(uint16_t seg, uint16_t off, uint8_t v) { *(uint8_t *)LIN(MK_FP(seg, off)) = v; }
-static inline uint16_t rd16(uint16_t seg, uint16_t off) {
-  uint16_t v;
-  memcpy(&v, LIN(MK_FP(seg, off)), 2);
-  return v;
-}
-static inline void wr16(uint16_t seg, uint16_t off, uint16_t v) { memcpy(LIN(MK_FP(seg, off)), &v, 2); }
-static inline uint32_t rd32(uint16_t seg, uint16_t off) {
-  uint32_t v;
-  memcpy(&v, LIN(MK_FP(seg, off)), 4);
-  return v;
-}
-static inline void wr32(uint16_t seg, uint16_t off, uint32_t v) { memcpy(LIN(MK_FP(seg, off)), &v, 4); }
-/* DGROUP (DS) bytes, words and dwords. */
-static inline uint8_t drd8(uint16_t off) { return rd8(MEM_SEL_DGROUP, off); }
-static inline void dwr8(uint16_t off, uint8_t v) { wr8(MEM_SEL_DGROUP, off, v); }
-static inline uint16_t drd16(uint16_t off) { return rd16(MEM_SEL_DGROUP, off); }
-static inline void dwr16(uint16_t off, uint16_t v) { wr16(MEM_SEL_DGROUP, off, v); }
-static inline uint32_t drd32(uint16_t off) { return rd32(MEM_SEL_DGROUP, off); }
-/* A pointer to a DGROUP offset, as the far pointer the APIs take. */
-static inline uint32_t dsfp(uint16_t off) { return MK_FP(MEM_SEL_DGROUP, off); }
-/* A pointer to the stack slot at BP + off (a local of the running function's frame). */
-static inline uint32_t bpfp(int16_t off) { return MK_FP(rt_ss, (uint16_t)(rt_bp + off)); }
+/* ---- Dialogs ---- */
 
-/* The text buffer the name dialogs and ZIPORDERDLG format into. */
-#define TEXTBUF 0x5866
+enum { HELP_BUTTON = 118, HELP_ONE_TOPIC = 1, PLACE_SAVE = 0, PLACE_RESTORE = 1, TUTORIAL = 8 /* of g_ui_flags_b_maybe */ };
 
-/* strlen of the NUL-terminated string at DS:off (REPNE SCASB with CX = 0xFFFF; NOT CX; DEC CX). */
-static uint16_t ds_strlen(uint16_t off) {
-  uint16_t n = 0;
-  while (drd8((uint16_t)(off + n)) != 0) n++;
-  return n;
+static uint16_t erase_background(uint16_t window, uint16_t dc, int16_t rect_at)
+{
+  GetClientRect(window, bp_far(rect_at));
+  FillRect(dc, bp_far(rect_at), g_brush_btnface);
+  return 1;
 }
-/* strcpy within DGROUP, NUL included (REPNE SCASB for the length, then REP MOVSW; ADC CX,CX; REP MOVSB). */
-static void ds_strcpy(uint16_t dst, uint16_t src) {
-  uint16_t n = (uint16_t)(ds_strlen(src) + 1);
-  for (uint16_t k = 0; k < n; k++) dwr8((uint16_t)(dst + k), drd8((uint16_t)(src + k)));
+/* WM_CTLCOLOR for the controls that have the colour of the dialog. */
+static uint16_t use_dialog_color(uint16_t dc)
+{
+  SetBkColor(dc, g_color_btnface);
+  return g_brush_btnface;
 }
-/* Copy the string at DS:src to DS:dst doubling every '&' (a menu/label accelerator escape) and
- * return the offset after the last character written; the caller writes the NUL. */
-static uint16_t ds_amp_copy(uint16_t dst, uint16_t src) {
-  while (drd8(src) != 0) {
-    uint8_t c = drd8(src++);
-    dwr8(dst++, c);
-    if (c == '&') dwr8(dst++, c);
+static uint16_t show_help(uint16_t window, uint16_t topic)
+{
+  WinHelp(window, ds_far(g_help_file_name), HELP_ONE_TOPIC, topic);
+  return 1;
+}
+static void tell_tutorial(void)
+{
+  if ((g_ui_flags_b_maybe & TUTORIAL) != 0) CALL(next_tutorial_step);
+}
+
+/* The dialog of the zip orders. */
+enum {
+  FIRST_SET_BUTTON = 1073, LAST_SET_BUTTON = 1076, IMPORT_BUTTON = 2070, CLEAR_BUTTON = 2071, RENAME_BUTTON = 1051, HIDDEN_BUTTON = 1047,
+  DS_ZIP_DIALOG_PLACE = 6314, UNUSED_SET_TEXT = 1197, CUSTOM_SET_TEXT = 1198,
+  ZIP_ORDERS_CHANGED = 16 /* of g_ui_flags_e_maybe */
+};
+
+static uint16_t zip_set_at(uint16_t n) { return (uint16_t)(DS_ZIP_ORDER_SETS + n * sizeof(struct ZipOrderSet)); }
+static struct ZipOrderSet *zip_set(uint16_t n) { return &NEAR_AT(struct ZipOrderSet, zip_set_at(n)); }
+
+/* A text for a button: every & twice, because a single one would underline the next letter. */
+static void copy_button_text(uint16_t to, const uint8_t *text)
+{
+  uint8_t *out = LINN(to);
+  for (; *text != 0; text++) {
+    *out++ = *text;
+    if (*text == '&') *out++ = '&';
   }
-  return dst;
+  *out = 0;
 }
-/* _wsprintf(DS:TEXTBUF, format string number fmt_id of the string table 8:0x8df4, one word value).
- * The original pushes the word first, then the id for 8:0x8df4; the word stays on the stack and is the
- * variable argument of _wsprintf. */
-static void ds_wsprintf_id(uint16_t fmt_id, uint16_t value) {
-  uint16_t sp0 = rt_sp;
-  wr16(rt_ss, (uint16_t)(sp0 - 2), value);
-  rt_sp = (uint16_t)(sp0 - 2);
-  uint16_t fmt = CALL16(string_by_number, fmt_id);
-  (void)_wsprintf(dsfp(TEXTBUF), dsfp(fmt), MK_FP(rt_ss, (uint16_t)(sp0 - 2)));
-  rt_sp = sp0;
+
+/* zip_enable_preset_buttons: the buttons Clear and Rename of the zip order dialog only work for a set that is in use.
+ * Tag: 16:0x0606 FUN_1078_0606, FAR CDECL (window, set); AX = the result of the last EnableWindow. */
+DECOMP(16, 0x0606, zip_enable_preset_buttons, FAR_CDECL)
+uint16_t zip_enable_preset_buttons(uint16_t window, uint16_t set)
+{
+  FRAME_ENTER_REGS(0, 2);
+  uint16_t enable = zip_set(set)->in_use;
+  EnableWindow(GetDlgItem(window, CLEAR_BUTTON), enable);
+  uint16_t result = EnableWindow(GetDlgItem(window, RENAME_BUTTON), enable);
+  FRAME_LEAVE();
+  return result;
 }
-/* WM_ERASEBKGND of the three dialogs: fill the client rectangle (the RECT at BP + rc) with the
- * background brush DS:0x10. */
-static uint16_t dlg_erase(uint16_t hwnd, uint16_t hdc, int16_t rc) {
-  GetClientRect(hwnd, bpfp(rc));
-  (void)FillRect(hdc, bpfp(rc), drd16(0x0010));
+
+/* In the frame of ZIPORDERDLG; the client rectangle also takes the place of the last radio button. */
+enum { ZIP_PAINT_AT = -60, ZIP_CLIENT_AT = -28, ZIP_CORNER_AT = -24 /* its right, bottom */, ZIP_BOX_AT = -20 };
+
+/* The orders of the set in the order of the cargo kinds, at the right of their names. */
+static void draw_orders(uint16_t dc, int16_t y, const uint16_t *orders)
+{
+  enum { KINDS = 5, WIDEST_NAME = CARGO_GERMANIUM, NAME_LENGTH = 9, MARGIN = 8, GAP = 6, FIRST_ORDER_TEXT = 109, DOTS = 3, DS_KT_FORMAT = 6320 };
+  uint16_t right = (uint16_t)(text_width(dc, g_cargo_names[WIDEST_NAME], NAME_LENGTH) + MARGIN);
+  for (uint16_t kind = 0; kind < KINDS; kind++) {
+    SetTextColor(dc, g_cargo_colors[kind]);
+    CALL(draw_text_right, dc, right, (uint16_t)y, g_cargo_names[kind], 0, 0);
+    SetTextColor(dc, 0);
+    uint16_t order = orders[kind];
+    uint16_t length = load_value((uint16_t)(FIRST_ORDER_TEXT + (order >> ORDER_TYPE_SHIFT)));
+    /* "Load Exactly...": the amount takes the place of the dots */
+    if (NEAR_AT(uint8_t, DS_TEXT_BUFFER + length - 1) == '.') print_int(ds_far((uint16_t)(DS_TEXT_BUFFER + length - DOTS)), DS_KT_FORMAT, order & ORDER_AMOUNT_MASK);
+    TextOut(dc, (int16_t)(right + GAP), y, ds_far(DS_TEXT_BUFFER), (int16_t)strlen(LINN(DS_TEXT_BUFFER)));
+    y = (int16_t)(y + g_text_line_height);
+  }
+}
+
+static void paint_zip_orders(uint16_t window)
+{
+  enum { SUNKEN = 0xffff, TITLE_TEXT = 1200, EMPTY_TEXT = 1207, TITLE_INDENT = 8, BELOW_BOX = 8, EMPTY_LEFT = 12 };
+  uint16_t dc = BeginPaint(window, bp_far(ZIP_PAINT_AT));
+  GetClientRect(window, bp_far(ZIP_CLIENT_AT));
+  GetWindowRect(GetDlgItem(window, FIRST_SET_BUTTON), bp_far(ZIP_BOX_AT));
+  ScreenToClient(window, bp_far(ZIP_BOX_AT));
+  GetWindowRect(GetDlgItem(window, LAST_SET_BUTTON), bp_far(ZIP_CLIENT_AT));
+  ScreenToClient(window, bp_far(ZIP_CORNER_AT));
+  RectUA *box = &BP_LOCAL(RectUA, ZIP_BOX_AT);
+  box->right = BP_LOCAL(RectUA, ZIP_CLIENT_AT).right;
+  box->bottom = BP_LOCAL(RectUA, ZIP_CLIENT_AT).bottom;
+  int16_t line = (int16_t)g_text_line_height, half_line = line >> 1;
+  CALL(inflate_rect, bp_near(ZIP_BOX_AT), (uint16_t)line, (uint16_t)half_line);
+  CALL(draw_edge, dc, bp_near(ZIP_BOX_AT), SUNKEN);
+  use_bold(dc);
+  SetBkColor(dc, g_color_btnface);
+  int16_t length = (int16_t)load_value(TITLE_TEXT);
+  TextOut(dc, (int16_t)(box->left + TITLE_INDENT), (int16_t)(box->top - half_line), ds_far(DS_TEXT_BUFFER), length);
+  int16_t y = (int16_t)(box->bottom + BELOW_BOX);
+  if (zip_set(g_dialog_choice)->in_use != 0) {
+    draw_orders(dc, y, zip_set(g_dialog_choice)->orders);
+  } else {
+    length = (int16_t)load_value(EMPTY_TEXT);
+    TextOut(dc, EMPTY_LEFT, y, ds_far(DS_TEXT_BUFFER), length);
+  }
+  EndPaint(window, bp_far(ZIP_PAINT_AT));
+}
+
+static void open_zip_orders(uint16_t window)
+{
+  enum { TITLE_TEXT = 555 };
+  SetWindowText(window, ds_far(game_text(TITLE_TEXT)));
+  ShowWindow(GetDlgItem(window, HIDDEN_BUTTON), SW_HIDE);
+  g_hwnd_zip_order_dialog_maybe = window;
+  CheckRadioButton(window, FIRST_SET_BUTTON, LAST_SET_BUTTON, FIRST_SET_BUTTON);
+  CALL(zip_enable_preset_buttons, window, 0);
+  g_dialog_choice = 0;
+  for (uint16_t n = 0; n < ZIP_ORDER_SETS; n++) {
+    if (zip_set(n)->in_use != 0) copy_button_text(DS_TEXT_BUFFER, zip_set(n)->name);
+    else print_value(UNUSED_SET_TEXT, (uint16_t)(n + 1));
+    SetWindowText(GetDlgItem(window, (int16_t)(FIRST_SET_BUTTON + n)), ds_far(DS_TEXT_BUFFER));
+  }
+  CALL(window_place, window, DS_ZIP_DIALOG_PLACE, PLACE_RESTORE);
+}
+
+/* Asks for a name for the set that is shown; Import also takes the orders of the selected waypoint over. */
+static void name_zip_set(uint16_t window, bool import)
+{
+  enum { NAME_DIALOG = 2019, DS_BUTTON_TEXT = DS_TEXT_BUFFER + 64 };
+  if (zip_set(g_dialog_choice)->in_use != 0) strcpy(LINN(DS_TEXT_BUFFER), (const void *)zip_set(g_dialog_choice)->name);
+  else print_value(CUSTOM_SET_TEXT, g_dialog_choice);
+  uint32_t procedure = MakeProcInstance((uint32_t)FN_RENAMEZIPDLG, g_app_instance);
+  if (DialogBox(g_app_instance, NAME_DIALOG, g_main_window, procedure) != 0) {
+    if (NEAR_AT(uint8_t, DS_TEXT_BUFFER) == 0) print_value(CUSTOM_SET_TEXT, g_dialog_choice);
+    strcpy((void *)zip_set(g_dialog_choice)->name, LINN(DS_TEXT_BUFFER));
+    copy_button_text(DS_BUTTON_TEXT, LINN(DS_TEXT_BUFFER));
+    SetWindowText(GetDlgItem(window, (int16_t)(FIRST_SET_BUTTON + g_dialog_choice)), ds_far(DS_BUTTON_TEXT));
+    if (import) {
+      uint32_t waypoints = MK_FP(g_waypoint_table_segment_maybe, g_waypoint_table);
+      zip_set(g_dialog_choice)->in_use = 1;
+      memcpy(zip_set(g_dialog_choice)->orders, FLEET_WAYPOINT(waypoints, g_selected_waypoint_index_maybe)->cargo_orders, sizeof zip_set(0)->orders);
+      InvalidateRect(window, 0, 1);
+    }
+    CALL(zip_enable_preset_buttons, window, g_dialog_choice);
+  }
+  FreeProcInstance(procedure);
+  SetFocus(window);
+}
+
+static uint16_t zip_orders_command(uint16_t window, uint16_t button, bool clicked)
+{
+  enum { HELP_TOPIC = 1098 };
+  if (clicked && button >= FIRST_SET_BUTTON && button <= LAST_SET_BUTTON) {
+    g_dialog_choice = (uint16_t)(button - FIRST_SET_BUTTON);
+    CALL(zip_enable_preset_buttons, window, g_dialog_choice);
+    InvalidateRect(window, 0, 1);
+    return 0;
+  }
+  switch (button) {
+    case IDOK:
+    case IDCANCEL:
+      g_hwnd_zip_order_dialog_maybe = 0;
+      CALL(window_place, window, DS_ZIP_DIALOG_PLACE, PLACE_SAVE);
+      EndDialog(window, button == IDOK);
+      tell_tutorial();
+      return 1;
+    case IMPORT_BUTTON:
+    case RENAME_BUTTON:
+      name_zip_set(window, button == IMPORT_BUTTON);
+      g_ui_flags_e_maybe |= ZIP_ORDERS_CHANGED;
+      return 0;
+    case CLEAR_BUTTON:
+      zip_set(g_dialog_choice)->in_use = 0;
+      print_value(UNUSED_SET_TEXT, (uint16_t)(g_dialog_choice + 1));
+      SetWindowText(GetDlgItem(window, (int16_t)(FIRST_SET_BUTTON + g_dialog_choice)), ds_far(DS_TEXT_BUFFER));
+      InvalidateRect(window, 0, 1);
+      g_ui_flags_e_maybe |= ZIP_ORDERS_CHANGED;
+      return 0;
+    case HELP_BUTTON: return show_help(window, HELP_TOPIC);
+    default: return 0;
+  }
+}
+
+/* ZIPORDERDLG: the dialog for the four ready-made sets of transport orders: import one from the selected waypoint, rename it, clear it.
+ * Tag: 16:0x0000, FAR PASCAL (window, message, wParam, lParam); AX = 1 for the messages it handles, or a brush. */
+DECOMP(16, 0x0000, ZIPORDERDLG, FAR_PASCAL)
+uint16_t ZIPORDERDLG(uint16_t window, uint16_t message, uint16_t wParam, uint32_t lParam)
+{
+  enum { FRAME = 62 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  uint16_t result = 0;
+  switch (message) {
+    case WM_PAINT:
+      paint_zip_orders(window);
+      result = 1;
+      break;
+    case WM_ERASEBKGND:
+      result = erase_background(window, wParam, ZIP_CLIENT_AT);
+      break;
+    case WM_CTLCOLOR:
+      for (int16_t button = FIRST_SET_BUTTON; button <= LAST_SET_BUTTON; button++) {
+        if (GetDlgItem(window, button) != FP_OFF(lParam)) continue;
+        result = use_dialog_color(wParam);
+        break;
+      }
+      break;
+    case WM_INITDIALOG:
+      open_zip_orders(window);
+      tell_tutorial();
+      result = 1;
+      break;
+    case WM_COMMAND:
+      result = zip_orders_command(window, wParam, FP_SEG(lParam) == BN_CLICKED);
+      break;
+    default: break;
+  }
+  FRAME_LEAVE();
+  return result;
+}
+
+/* The two dialogs that ask for a name. It goes in and out through the game's text buffer. */
+enum { NAME_EDIT = 268, DS_NAME_DIALOG_PLACE = 2216 };
+
+static uint16_t open_name_dialog(uint16_t window, uint16_t title, uint16_t longest)
+{
+  enum { INDENT = 70, ONLY_MOVE = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE };
+  SetWindowText(window, ds_far(game_text(title)));
+  SetWindowPos(window, 0, (int16_t)(g_dialog_offset_x + INDENT), (int16_t)(g_dialog_offset_y + INDENT), 0, 0, ONLY_MOVE);
+  SendDlgItemMessage(window, NAME_EDIT, EM_LIMITTEXT, longest, 0);
+  SetWindowText(GetDlgItem(window, NAME_EDIT), ds_far(DS_TEXT_BUFFER));
+  CALL(window_place, window, DS_NAME_DIALOG_PLACE, PLACE_RESTORE);
+  return 1;
+}
+static uint16_t close_name_dialog(uint16_t window, uint16_t button)
+{
+  CALL(window_place, window, DS_NAME_DIALOG_PLACE, PLACE_SAVE);
+  EndDialog(window, button == IDOK);
   return 1;
 }
 
-/* zip_enable_preset_buttons: 16:0x0606 (Ghidra FUN_1078_0606, alias fn_16_0606), 56 bytes.
- * PUSH BP; MOV BP,SP; PUSH DI; PUSH SI.
- * FAR CDECL (hwnd [BP+6], preset [BP+8]). Enables both preset buttons (ids 0x817 and 0x41b) of the
- * dialog when the "custom" flag byte of the preset (DS:0x545f + 0x18 * preset) is non-zero, else
- * disables them. AX is the result of the last EnableWindow (the previous disabled state). */
-DECOMP(16, 0x0606, zip_enable_preset_buttons, FAR_CDECL)
-uint16_t zip_enable_preset_buttons(uint16_t hwnd, uint16_t preset)
-{
-  FRAME_ENTER_REGS(0, 2);
-  uint16_t on = drd8((uint16_t)(0x545f + (uint16_t)(preset * 0x18)));
-  (void)EnableWindow(GetDlgItem(hwnd, 0x817), on);
-  uint16_t ret = EnableWindow(GetDlgItem(hwnd, 0x41b), on);
-  FRAME_LEAVE();
-  return ret;
-}
-
-/* The ZIP order dialog (16:0x0000) keeps four presets in DGROUP, stride 0x18 from DS:0x5448: five
- * words (the high nibble of a word is a string number, the low 12 bits a count), a 13-byte name at
- * +0x0a (DS:0x5452 + 0x18 * i) and a flag byte at +0x17 (DS:0x545f + 0x18 * i): non-zero for a preset
- * with its own name and rows. DS:0x51b2 is the selected preset. */
-
-/* WM_PAINT: frame the area from the first to the last radio button, print the heading, and below it
- * either the five rows of the selected custom preset or a one-line text. Uses the locals of the
- * dialog procedure's frame: PAINTSTRUCT BP-0x3c, RECT BP-0x1c, RECT BP-0x14, POINT BP-0x18. */
-static void zip_paint(uint16_t hwnd)
-{
-  uint16_t hdc = BeginPaint(hwnd, bpfp(-0x3c));
-  GetClientRect(hwnd, bpfp(-0x1c));
-  GetWindowRect(GetDlgItem(hwnd, 0x431), bpfp(-0x14));
-  ScreenToClient(hwnd, bpfp(-0x14));
-  GetWindowRect(GetDlgItem(hwnd, 0x434), bpfp(-0x1c));
-  ScreenToClient(hwnd, bpfp(-0x18));
-  /* the union of the two controls: left/top of the first, right/bottom of the last */
-  BP_LOCAL(uint16_ua, -0x10) = BP_LOCAL(uint16_ua, -0x18);
-  BP_LOCAL(uint16_ua, -0x0e) = BP_LOCAL(uint16_ua, -0x16);
-  uint16_t line = drd16(0x267a);
-  CALL(inflate_rect, (uint16_t)(rt_bp - 0x14), line, (uint16_t)((int16_t)line >> 1));
-  CALL(draw_edge, hdc, (uint16_t)(rt_bp - 0x14), 0xffff);
-  (void)SelectObject(hdc, drd16(0x2930));
-  (void)SetBkColor(hdc, drd32(0x253a));
-  uint16_t n = CALL16(load_string_near, 0x04b0, TEXTBUF);
-  uint16_t left = BP_LOCAL(uint16_ua, -0x14), top = BP_LOCAL(uint16_ua, -0x12);
-  (void)TextOut(hdc, (int16_t)(left + 8), (int16_t)(top - (uint16_t)((int16_t)line >> 1)), dsfp(TEXTBUF), (int16_t)n);
-  uint16_t y = (uint16_t)(BP_LOCAL(uint16_ua, -0x0e) + 8); /* the row below the frame */
-  uint16_t sel = (uint16_t)(drd16(0x51b2) * 0x18);
-  if (drd8((uint16_t)(0x545f + sel)) != 0) {
-    uint16_t w = (uint16_t)((uint16_t)GetTextExtent(hdc, dsfp(drd16(0x0468)), 9) + 8);
-    for (uint16_t k = 0; k < 5; k++) {
-      (void)SetTextColor(hdc, drd32((uint16_t)(0x0418 + 4 * k)));
-      CALL(draw_text_right, hdc, w, y, drd16((uint16_t)(0x0464 + 2 * k)), 0, 0);
-      (void)SetTextColor(hdc, 0);
-      uint16_t word = drd16((uint16_t)(0x5448 + 2 * (uint16_t)(12 * drd16(0x51b2) + k)));
-      uint16_t len = CALL16(load_string_near, (uint16_t)((word >> 12) + 0x6d), TEXTBUF);
-      if (drd8((uint16_t)(TEXTBUF - 1 + len)) == '.') {
-        /* a string that ends in '.' gets the count (low 12 bits) appended: _wsprintf(buf + len - 3, DS:0x18b0, count) */
-        wr16(rt_ss, (uint16_t)(rt_sp - 2), (uint16_t)(word & 0x0fff));
-        (void)_wsprintf(dsfp((uint16_t)(0x5863 + len)), dsfp(0x18b0), MK_FP(rt_ss, (uint16_t)(rt_sp - 2)));
-      }
-      (void)TextOut(hdc, (int16_t)(w + 6), (int16_t)y, dsfp(TEXTBUF), (int16_t)ds_strlen(TEXTBUF));
-      y = (uint16_t)(y + line);
-    }
-  } else {
-    uint16_t len = CALL16(load_string_near, 0x04b7, TEXTBUF);
-    (void)TextOut(hdc, 0x0c, (int16_t)y, dsfp(TEXTBUF), (int16_t)len);
-  }
-  (void)EndPaint(hwnd, bpfp(-0x3c));
-}
-
-/* WM_INITDIALOG: title, hide control 0x417, select preset 0, fill the four radio buttons with the
- * preset names (a name with '&' doubled, else the generated "Preset n" text) and place the dialog. */
-static void zip_init(uint16_t hwnd)
-{
-  (void)SetWindowText(hwnd, dsfp(CALL16(string_by_number, 0x022b)));
-  (void)ShowWindow(GetDlgItem(hwnd, 0x417), 0);
-  dwr16(0x18ae, hwnd);
-  (void)CheckRadioButton(hwnd, 0x431, 0x434, 0x431);
-  (void)CALL(zip_enable_preset_buttons, hwnd, 0);
-  dwr16(0x51b2, 0);
-  uint16_t name = 0x5452;
-  for (uint16_t id = 0x431; (int16_t)id <= 0x434; id++) {
-    if (drd8((uint16_t)(name + 0x0d)) != 0) {
-      uint16_t end = ds_amp_copy(TEXTBUF, name);
-      dwr8(end, 0);
-    } else {
-      /* no name yet: _wsprintf(buf, string 0x4ad, id - 0x430) */
-      ds_wsprintf_id(0x04ad, (uint16_t)(id - 0x430));
-    }
-    (void)SetWindowText(GetDlgItem(hwnd, id), dsfp(TEXTBUF));
-    name = (uint16_t)(name + 0x18);
-  }
-  CALL(window_place, hwnd, 0x18aa, 1);
-}
-
-/* Rename the selected preset: the name edit dialog (resource 0x7e3, RENAMEZIPDLG) starts with the
- * current name in the text buffer; when it ends with a result the new name is stored (a custom preset
- * keeps the ten bytes of the current map object), the button text is refreshed and the preset's
- * buttons are updated. */
-static void zip_rename(uint16_t hwnd, uint16_t cmd)
-{
-  uint16_t sel = (uint16_t)(drd16(0x51b2) * 0x18);
-  if (drd8((uint16_t)(0x545f + sel)) != 0) {
-    ds_strcpy(TEXTBUF, (uint16_t)(0x5452 + sel));
-  } else {
-    ds_wsprintf_id(0x04ae, drd16(0x51b2));
-  }
-  uint32_t proc = MakeProcInstance((uint32_t)FN_RENAMEZIPDLG, drd16(0x54f4));
-  if (DialogBox(drd16(0x54f4), 0x000007e3, drd16(0x2806), proc) != 0) {
-    if (drd8(TEXTBUF) == 0) ds_wsprintf_id(0x04ae, drd16(0x51b2));
-    sel = (uint16_t)(drd16(0x51b2) * 0x18);
-    ds_strcpy((uint16_t)(0x5452 + sel), TEXTBUF);
-    /* the label: the name with '&' doubled, in the second buffer */
-    uint16_t label = 0x58a6;
-    label = ds_amp_copy(label, TEXTBUF);
-    dwr8(label, 0);
-    (void)SetWindowText(GetDlgItem(hwnd, (uint16_t)(drd16(0x51b2) + 0x431)), dsfp(0x58a6));
-    if (cmd == 0x816) {
-      uint32_t src = drd32(0x4bf0);
-      uint16_t from = (uint16_t)(FP_OFF(src) + (uint16_t)(drd16(0x4b7a) * 0x12) + 0x0c);
-      sel = (uint16_t)(drd16(0x51b2) * 0x18);
-      dwr8((uint16_t)(0x545f + sel), 1);
-      for (uint16_t k = 0; k < 10; k++) dwr8((uint16_t)(0x5448 + sel + k), rd8(FP_SEG(src), (uint16_t)(from + k)));
-      (void)InvalidateRect(hwnd, 0, 1);
-    }
-    (void)CALL(zip_enable_preset_buttons, hwnd, drd16(0x51b2));
-  }
-  FreeProcInstance(proc);
-  (void)SetFocus(hwnd);
-}
-
-/* 16:0x0000 ZIPORDERDLG (Ghidra ZIPORDERDLG), 1542 bytes. ENTER 0x3e,0; PUSH DI; PUSH SI.
- * FAR PASCAL dialog procedure (hwnd [BP+0xE], msg [BP+0xC], wParam [BP+0xA], lParam [BP+6..8]).
- * Handles WM_PAINT, WM_ERASEBKGND, WM_CTLCOLOR (the four radio buttons get the dialog colour),
- * WM_INITDIALOG and WM_COMMAND (select a preset, OK/Cancel, reset (0x817), rename (0x816, 0x41b),
- * help (0x76)). Returns 1 for the messages it handles itself, else 0 (WM_CTLCOLOR returns the brush). */
-DECOMP(16, 0x0000, ZIPORDERDLG, FAR_PASCAL)
-uint16_t ZIPORDERDLG(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lParam)
-{
-  FRAME_ENTER_REGS(0x3e, 2);
-  uint16_t ret = 0;
-  switch (msg) {
-  case 0x000f: /* WM_PAINT */
-    zip_paint(hwnd);
-    ret = 1;
-    break;
-  case 0x0014: /* WM_ERASEBKGND */
-    ret = dlg_erase(hwnd, wParam, -0x1c);
-    break;
-  case 0x0019: { /* WM_CTLCOLOR */
-    uint16_t id = 0x431;
-    do {
-      if (GetDlgItem(hwnd, id) == (uint16_t)lParam) break;
-      id++;
-    } while ((int16_t)id <= 0x434);
-    if ((int16_t)id <= 0x434) {
-      (void)SetBkColor(wParam, drd32(0x253a));
-      ret = drd16(0x0010);
-    }
-    break;
-  }
-  case 0x0110: /* WM_INITDIALOG */
-    zip_init(hwnd);
-    if ((drd8(0x0791) & 8) != 0) CALL(next_tutorial_step);
-    ret = 1;
-    break;
-  case 0x0111: { /* WM_COMMAND */
-    uint16_t id = wParam;
-    if ((uint16_t)(lParam >> 16) == 0 && id >= 0x431 && id <= 0x434) {
-      /* a radio button: select the preset */
-      dwr16(0x51b2, (uint16_t)(id - 0x431));
-      (void)CALL(zip_enable_preset_buttons, hwnd, (uint16_t)(id - 0x431));
-      (void)InvalidateRect(hwnd, 0, 1);
-    } else if (id == 1 || id == 2) {
-      dwr16(0x18ae, 0);
-      CALL(window_place, hwnd, 0x18aa, 0);
-      (void)EndDialog(hwnd, id == 1 ? 1 : 0);
-      if ((drd8(0x0791) & 8) != 0) CALL(next_tutorial_step);
-      ret = 1;
-    } else if (id == 0x816 || id == 0x41b) {
-      zip_rename(hwnd, id);
-      dwr8(0x0794, (uint8_t)(drd8(0x0794) | 0x10));
-    } else if (id == 0x817) {
-      /* reset: the preset loses its own name and rows */
-      dwr8((uint16_t)(0x545f + (uint16_t)(drd16(0x51b2) * 0x18)), 0);
-      ds_wsprintf_id(0x04ad, (uint16_t)(drd16(0x51b2) + 1));
-      (void)SetWindowText(GetDlgItem(hwnd, (uint16_t)(drd16(0x51b2) + 0x431)), dsfp(TEXTBUF));
-      (void)InvalidateRect(hwnd, 0, 1);
-      dwr8(0x0794, (uint8_t)(drd8(0x0794) | 0x10));
-    } else if (id == 0x76) {
-      (void)WinHelp(hwnd, dsfp(drd16(0x010a)), 1, 0x0000044a);
-      ret = 1;
-    }
-    break;
-  }
-  default:
-    break;
-  }
-  FRAME_LEAVE();
-  return ret;
-}
-
-/* 16:0x063e RENAMEZIPDLG (Ghidra RENAMEZIPDLG), 342 bytes. ENTER 8,0; PUSH DI; PUSH SI.
- * FAR PASCAL dialog procedure of the preset-name dialog (resource 0x7e3, edit control 0x10c, limit 12
- * characters). WM_INITDIALOG puts the title (string 0x4b1, or 0x4b2 while DS:0x18ae is 0) and the
- * name in DS:0x5866 in, and places the dialog; OK reads the name back into DS:0x5866. */
+/* RENAMEZIPDLG: asks for the name of a set of zip orders or, when that dialog is not open, of a production template.
+ * Tag: 16:0x063e, FAR PASCAL (window, message, wParam, lParam); AX = 1 for the messages it handles, or a brush. */
 DECOMP(16, 0x063e, RENAMEZIPDLG, FAR_PASCAL)
-uint16_t RENAMEZIPDLG(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lParam)
+uint16_t RENAMEZIPDLG(uint16_t window, uint16_t message, uint16_t wParam, uint32_t lParam)
 {
-  FRAME_ENTER_REGS(8, 2);
-  uint16_t ret = 0;
-  if (msg == 0x0014) { /* WM_ERASEBKGND */
-    ret = dlg_erase(hwnd, wParam, -8);
-  } else if (msg == 0x0019) { /* WM_CTLCOLOR */
-    if ((uint16_t)(lParam >> 16) == 6) {
-      (void)SetBkColor(wParam, drd32(0x253a));
-      ret = drd16(0x0010);
-    }
-  } else if (msg == 0x0110) { /* WM_INITDIALOG */
-    uint16_t title = (uint16_t)((drd16(0x18ae) == 0 ? 1 : 0) + 0x4b1);
-    (void)SetWindowText(hwnd, dsfp(CALL16(string_by_number, title)));
-    (void)SetWindowPos(hwnd, 0, (int16_t)(drd16(0x08a8) + 0x46), (int16_t)(drd16(0x08aa) + 0x46), 0, 0, 0x15);
-    (void)SendDlgItemMessage(hwnd, 0x010c, 0x0415, 0x000c, 0);
-    (void)SetWindowText(GetDlgItem(hwnd, 0x010c), dsfp(TEXTBUF));
-    CALL(window_place, hwnd, 0x08a8, 1);
-    ret = 1;
-  } else if (msg == 0x0111) { /* WM_COMMAND */
-    uint16_t id = wParam;
-    if (id == 1 || id == 2) {
-      if (id == 1) (void)GetDlgItemText(hwnd, 0x010c, dsfp(TEXTBUF), 0x0e);
-      CALL(window_place, hwnd, 0x08a8, 0);
-      (void)EndDialog(hwnd, id == 1 ? 1 : 0);
-      ret = 1;
-    } else if (id == 0x76) {
-      uint32_t topic = drd16(0x18ae) == 0 ? 0x0452 : 0x0c1f;
-      (void)WinHelp(hwnd, dsfp(drd16(0x010a)), 1, topic);
-      ret = 1;
-    }
+  enum { FRAME = 8, CLIENT_AT = -8, ZIP_TITLE = 1201, TEMPLATE_TITLE = 1202, LONGEST = 12, ZIP_TOPIC = 3103, TEMPLATE_TOPIC = 1106 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  uint16_t result = 0;
+  bool template = g_hwnd_zip_order_dialog_maybe == 0;
+  if (message == WM_ERASEBKGND) {
+    result = erase_background(window, wParam, CLIENT_AT);
+  } else if (message == WM_CTLCOLOR && FP_SEG(lParam) == CTLCOLOR_STATIC) {
+    result = use_dialog_color(wParam);
+  } else if (message == WM_INITDIALOG) {
+    result = open_name_dialog(window, template ? TEMPLATE_TITLE : ZIP_TITLE, LONGEST);
+  } else if (message == WM_COMMAND && (wParam == IDOK || wParam == IDCANCEL)) {
+    if (wParam == IDOK) GetDlgItemText(window, NAME_EDIT, ds_far(DS_TEXT_BUFFER), LONGEST + 2);
+    result = close_name_dialog(window, wParam);
+  } else if (message == WM_COMMAND && wParam == HELP_BUTTON) {
+    result = show_help(window, template ? TEMPLATE_TOPIC : ZIP_TOPIC);
   }
   FRAME_LEAVE();
-  return ret;
+  return result;
 }
 
-/* 16:0x0794 RENAMEDLG (Ghidra RENAMEDLG), 461 bytes. ENTER 0xc,0; PUSH SI.
- * FAR PASCAL dialog procedure of the second name dialog (edit control 0x10c, limit 31 characters, the
- * title is string 0x2cc). While the user types (EN_UPDATE, 0x400) a name that is wider than 0xa0
- * pixels is cut (8:0xa42e) and put back with the selection kept; OK stores the name in DS:0x5866 cut
- * to that width. DS:0xc4a guards the control against re-entry from its own SetWindowText. */
+/* RENAMEDLG: asks for the name of a fleet, which may be 160 pixels wide; what is typed beyond that is cut off at once.
+ * Tag: 16:0x0794, FAR PASCAL (window, message, wParam, lParam); AX = 1 for the messages it handles, or a brush. */
 DECOMP(16, 0x0794, RENAMEDLG, FAR_PASCAL)
-uint16_t RENAMEDLG(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lParam)
+uint16_t RENAMEDLG(uint16_t window, uint16_t message, uint16_t wParam, uint32_t lParam)
 {
-  FRAME_ENTER_REGS(0xc, 1);
-  uint16_t ret = 0;
-  if (msg == 0x0014) { /* WM_ERASEBKGND */
-    ret = dlg_erase(hwnd, wParam, -0xc);
-  } else if (msg == 0x0019) { /* WM_CTLCOLOR */
-    if ((uint16_t)(lParam >> 16) == 6) {
-      (void)SetBkColor(wParam, drd32(0x253a));
-      ret = drd16(0x0010);
+  enum { FRAME = 12, CLIENT_AT = -12, TITLE = 716, LONGEST = 31, WIDEST = 160, BUFFER_SIZE = 250, HELP_TOPIC = 1095 };
+  FRAME_ENTER_REGS(FRAME, 1);
+  uint16_t result = 0;
+  if (message == WM_ERASEBKGND) {
+    result = erase_background(window, wParam, CLIENT_AT);
+  } else if (message == WM_CTLCOLOR && FP_SEG(lParam) == CTLCOLOR_STATIC) {
+    result = use_dialog_color(wParam);
+  } else if (message == WM_INITDIALOG) {
+    result = open_name_dialog(window, TITLE, LONGEST);
+  } else if (message == WM_COMMAND && (wParam == IDOK || wParam == IDCANCEL)) {
+    if (wParam == IDOK) {
+      GetDlgItemText(window, NAME_EDIT, ds_far(DS_TEXT_BUFFER), LONGEST + 1);
+      CALL(cut_text_to_width, ARG32(ds_far(DS_TEXT_BUFFER)), WIDEST);
     }
-  } else if (msg == 0x0110) { /* WM_INITDIALOG */
-    (void)SetWindowText(hwnd, dsfp(CALL16(string_by_number, 0x02cc)));
-    (void)SetWindowPos(hwnd, 0, (int16_t)(drd16(0x08a8) + 0x46), (int16_t)(drd16(0x08aa) + 0x46), 0, 0, 0x15);
-    (void)SendDlgItemMessage(hwnd, 0x010c, 0x0415, 0x001f, 0);
-    (void)SetWindowText(GetDlgItem(hwnd, 0x010c), dsfp(TEXTBUF));
-    CALL(window_place, hwnd, 0x08a8, 1);
-    ret = 1;
-  } else if (msg == 0x0111) { /* WM_COMMAND */
-    uint16_t id = wParam;
-    uint16_t ctl = (uint16_t)lParam, notify = (uint16_t)(lParam >> 16);
-    if (id == 1 || id == 2) {
-      if (id == 1) {
-        (void)GetDlgItemText(hwnd, 0x010c, dsfp(TEXTBUF), 0x20);
-        CALL(cut_text_to_width, TEXTBUF, MEM_SEL_DGROUP, 0x00a0);
-      }
-      CALL(window_place, hwnd, 0x08a8, 0);
-      (void)EndDialog(hwnd, id == 1 ? 1 : 0);
-      ret = 1;
-    } else if (id == 0x010c && notify == 0x0400 && drd16(0x0c4a) == 0) {
-      dwr16(0x0c4a, 1);
-      (void)GetWindowText(ctl, dsfp(TEXTBUF), 0x00fa);
-      uint32_t sel = SendMessage(ctl, 0x0400, 0, 0); /* EM_GETSEL */
-      if (CALL16(cut_text_to_width, TEXTBUF, MEM_SEL_DGROUP, 0x00a0) == 0) {
-        (void)SetWindowText(ctl, dsfp(TEXTBUF));
-        (void)SendMessage(ctl, 0x0401, 0, sel); /* EM_SETSEL */
-      }
-      dwr16(0x0c4a, 0);
-    } else if (id == 0x76) {
-      (void)WinHelp(hwnd, dsfp(drd16(0x010a)), 1, 0x00000447);
-      ret = 1;
+    result = close_name_dialog(window, wParam);
+  } else if (message == WM_COMMAND && wParam == NAME_EDIT && FP_SEG(lParam) == EN_UPDATE && g_rename_edit_reentry_guard == 0) {
+    uint16_t edit = FP_OFF(lParam);
+    g_rename_edit_reentry_guard = 1;
+    GetWindowText(edit, ds_far(DS_TEXT_BUFFER), BUFFER_SIZE);
+    uint32_t selection = SendMessage(edit, EM_GETSEL, 0, 0);
+    if (CALL16(cut_text_to_width, ARG32(ds_far(DS_TEXT_BUFFER)), WIDEST) == 0) {
+      SetWindowText(edit, ds_far(DS_TEXT_BUFFER));
+      SendMessage(edit, EM_SETSEL, 0, selection);
     }
+    g_rename_edit_reentry_guard = 0;
+  } else if (message == WM_COMMAND && wParam == HELP_BUTTON) {
+    result = show_help(window, HELP_TOPIC);
   }
   FRAME_LEAVE();
-  return ret;
+  return result;
 }
 
-/* The ship design table of a fleet's owner: the far pointer DS:(0xBE + 4 * owner) to 16 designs of
- * 0x8d bytes (struct ShipDesign). Returns it as a far pointer. */
-static uint32_t owner_designs(uint16_t owner) {
-  uint16_t slot = (uint16_t)(owner << 2);
-  return MK_FP(drd16((uint16_t)(slot + 0xc0)), drd16((uint16_t)(slot + 0xbe)));
-}
+/* The dialog that merges fleets. */
+enum { MERGE_LIST = 81, SELECT_ALL_BUTTON = 2040, SELECT_NONE_BUTTON = 2041, DS_MERGE_DIALOG_PLACE = 6326, MERGE_NAME_AT = -94 };
+static uint16_ua *merge_fleet(int16_t line) { return &NEAR_AT(uint16_ua, (uint16_t)(g_merge_fleet_indices + 2 * line)); }
 
-/* Does the fleet hold a ship (count at fleet+0x0c + 2 * i non-zero) whose design i has a hull number
- * (the byte at design +0) with bit `1 << hull` in `mask`? The original shifts AX by CL, and the
- * 386 takes the count modulo 32, so a hull number of 46 acts like 14. */
-static uint16_t fleet_has_hull_in(uint32_t fleet, uint16_t mask)
+/* A line for each fleet; one with more orders gets a star. With two fleets both are selected, else only the current one. */
+static void fill_merge_list(uint16_t window)
 {
-  uint16_t seg = FP_SEG(fleet), off = FP_OFF(fleet);
-  uint32_t designs = owner_designs(rd16(seg, (uint16_t)(off + 2)));
-  for (uint16_t i = 0; i < 16; i++) {
-    if (rd16(seg, (uint16_t)(off + 0x0c + 2 * i)) != 0) {
-      uint8_t hull = rd8(FP_SEG(designs), (uint16_t)(FP_OFF(designs) + 0x8d * i));
-      if (((uint16_t)(1u << (hull & 31)) & mask) != 0) return 1;
-    }
+  enum { DS_STAR = 6330 };
+  for (int16_t line = 0; line < (int16_t)g_merge_fleet_count; line++) {
+    const struct Fleet *fleet = FAR_AT(struct Fleet, fleet_table_entry(*merge_fleet(line)));
+    uint16_t name = CALL16(fleet_description, fleet->id);
+    strcpy(LIN(bp_far(MERGE_NAME_AT)), LINN(name));
+    if ((int16_t)fleet->waypoint_count > 1) strcat(LIN(bp_far(MERGE_NAME_AT)), LINN((uint16_t)DS_STAR));
+    SendMessage(GetDlgItem(window, MERGE_LIST), LB_ADDSTRING, 0, bp_far(MERGE_NAME_AT));
+    SendMessage(GetDlgItem(window, MERGE_LIST), LB_SETSEL, g_merge_fleet_count == 2 || fleet->id == g_current_fleet_id, (uint32_t)line);
+  }
+}
+
+static uint16_t merge_command(uint16_t window, uint16_t button)
+{
+  enum { NOT_MERGED = 0xffff, HELP_TOPIC = 1107 };
+  switch (button) {
+    case IDOK:
+    case IDCANCEL:
+      for (int16_t line = 0; line < (int16_t)g_merge_fleet_count; line++) {
+        if (SendMessage(GetDlgItem(window, MERGE_LIST), LB_GETSEL, (uint16_t)line, 0) == 0) *merge_fleet(line) = NOT_MERGED;
+      }
+      if (button == IDOK && (g_ui_flags_b_maybe & TUTORIAL) != 0 && CALL16(tutorial_allows_merge) == 0) return 1;
+      CALL(window_place, window, DS_MERGE_DIALOG_PLACE, PLACE_SAVE);
+      EndDialog(window, button == IDOK);
+      return 1;
+    case HELP_BUTTON: return show_help(window, HELP_TOPIC);
+    case SELECT_ALL_BUTTON:
+    case SELECT_NONE_BUTTON:
+      for (int16_t line = 0; line < (int16_t)g_merge_fleet_count; line++) {
+        SendMessage(GetDlgItem(window, MERGE_LIST), LB_SETSEL, button == SELECT_ALL_BUTTON, (uint32_t)line);
+      }
+      return 1;
+    default: return 0;
+  }
+}
+
+/* MERGEFLEETSDLG: the dialog that picks the fleets to merge out of those listed at g_merge_fleet_indices; the others get 0xffff there.
+ * Tag: 16:0x21bc, FAR PASCAL (window, message, wParam, lParam); AX = 1 for the messages it handles, or a brush. */
+DECOMP(16, 0x21bc, MERGEFLEETSDLG, FAR_PASCAL)
+uint16_t MERGEFLEETSDLG(uint16_t window, uint16_t message, uint16_t wParam, uint32_t lParam)
+{
+  enum { FRAME = 96, CLIENT_AT = -14 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  uint16_t result = 0;
+  if (message == WM_ERASEBKGND) {
+    result = erase_background(window, wParam, CLIENT_AT);
+  } else if (message == WM_CTLCOLOR) {
+    if (GetDlgItem(window, MERGE_LIST) != FP_OFF(lParam)) result = use_dialog_color(wParam);
+  } else if (message == WM_INITDIALOG) {
+    CALL(window_place, window, DS_MERGE_DIALOG_PLACE, PLACE_RESTORE);
+    fill_merge_list(window);
+    tell_tutorial();
+    result = 1;
+  } else if (message == WM_COMMAND) {
+    result = merge_command(window, wParam);
+  }
+  FRAME_LEAVE();
+  return result;
+}
+
+/* ---- What the parts of a fleet add up to ---- */
+
+/* A far pointer to the record of a part: the query lies in the frame, where check_item_usable adds the pointer. */
+static uint32_t part_record(int16_t query_at)
+{
+  CALL(check_item_usable, bp_near(query_at));
+  return BP_LOCAL(struct PartQuery, query_at).record;
+}
+static const struct PartData *slot_part(int16_t query_at, const struct DesignSlot *slot)
+{
+  BP_LOCAL(struct PartQuery, query_at).part = *slot;
+  return FAR_AT(struct PartData, part_record(query_at));
+}
+static const struct ShipDesign *fleet_design(const struct Fleet *fleet, uint16_t n) { return FAR_AT(struct ShipDesign, player_ship_design(fleet->owner, n)); }
+static uint16_t primary_trait(uint16_t player) { return CALL16(race_attribute, (uint16_t)(DS_PLAYERS + player * sizeof(struct Player)), RACE_ATTR_PRIMARY_TRAIT); }
+
+/* Has the fleet a ship with one of the hulls (a bit for each)? The processor takes a shift count modulo 32. */
+static uint16_t has_hull_in(uint32_t fleet_at, uint32_t hulls)
+{
+  const struct Fleet *fleet = FAR_AT(struct Fleet, fleet_at);
+  for (uint16_t i = 0; i < SHIP_DESIGNS_PER_PLAYER; i++) {
+    if (fleet->ship_count[i] != 0 && (hulls >> fleet_design(fleet, i)->hull % 32 & 1) != 0) return 1;
   }
   return 0;
 }
 
-/* fleet_has_colony_hull: 16:0x16f6 (Ghidra FUN_1078_16f6, alias fn_16_16f6), 102 bytes. ENTER 8,0;
- * PUSH DI; PUSH SI; a leaf.
- * FAR CDECL (fleet [BP+6]): 1 when the fleet holds a ship of a design whose hull number is 14 or 15
- * (mod 32; the test is TEST AH,0xC0 on 1 << hull), else 0. AX only. Hulls 14 and 15 are the Mini-Colony
- * Ship and the Colony Ship in segment 2's hull table. */
+/* fleet_has_colony_hull: has a fleet a Mini-Colony Ship or a Colony Ship?
+ * Tag: 16:0x16f6 FUN_1078_16f6, FAR CDECL (fleet: far pointer); AX = 1 or 0. */
 DECOMP(16, 0x16f6, fleet_has_colony_hull, FAR_CDECL)
 uint16_t fleet_has_colony_hull(uint32_t fleet)
 {
-  return fleet_has_hull_in(fleet, 0xc000);
+  enum { MINI_COLONY_SHIP = 14, COLONY_SHIP = 15 };
+  return has_hull_in(fleet, 1u << MINI_COLONY_SHIP | 1u << COLONY_SHIP);
 }
 
-/* fleet_has_scout_frigate_destroyer: 16:0x175c (Ghidra FUN_1078_175c, alias fn_16_175c), 102 bytes.
- * The same with TEST AL,0x70: hull numbers 4, 5 and 6 (Scout, Frigate and Destroyer). */
+/* fleet_has_scout_frigate_destroyer: has a fleet a Scout, a Frigate or a Destroyer?
+ * Tag: 16:0x175c FUN_1078_175c, FAR CDECL (fleet: far pointer); AX = 1 or 0. */
 DECOMP(16, 0x175c, fleet_has_scout_frigate_destroyer, FAR_CDECL)
 uint16_t fleet_has_scout_frigate_destroyer(uint32_t fleet)
 {
-  return fleet_has_hull_in(fleet, 0x0070);
+  enum { SCOUT = 4, FRIGATE = 5, DESTROYER = 6 };
+  return has_hull_in(fleet, 1u << SCOUT | 1u << FRIGATE | 1u << DESTROYER);
 }
 
-/* freeze_waypoints_aimed_at_fleet: 16:0x133e (Ghidra FUN_1078_133e, alias fn_16_133e), 186 bytes.
- * ENTER 0x12,0; PUSH DI; PUSH SI; a leaf.
- * FAR CDECL (fleet [BP+6]), no result. Every other fleet of the table (far pointer DS:0xBA, count
- * DS:0x553A, a null entry ends the walk) of a different owner, with more than one waypoint, has its
- * waypoints 1 and up looked at: one of type 2 (low nibble of +7: "follow a fleet") aimed at this
- * fleet's id (word +4) gets bit 0x20 in +7 and this fleet's position (the dword at fleet +8) in +0.
- * update_fleet_waypoints (16:0x1060) leaves the position of a waypoint with bit 0x20 alone, hence the
- * "freeze" of the name. */
-DECOMP(16, 0x133e, freeze_waypoints_aimed_at_fleet, FAR_CDECL)
-void freeze_waypoints_aimed_at_fleet(uint32_t fleet)
-{
-  uint16_t seg = FP_SEG(fleet), off = FP_OFF(fleet);
-  uint16_t owner = rd16(seg, (uint16_t)(off + 2)), id = rd16(seg, off);
-  for (uint16_t n = 0; (int16_t)n < (int16_t)drd16(0x553a); n++) {
-    uint16_t at = (uint16_t)(drd16(0x00ba) + 4 * n);
-    uint32_t other = MK_FP(rd16(drd16(0x00bc), (uint16_t)(at + 2)), rd16(drd16(0x00bc), at));
-    if (other == 0) return;
-    uint16_t fs = FP_SEG(other), fo = FP_OFF(other);
-    if (rd16(fs, (uint16_t)(fo + 2)) == owner || (int16_t)rd16(fs, (uint16_t)(fo + 0x62)) <= 1) continue;
-    uint16_t ws = rd16(fs, (uint16_t)(fo + 0x66));
-    uint16_t wo = (uint16_t)(rd16(fs, (uint16_t)(fo + 0x64)) + 0x16);  /* waypoint 1 */
-    uint16_t k = 1;
-    do {
-      if ((rd8(ws, (uint16_t)(wo + 7)) & 0x0f) == 2 && rd16(ws, (uint16_t)(wo + 4)) == id) {
-        wr8(ws, (uint16_t)(wo + 7), (uint8_t)(rd8(ws, (uint16_t)(wo + 7)) | 0x20));
-        wr32(ws, wo, rd32(seg, (uint16_t)(off + 8)));
-      }
-      wo = (uint16_t)(wo + 0x12);
-      k++;
-    } while ((int16_t)rd16(fs, (uint16_t)(fo + 0x62)) > (int16_t)k);
-  }
-}
-
-/* A component table entry: 2:0x50f8(&slot) with the 4-byte slot (category word, item byte, count
- * byte) at BP+slot_bp, whose frame the caller mirrors, stores the far pointer to the table entry at
- * BP+slot_bp+4 (the word at entry +0x34 is the part's cost, +0x36 its weight, and so on). Returns
- * that far pointer. A slot the table does not know leaves the old stack contents there; the
- * callers only pass slots of known categories. */
-static uint32_t part_entry(int16_t slot_bp)
-{
-  (void)CALL(check_item_usable, (uint16_t)(rt_bp + slot_bp));
-  return BP_LOCAL(uint32_ua, slot_bp + 4);
-}
-
-/* slot_cloak_units: 16:0x20c8 (Ghidra FUN_1078_20c8, alias fn_16_20c8), 244 bytes. ENTER 0xa,0;
- * PUSH DI; PUSH SI.
- * FAR CDECL (slot [BP+6], a 4-byte design slot: category word, item byte at +2, count byte at +3).
- * The cloak units of the slot: 0 when the count is 0; otherwise a fixed number by (category, item) (for
- * category 0x800 and items 0 to 4, the cloaks and the Multi Function Pod, the word at +0x34 of the
- * component table entry 2:0x50f8 gives), multiplied by the count when the count is above 1. The fixed
- * ones are, in segment 2's names: Enigma Pulsar 20, Chameleon Scanner 40, Shadow Shield 70, Langston
- * Shell 20, Depleted Neutronium 50, Mega Poly Shell 40, Multi Contained Munition 20, Alien Miner 60,
- * Orbital Adjuster 50, Multi Cargo Pod 20. AX only. */
+/* slot_cloak_units: how many units of cloaking the parts in a slot of a design give for each kT of the ship.
+ * Tag: 16:0x20c8 FUN_1078_20c8, FAR CDECL (slot: far pointer to a DesignSlot); AX = the units. */
 DECOMP(16, 0x20c8, slot_cloak_units, FAR_CDECL)
-uint16_t slot_cloak_units(uint32_t slot)
+uint16_t slot_cloak_units(uint32_t slot_at)
 {
-  FRAME_ENTER_REGS(0x0a, 2);
-  uint16_t seg = FP_SEG(slot), off = FP_OFF(slot);
-  uint8_t item = rd8(seg, (uint16_t)(off + 2)), count = rd8(seg, (uint16_t)(off + 3));
-  uint16_t value = 0;
-  if (count == 0) {
-    FRAME_LEAVE();
-    return 0;
-  }
-  switch (rd16(seg, off)) {
-  case 0x0001: if (item == 8) value = 0x14; break;
-  case 0x0002: if (item == 6) value = 0x28; break;
-  case 0x0004: value = item == 4 ? 0x46 : item == 6 ? 0x14 : 0; break;
-  case 0x0008: value = item == 7 ? 0x32 : item == 9 ? 0x28 : 0; break;
-  case 0x0010: if (item == 0x12) value = 0x14; break;
-  case 0x0080: value = item == 6 ? 0x3c : item == 7 ? 0x32 : 0; break;
-  case 0x0800:
-    if (item <= 4) {
-      BP_LOCAL(uint32_ua, -0x0a) = rd32(seg, off);
-      uint32_t entry = part_entry(-0x0a);
-      value = rd16(FP_SEG(entry), (uint16_t)(FP_OFF(entry) + 0x34));
+  enum { FRAME = 10, QUERY_AT = -10 };
+  static const struct { uint16_t category; uint8_t item, units; } cloaking_parts[] = {
+    {PARTS_ENGINES, ITEM_ENIGMA_PULSAR, 20}, {PARTS_SCANNERS, ITEM_CHAMELEON_SCANNER, 40}, {PARTS_SHIELDS, ITEM_SHADOW_SHIELD, 70},
+    {PARTS_SHIELDS, ITEM_LANGSTON_SHELL, 20}, {PARTS_ARMOR, ITEM_DEPLETED_NEUTRONIUM, 50}, {PARTS_ARMOR, ITEM_MEGA_POLY_SHELL, 40},
+    {PARTS_BEAMS, ITEM_MULTI_CONTAINED_MUNITION, 20}, {PARTS_ROBOTS, ITEM_ALIEN_MINER, 60}, {PARTS_ROBOTS, ITEM_ORBITAL_ADJUSTER, 50},
+    {PARTS_MECHANICAL, ITEM_MULTI_CARGO_POD, 20}
+  };
+  FRAME_ENTER_REGS(FRAME, 2);
+  const struct DesignSlot *slot = FAR_AT(struct DesignSlot, slot_at);
+  uint16_t units = 0;
+  if (slot->count != 0) {
+    for (uint16_t i = 0; i < sizeof cloaking_parts / sizeof *cloaking_parts; i++) {
+      if (cloaking_parts[i].category == slot->category && cloaking_parts[i].item == slot->item) units = cloaking_parts[i].units;
     }
-    break;
-  case 0x1000: if (item == 4) value = 0x14; break;
-  default: break;
+    if (slot->category == PARTS_ELECTRICAL && slot->item <= ITEM_MULTI_FUNCTION_POD) units = (uint16_t)slot_part(QUERY_AT, slot)->value;
   }
-  if (count > 1) value = (uint16_t)(count * value);
   FRAME_LEAVE();
-  return value;
+  return (uint16_t)(slot->count * units);
 }
 
-/* design_beam_rating: 16:0x1d1c (Ghidra FUN_1078_1d1c, alias fn_16_1d1c), 230 bytes. ENTER 0x1e,0;
- * PUSH DI; PUSH SI.
- * FAR CDECL (design [BP+6]), DX:AX. A design's beam weapon number: for every slot of category 0x10
- * (beam weapons) the count times the entry's +0x36 (power) times a number t squared, with t = 4 for an
- * entry with bit 1 of +0x3a (the gatling guns), nothing for one with bit 0 (and not bit 1; the
- * sappers), else the entry's +0x34 (range), plus one when the hull word of the design is 0x20 or more
- * (signed; the starbase hulls). 0 when the sum is not positive. */
+/* design_beam_rating: how strong the beam weapons of a design are: the power times the square of the range. Gatling guns count with range 4, sappers
+ * not at all; a starbase reaches one square further.
+ * Tag: 16:0x1d1c FUN_1078_1d1c, FAR CDECL (design: far pointer); DX:AX = the rating, never negative. */
 DECOMP(16, 0x1d1c, design_beam_rating, FAR_CDECL)
-uint32_t design_beam_rating(uint32_t design)
+uint32_t design_beam_rating(uint32_t design_at)
 {
-  FRAME_ENTER_REGS(0x1e, 2);
-  uint16_t seg = FP_SEG(design), off = FP_OFF(design);
-  int16_t big = (int16_t)rd16(seg, off) >= 0x20 ? 1 : 0;
-  uint16_t nslots = rd8(seg, (uint16_t)(off + 0x7a));
-  uint16_t slot = (uint16_t)(off + 0x3a);
-  uint32_t total = 0;
-  for (uint16_t k = 0; (int16_t)nslots > 0 && k < nslots; k++, slot = (uint16_t)(slot + 4)) {
-    if (rd16(seg, slot) != 0x10) continue;
-    BP_LOCAL(uint32_ua, -0x1a) = rd32(seg, slot);
-    uint32_t entry = part_entry(-0x1a);
-    uint16_t es = FP_SEG(entry), eo = FP_OFF(entry);
-    uint32_t t;
-    if ((rd8(es, (uint16_t)(eo + 0x3a)) & 2) != 0) {
-      t = 4;
-    } else {
-      if ((rd8(es, (uint16_t)(eo + 0x3a)) & 1) != 0) continue;
-      t = (uint32_t)(int32_t)(int16_t)rd16(es, (uint16_t)(eo + 0x34));
-    }
-    if (big) t++;
-    uint32_t w = (uint32_t)(int32_t)(int16_t)rd16(es, (uint16_t)(eo + 0x36));
-    total += (uint32_t)rd8(seg, (uint16_t)(slot + 3)) * w * t * t;
+  enum { FRAME = 30, QUERY_AT = -26, GATLING_RANGE = 4 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  const struct ShipDesign *design = FAR_AT(struct ShipDesign, design_at);
+  int32_t further = (int16_t)design->hull >= FIRST_STARBASE_HULL ? 1 : 0;
+  int32_t total = 0;
+  for (uint16_t i = 0; i < design->slot_count; i++) {
+    if (design->slots[i].category != PARTS_BEAMS) continue;
+    const struct PartData *weapon = slot_part(QUERY_AT, &design->slots[i]);
+    bool gatling = (weapon->kind & BEAM_KIND_GATLING) != 0;
+    if (!gatling && (weapon->kind & BEAM_KIND_SAPPER) != 0) continue;
+    int32_t range = (gatling ? GATLING_RANGE : weapon->value) + further;
+    total = add32(total, mul32(mul32(mul32(design->slots[i].count, weapon->power), range), range));
   }
   FRAME_LEAVE();
-  return (int32_t)total > 0 ? total : 0;
+  return total > 0 ? (uint32_t)total : 0;
 }
 
-/* fleet_beam_rating: 16:0x1ca2 (Ghidra FUN_1078_1ca2, alias fn_16_1ca2), 122 bytes. ENTER 0xe,0;
- * PUSH DI; PUSH SI.
- * FAR CDECL (fleet [BP+6]), DX:AX. The fleet's total beam weapon number: the sum over the designs of the
- * owner of (ship count, a signed word at fleet +0x0c + 2 * i, when above 0) times design_beam_rating
- * (16:0x1d1c) of the design; 0 when the sum is not positive. */
+/* fleet_beam_rating: how strong the beam weapons of all ships of a fleet are, for sweeping mines.
+ * Tag: 16:0x1ca2 FUN_1078_1ca2, FAR CDECL (fleet: far pointer); DX:AX = the rating, never negative. */
 DECOMP(16, 0x1ca2, fleet_beam_rating, FAR_CDECL)
-uint32_t fleet_beam_rating(uint32_t fleet)
+uint32_t fleet_beam_rating(uint32_t fleet_at)
 {
-  FRAME_ENTER_REGS(0x0e, 2);
-  uint16_t seg = FP_SEG(fleet), off = FP_OFF(fleet);
-  uint32_t total = 0;
-  for (uint16_t i = 0; (int16_t)(0x8d * i) < 0x8d0; i++) {
-    int16_t count = (int16_t)rd16(seg, (uint16_t)(off + 0x0c + 2 * i));
-    if (count > 0) {
-      uint32_t designs = owner_designs(rd16(seg, (uint16_t)(off + 2)));
-      uint32_t d = MK_FP(FP_SEG(designs), (uint16_t)(FP_OFF(designs) + 0x8d * i));
-      uint32_t v = CALL(design_beam_rating, FP_OFF(d), FP_SEG(d));
-      total += (uint32_t)(int32_t)count * v;
-    }
+  enum { FRAME = 14 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  const struct Fleet *fleet = FAR_AT(struct Fleet, fleet_at);
+  int32_t total = 0;
+  for (uint16_t i = 0; i < SHIP_DESIGNS_PER_PLAYER; i++) {
+    if (fleet_ships(fleet, i) <= 0) continue;
+    int32_t rating = (int32_t)CALL(design_beam_rating, ARG32(player_ship_design(fleet->owner, i)));
+    total = add32(total, mul32(fleet_ships(fleet, i), rating));
   }
   FRAME_LEAVE();
-  return (int32_t)total > 0 ? total : 0;
+  return total > 0 ? (uint32_t)total : 0;
 }
 
-/* fleet_mining_rate: 16:0x193e (Ghidra FUN_1078_193e, alias fn_16_193e), 246 bytes. ENTER 0x22,0;
- * PUSH DI; PUSH SI.
- * FAR CDECL (fleet [BP+6]), DX:AX. The fleet's mining rate: over the designs of the owner with a
- * ship count above 0, count times the sum over the slots of category 0x80 and item 0 to 6 (the mining
- * robots) of (the entry's +0x34 word, the robot's rate, times the slot count); at most 0xfa0. */
+enum { MOST_MINING = 4000 };
+
+/* fleet_mining_rate: how much a fleet with mining robots takes out of a planet each year.
+ * Tag: 16:0x193e FUN_1078_193e, FAR CDECL (fleet: far pointer); DX:AX = the rate, at most 4000. */
 DECOMP(16, 0x193e, fleet_mining_rate, FAR_CDECL)
-uint32_t fleet_mining_rate(uint32_t fleet)
+uint32_t fleet_mining_rate(uint32_t fleet_at)
 {
-  FRAME_ENTER_REGS(0x22, 2);
-  uint16_t seg = FP_SEG(fleet), off = FP_OFF(fleet);
-  uint32_t total = 0;
-  uint16_t di = 0;
-  do {
-    int16_t count = (int16_t)rd16(seg, (uint16_t)(off + 0x0c + 2 * (di / 0x8d)));
-    if (count > 0) {
-      uint32_t designs = owner_designs(rd16(seg, (uint16_t)(off + 2)));
-      uint16_t dseg = FP_SEG(designs), dbase = (uint16_t)(FP_OFF(designs) + di);
-      uint16_t nslots = rd8(dseg, (uint16_t)(dbase + 0x7a));
-      uint16_t slot = (uint16_t)(dbase + 0x3a);
-      uint32_t sum = 0;
-      for (uint16_t k = 0; k < nslots; k++, slot = (uint16_t)(slot + 4)) {
-        if (rd16(dseg, slot) == 0x80 && rd8(dseg, (uint16_t)(slot + 2)) <= 6) {
-          BP_LOCAL(uint32_ua, -0x22) = rd32(dseg, slot);
-          uint32_t entry = part_entry(-0x22);
-          uint32_t w = (uint32_t)(int32_t)(int16_t)rd16(FP_SEG(entry), (uint16_t)(FP_OFF(entry) + 0x34));
-          sum += w * rd8(dseg, (uint16_t)(slot + 3));
-        }
-      }
-      total += (uint32_t)(int32_t)count * sum;
+  enum { FRAME = 34, QUERY_AT = -34 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  const struct Fleet *fleet = FAR_AT(struct Fleet, fleet_at);
+  int32_t total = 0;
+  for (uint16_t i = 0; i < SHIP_DESIGNS_PER_PLAYER; i++) {
+    if (fleet_ships(fleet, i) <= 0) continue;
+    const struct ShipDesign *design = fleet_design(fleet, i);
+    int32_t rate = 0;
+    for (uint16_t n = 0; n < design->slot_count; n++) {
+      const struct DesignSlot *slot = &design->slots[n];
+      if (slot->category == PARTS_ROBOTS && slot->item < ITEM_ORBITAL_ADJUSTER) rate = add32(rate, mul32(slot_part(QUERY_AT, slot)->value, slot->count));
     }
-    di = (uint16_t)(di + 0x8d);
-  } while ((int16_t)di < 0x8d0);
+    total = add32(total, mul32(fleet_ships(fleet, i), rate));
+  }
   FRAME_LEAVE();
-  return (int32_t)total > 0xfa0 ? 0xfa0 : total;
+  return (uint32_t)(total > MOST_MINING ? MOST_MINING : total);
 }
 
-/* fleet_orbital_adjusters: 16:0x1a34 (Ghidra FUN_1078_1a34, alias fn_16_1a34), 182 bytes. ENTER 0x20,0;
- * PUSH DI; PUSH SI; a leaf.
- * FAR CDECL (fleet [BP+6]), DX:AX. The sum over the designs of the owner of (ship count, when above 0)
- * times the sum of the slot counts of the slots with category 0x80 and item 7 (the Orbital Adjuster). */
+/* fleet_orbital_adjusters: the number of Orbital Adjusters in a fleet.
+ * Tag: 16:0x1a34 FUN_1078_1a34, FAR CDECL (fleet: far pointer); DX:AX = the number. */
 DECOMP(16, 0x1a34, fleet_orbital_adjusters, FAR_CDECL)
-uint32_t fleet_orbital_adjusters(uint32_t fleet)
+uint32_t fleet_orbital_adjusters(uint32_t fleet_at)
 {
-  uint16_t seg = FP_SEG(fleet), off = FP_OFF(fleet);
-  uint32_t designs = owner_designs(rd16(seg, (uint16_t)(off + 2)));
-  uint16_t dseg = FP_SEG(designs);
-  uint32_t total = 0;
-  for (uint16_t i = 0; i < 16; i++) {
-    int16_t count = (int16_t)rd16(seg, (uint16_t)(off + 0x0c + 2 * i));
-    if (count > 0) {
-      uint16_t dbase = (uint16_t)(FP_OFF(designs) + 0x8d * i);
-      uint16_t nslots = rd8(dseg, (uint16_t)(dbase + 0x7a));
-      uint16_t slot = (uint16_t)(dbase + 0x3a);
-      uint32_t sum = 0;
-      for (uint16_t k = 0; k < nslots; k++, slot = (uint16_t)(slot + 4))
-        if (rd16(dseg, slot) == 0x80 && rd8(dseg, (uint16_t)(slot + 2)) == 7) sum += rd8(dseg, (uint16_t)(slot + 3));
-      total += (uint32_t)(int32_t)count * sum;
+  const struct Fleet *fleet = FAR_AT(struct Fleet, fleet_at);
+  int32_t total = 0;
+  for (uint16_t i = 0; i < SHIP_DESIGNS_PER_PLAYER; i++) {
+    if (fleet_ships(fleet, i) <= 0) continue;
+    const struct ShipDesign *design = fleet_design(fleet, i);
+    int32_t adjusters = 0;
+    for (uint16_t n = 0; n < design->slot_count; n++) {
+      if (design->slots[n].category == PARTS_ROBOTS && design->slots[n].item == ITEM_ORBITAL_ADJUSTER) adjusters += design->slots[n].count;
     }
+    total = add32(total, mul32(fleet_ships(fleet, i), adjusters));
   }
-  return total;
+  return (uint32_t)total;
 }
 
-/* fleet_mine_laying_rate: 16:0x1aea (Ghidra FUN_1078_1aea, alias fn_16_1aea), 440 bytes. ENTER 0x2c,0;
- * PUSH DI; PUSH SI.
- * FAR CDECL (fleet [BP+6], group [BP+0xA], which [BP+0xC]), DX:AX. The fleet's mine-laying rate: the sum
- * over the designs i (all of them when which is -1, else only design `which`) with a ship count above 0
- * of count times the sum over the slots of: category 0x100 (the mine dispensers) with an item in the
- * range of the group (0: 0 to 3 standard, 1: 4 to 6 heavy, 2: 7 to 9 speed trap, else 0 to 9) -> the
- * entry's +0x34 word times the slot count; category 0x10 item 0x12 (the Multi Contained Munition) and
- * group <= 0 -> 4 times the slot count. The sum doubles for a hull word of 0x1b or 0x1c (the Mini and
- * Super Mine Layer). The result is 10 times the total, or 100000000 when the total is above 10000000
- * or negative. */
+/* fleet_mine_laying_rate: how many mines of a kind a fleet lays in a year. The hulls that are made for it lay twice as many. A Multi Contained
+ * Munition lays standard mines too.
+ * Tag: 16:0x1aea FUN_1078_1aea, FAR CDECL (fleet: far pointer, kind: MINE_* or -1 = all, design: -1 = all); DX:AX = the number, 100000000 when it is
+ * too large. */
 DECOMP(16, 0x1aea, fleet_mine_laying_rate, FAR_CDECL)
-uint32_t fleet_mine_laying_rate(uint32_t fleet, int16_t group, int16_t which)
+uint32_t fleet_mine_laying_rate(uint32_t fleet_at, int16_t kind, int16_t only_design)
 {
-  FRAME_ENTER_REGS(0x2c, 2);
-  uint16_t seg = FP_SEG(fleet), off = FP_OFF(fleet);
-  uint16_t lo = group == 0 ? 0 : group == 1 ? 4 : group == 2 ? 7 : 0;
-  uint16_t hi = group == 0 ? 3 : group == 1 ? 6 : 9;
-  uint32_t total = 0;
-  uint16_t dofs = 0;
-  for (uint16_t i = 0; (int16_t)dofs < 0x8d0; i++, dofs = (uint16_t)(dofs + 0x8d)) {
-    int16_t count = (int16_t)rd16(seg, (uint16_t)(off + 0x0c + 2 * i));
-    if (count <= 0 || (which != -1 && which != (int16_t)i)) continue;
-    uint32_t designs = owner_designs(rd16(seg, (uint16_t)(off + 2)));
-    uint16_t dseg = FP_SEG(designs), dbase = (uint16_t)(FP_OFF(designs) + dofs);
-    uint16_t nslots = rd8(dseg, (uint16_t)(dbase + 0x7a));
-    uint16_t slot = (uint16_t)(dbase + 0x3a);
-    uint32_t sum = 0;
-    for (uint16_t k = 0; k < nslots; k++, slot = (uint16_t)(slot + 4)) {
-      uint16_t cat = rd16(dseg, slot);
-      uint16_t item = rd8(dseg, (uint16_t)(slot + 2));
-      if (cat == 0x100 && item >= lo && item <= hi) {
-        BP_LOCAL(uint32_ua, -0x2a) = rd32(dseg, slot);
-        uint32_t entry = part_entry(-0x2a);
-        uint32_t w = (uint32_t)(int32_t)(int16_t)rd16(FP_SEG(entry), (uint16_t)(FP_OFF(entry) + 0x34));
-        sum += (uint32_t)rd8(dseg, (uint16_t)(slot + 3)) * w;
-      } else if (group <= 0 && cat == 0x10 && item == 0x12) {
-        sum += (uint32_t)rd8(dseg, (uint16_t)(slot + 3)) * 4;
+  enum { FRAME = 44, QUERY_AT = -42, ALL = -1, FIRST_HEAVY = 4, FIRST_SPEED_TRAP = 7, LAST = 9, MINI_MINE_LAYER = 27, SUPER_MINE_LAYER = 28, MUNITION_RATE = 4,
+         UNIT = 10, MOST_UNITS = 10000000, TOO_MANY = 100000000 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  const struct Fleet *fleet = FAR_AT(struct Fleet, fleet_at);
+  uint8_t first = kind == MINE_HEAVY ? FIRST_HEAVY : kind == MINE_SPEED_TRAP ? FIRST_SPEED_TRAP : 0;
+  uint8_t last = kind == MINE_STANDARD ? FIRST_HEAVY - 1 : kind == MINE_HEAVY ? FIRST_SPEED_TRAP - 1 : LAST;
+  int32_t total = 0;
+  for (int16_t i = 0; i < SHIP_DESIGNS_PER_PLAYER; i++) {
+    if (fleet_ships(fleet, (uint16_t)i) <= 0 || (only_design != ALL && only_design != i)) continue;
+    const struct ShipDesign *design = fleet_design(fleet, (uint16_t)i);
+    int32_t rate = 0;
+    for (uint16_t n = 0; n < design->slot_count; n++) {
+      const struct DesignSlot *slot = &design->slots[n];
+      if (slot->category == PARTS_MINE_LAYERS && slot->item >= first && slot->item <= last) {
+        rate = add32(rate, mul32(slot->count, slot_part(QUERY_AT, slot)->value));
+      } else if (kind <= MINE_STANDARD && slot->category == PARTS_BEAMS && slot->item == ITEM_MULTI_CONTAINED_MUNITION) {
+        rate = add32(rate, slot->count * MUNITION_RATE);
       }
     }
-    uint16_t hull = rd16(dseg, dbase);
-    if (hull == 0x1b || hull == 0x1c) sum += sum;
-    total += (uint32_t)(int32_t)count * sum;
+    if (design->hull == MINI_MINE_LAYER || design->hull == SUPER_MINE_LAYER) rate = add32(rate, rate);
+    total = add32(total, mul32(fleet_ships(fleet, (uint16_t)i), rate));
   }
   FRAME_LEAVE();
-  if ((int32_t)total > 10000000 || (int16_t)(total >> 16) < 0) return 100000000;
-  return total * 10;
+  return total > MOST_UNITS || total < 0 ? TOO_MANY : (uint32_t)(total * UNIT);
 }
 
-/* Fold the six signed bytes at entry +2 of a component table entry into the maxima at DS:0x27d6. */
-static void fold_entry_maxima(uint32_t entry)
+/* A wreck teaches the highest technology levels that its parts need. */
+static const struct PartData *note_tech_levels(uint32_t part_at)
 {
-  for (uint16_t k = 0; k < 6; k++) {
-    int16_t v = (int8_t)rd8(FP_SEG(entry), (uint16_t)(FP_OFF(entry) + 2 + k));
-    uint8_t cur = drd8((uint16_t)(0x27d6 + k));
-    dwr8((uint16_t)(0x27d6 + k), v >= (int16_t)cur ? (uint8_t)v : cur);
+  const struct PartData *part = FAR_AT(struct PartData, part_at);
+  for (uint16_t field = 0; field < TECH_FIELD_COUNT; field++) {
+    if (part->tech[field] >= g_loot_tech_levels[field]) g_loot_tech_levels[field] = (uint8_t)part->tech[field];
   }
+  return part;
 }
 
-/* tally_design_parts: 16:0x244c (Ghidra FUN_1078_244c, alias fn_16_244c), 442 bytes. ENTER 0x12,0;
- * PUSH DI; PUSH SI.
- * FAR CDECL (design [BP+6], player [BP+0xA]), no result. With the current player DS:0x14c set to
- * `player` (restored at the end): looks up the design's hull (category 0x4000, item = the byte at
- * design +0) and each slot with a non-zero count in the component table 2:0x50f8, and keeps the
- * maximum of the six signed bytes at entry +2 (the tech requirements) in the bytes DS:0x27d6 to 0x27db;
- * a slot of ten known (category, item) pairs also adds its count to the byte DS:0x27dc + n (n = 0 to
- * 11; 8 and 10 are never used), which stops growing at 0x19. In segment 2's names, n is 0 Multi Cargo
- * Pod, 1 Multi Function Pod, 2 Langston Shell, 3 Mega Poly Shell, 4 Alien Miner, 5 Hush-a-Boom, 6 Anti
- * Matter Torpedo, 7 Multi Contained Munition, 9 Enigma Pulsar, 11 Jump Gate. The local slot at
- * BP-0x12 is seen by 2:0x50f8: category word, item byte, count byte, and the far pointer to the
- * entry at BP-0xE. */
+/* tally_design_parts: add a design that is lost to what others can learn from the wrecks: the technology levels it needs and its parts that cannot be
+ * researched, up to 25 of each.
+ * Tag: 16:0x244c FUN_1078_244c, FAR CDECL (design: far pointer, player: its owner); no result. */
 DECOMP(16, 0x244c, tally_design_parts, FAR_CDECL)
-void tally_design_parts(uint32_t design, uint16_t player)
+void tally_design_parts(uint32_t design_at, uint16_t player)
 {
-  FRAME_ENTER_REGS(0x12, 2);
-  uint16_t seg = FP_SEG(design), off = FP_OFF(design);
-  uint16_t saved = drd16(0x014c);
-  dwr16(0x014c, player);
-  BP_LOCAL(uint16_ua, -0x12) = 0x4000;
-  BP_LOCAL(uint8_t, -0x10) = rd8(seg, off);  /* the count byte at BP-0xF keeps its old contents */
-  fold_entry_maxima(part_entry(-0x12));
-  uint16_t nslots = rd8(seg, (uint16_t)(off + 0x7a));
-  for (uint16_t si = 0; (int16_t)nslots > (int16_t)si; si++) {
-    uint16_t slot = (uint16_t)(off + 0x3a + 4 * si);
-    if (rd8(seg, (uint16_t)(slot + 3)) == 0) continue;
-    BP_LOCAL(uint32_ua, -0x12) = rd32(seg, slot);
-    fold_entry_maxima(part_entry(-0x12));
-    uint16_t cat = BP_LOCAL(uint16_ua, -0x12);
-    uint8_t item = BP_LOCAL(uint8_t, -0x10);
-    int16_t n = -1;
-    switch (cat) {
-    case 0x0001: if (item == 8) n = 9; break;
-    case 0x0004: if (item == 6) n = 2; break;
-    case 0x0008: if (item == 9) n = 3; break;
-    case 0x0010: if (item == 0x12) n = 7; break;
-    case 0x0020: if (item == 7) n = 6; break;
-    case 0x0040: if (item == 8) n = 5; break;
-    case 0x0080: if (item == 6) n = 4; break;
-    case 0x0800: if (item == 4) n = 1; break;
-    case 0x1000: n = item == 4 ? 0 : item == 9 ? 0x0b : -1; break;
-    default: break;
-    }
-    if (n != -1 && drd8((uint16_t)(0x27dc + n)) < 0x19) {
-      dwr8((uint16_t)(0x27dc + n), (uint8_t)(drd8((uint16_t)(0x27dc + n)) + BP_LOCAL(uint8_t, -0x0f)));
-      if (drd8((uint16_t)(0x27dc + n)) > 0x19) dwr8((uint16_t)(0x27dc + n), 0x19);
+  enum { FRAME = 18, QUERY_AT = -18, MOST_PARTS = 25 };
+  static const struct { uint16_t category; uint8_t item, loot; } special_parts[] = {
+    {PARTS_ENGINES, ITEM_ENIGMA_PULSAR, LOOT_ENIGMA_PULSAR}, {PARTS_SHIELDS, ITEM_LANGSTON_SHELL, LOOT_LANGSTON_SHELL},
+    {PARTS_ARMOR, ITEM_MEGA_POLY_SHELL, LOOT_MEGA_POLY_SHELL}, {PARTS_BEAMS, ITEM_MULTI_CONTAINED_MUNITION, LOOT_MULTI_CONTAINED_MUNITION},
+    {PARTS_TORPEDOES, ITEM_ANTI_MATTER_TORPEDO, LOOT_ANTI_MATTER_TORPEDO}, {PARTS_BOMBS, ITEM_HUSH_A_BOOM, LOOT_HUSH_A_BOOM},
+    {PARTS_ROBOTS, ITEM_ALIEN_MINER, LOOT_ALIEN_MINER}, {PARTS_ELECTRICAL, ITEM_MULTI_FUNCTION_POD, LOOT_MULTI_FUNCTION_POD},
+    {PARTS_MECHANICAL, ITEM_MULTI_CARGO_POD, LOOT_MULTI_CARGO_POD}, {PARTS_MECHANICAL, ITEM_JUMP_GATE, LOOT_JUMP_GATE}
+  };
+  FRAME_ENTER_REGS(FRAME, 2);
+  const struct ShipDesign *design = FAR_AT(struct ShipDesign, design_at);
+  uint16_t saved_player = g_current_player;
+  g_current_player = player;
+  BP_LOCAL(struct PartQuery, QUERY_AT).part.category = PARTS_SHIP_HULLS;
+  BP_LOCAL(struct PartQuery, QUERY_AT).part.item = (uint8_t)design->hull;
+  note_tech_levels(part_record(QUERY_AT));
+  for (uint16_t n = 0; n < design->slot_count; n++) {
+    const struct DesignSlot *slot = &design->slots[n];
+    if (slot->count == 0) continue;
+    slot_part(QUERY_AT, slot);
+    note_tech_levels(BP_LOCAL(struct PartQuery, QUERY_AT).record);
+    for (uint16_t i = 0; i < sizeof special_parts / sizeof *special_parts; i++) {
+      if (special_parts[i].category != slot->category || special_parts[i].item != slot->item) continue;
+      uint8_t *parts = &g_loot_part_chances[special_parts[i].loot];
+      if (*parts >= MOST_PARTS) continue;
+      *parts = (uint8_t)(*parts + slot->count);
+      if (*parts > MOST_PARTS) *parts = MOST_PARTS;
     }
   }
-  dwr16(0x014c, saved);
+  g_current_player = saved_player;
   FRAME_LEAVE();
 }
 
-/* IDIV r/m32 on EDX:EAX = the sign extension of num: the original traps (#DE) on a zero divisor and
- * on INT32_MIN / -1; the C version stops with a message (CONVENTIONS rule b). */
-static int32_t idiv32_at(int32_t num, int32_t den, uint16_t where)
+/* The percentage of cloaking for a number of units per kT: each further percent takes more units. */
+static uint16_t cloak_percent(int16_t units)
 {
-  if (den == 0 || (num == INT32_MIN && den == -1)) {
-    fprintf(stderr, "16:0x%04x: divide error (IDIV %d by %d)\n", where, num, den);
-    abort();
-  }
-  return num / den;
-}
-/* stargate_jump_loss: 16:0x0e10 (Ghidra FUN_1078_0e10, alias fn_16_0e10), 591 bytes. ENTER 0x22,0;
- * PUSH DI; PUSH SI.
- * FAR CDECL (item1 [BP+6], item2 [BP+8] (bytes), n [BP+0xA], d [BP+0xC], out [BP+0xE] = a near pointer
- * to a word), AX = 0xffff, 0xfffe, 0 or 1. Looks up the category 0x200 component table entries of the
- * two items (2:0x50f8; items 0 to 6 are the stargates) and measures, with v = the word at entry 1 +0x36
- * (the gate's range; -1, "any", means 8000), how much of n (the distance) and d (a design's mass) the
- * entries cover, in units of 1/10000: AX = 0xffff when 5v < n, 0xfffe when 5 * (the word at +0x34, the
- * mass limit, of entry 1 or of entry 2, when positive) < d; 0 with *out = 100 when a computed step is not
- * positive; else 1 with *out = (10000 - the product) / 100, the loss percentage. The slots (category
- * 0x200, item byte; the count byte is whatever the stack held) and the entry pointers live in the
- * frame at BP-0x10/-0xC and BP-0x18/-0x14. */
-DECOMP(16, 0x0e10, stargate_jump_loss, FAR_CDECL)
-uint16_t stargate_jump_loss(uint16_t item1, uint16_t item2, int16_t n, int16_t d, uint16_t out)
-{
-  FRAME_ENTER_REGS(0x22, 2);
-  BP_LOCAL(uint16_ua, -0x18) = 0x0200;
-  BP_LOCAL(uint16_ua, -0x10) = 0x0200;
-  BP_LOCAL(uint8_t, -0x0e) = (uint8_t)item1;
-  BP_LOCAL(uint8_t, -0x16) = (uint8_t)item2;
-  uint32_t e1 = part_entry(-0x10);
-  uint32_t e2 = part_entry(-0x18);
-  uint16_t s1 = FP_SEG(e1), o1 = FP_OFF(e1), s2 = FP_SEG(e2), o2 = FP_OFF(e2);
-  int32_t ten_k = 10000;
-  int32_t v = (int16_t)rd16(s1, (uint16_t)(o1 + 0x36));
-  if (v == -1) v = 8000;
-  int32_t t = mul32(v, 5);
-  uint16_t ret;
-  if (t < n) {
-    ret = 0xffff;
-    goto done;
-  }
-  int16_t w1 = (int16_t)rd16(s1, (uint16_t)(o1 + 0x34));
-  if (w1 > 0 && mul32(w1, 5) < d) {
-    ret = 0xfffe;
-    goto done;
-  }
-  int16_t w2 = (int16_t)rd16(s2, (uint16_t)(o2 + 0x34));
-  if (w2 > 0 && mul32(w2, 5) < d) {
-    ret = 0xfffe;
-    goto done;
-  }
-  if (v < n) {
-    ten_k = idiv32_at(mul32(t - n, 2500), v, 0x0e10);
-    if (ten_k <= 0) goto fail;
-  }
-  for (int16_t pass = 0; pass < 2; pass++) {
-    int16_t w = pass == 0 ? w1 : w2;
-    if (w < d && w > 0) {
-      int32_t q = idiv32_at(mul32(mul32(w, 5) - d, 2500), w, 0x0e10);
-      if (q <= 0) goto fail;
-      ten_k = idiv32_at(mul32(q, ten_k), 10000, 0x0e10);
-    }
-  }
-  dwr16(out, (uint16_t)idiv32_at((int32_t)(10000u - (uint32_t)ten_k), 100, 0x0e10));
-  ret = 1;
-  goto done;
-fail:
-  dwr16(out, 100);
-  ret = 0;
-done:
-  FRAME_LEAVE();
-  return ret;
+  enum { FIRST_STEP = 100, SECOND_STEP = 200, THIRD_STEP = 312, FOURTH_STEP = 512, NEARLY_ALL = 768, ALL = 1000 };
+  if (units <= FIRST_STEP) return (uint16_t)(units >> 1);
+  units = (int16_t)(units - FIRST_STEP);
+  if (units <= SECOND_STEP) return (uint16_t)(50 + units / 8);
+  units = (int16_t)(units - SECOND_STEP);
+  if (units <= THIRD_STEP) return (uint16_t)(75 + units / 24);
+  units = (int16_t)(units - THIRD_STEP);
+  if (units <= FOURTH_STEP) return (uint16_t)(88 + units / 64);
+  return units >= ALL ? 98 : units >= NEARLY_ALL ? 97 : 96;
 }
 
-/* 6:0x7344 posts a message to a player: owner, kind, two ids (the second with bit 15 set), the planet
- * ids and three words. Ten words, CDECL. */
-static void post_message(uint16_t owner, uint16_t kind, uint16_t id, uint16_t planet, uint16_t where,
-                         uint16_t w6, uint16_t w7, uint16_t w8, uint16_t w9)
+/* fleet_cloak_percent: how well a fleet is cloaked. The units of each ship count with its mass; cargo makes the fleet easier to see, except for a race
+ * with super stealth, whose ships also have 300 units of their own. Large sums go on in floating point.
+ * Tag: 16:0x1e02 FUN_1078_1e02, FAR CDECL (fleet: far pointer); AX = 0 to 98 percent. */
+DECOMP(16, 0x1e02, fleet_cloak_percent, FAR_CDECL)
+uint16_t fleet_cloak_percent(uint32_t fleet_at)
 {
-  (void)CALL(add_message, owner, kind, (uint16_t)(id | 0x8000), id, planet, where, w6, w7, w8, w9);
-}
-
-/* apply_stargate_losses: 16:0x0962 (Ghidra FUN_1078_0962, alias fn_16_0962), 1197 bytes. ENTER 0x13e,0;
- * PUSH DI; PUSH SI.
- * FAR CDECL (fleet [BP+6], a [BP+0xA], b [BP+0xC], c [BP+0xE]), AX = 1 or 0. Damages the ships of a
- * fleet that goes through a stargate (the planet named in the messages: by the id of waypoint 1, or found
- * by its position in the table DS:0x31ba). The frame holds the copy F of the fleet at BP-0xC2 (0x7c bytes),
- * the record G of the ships lost (BP-0x13E, 0x7c bytes) and 16 words of loss percentages at BP-0x46, which
- * stargate_jump_loss (16:0x0e10) fills for every design with ships (a and b are the two gates' items, c
- * the distance, the design word +0x28 the mass). Loss 100: all ships go. Else the ships are hit one by
- * one with chances from the random generator 8:0x8730, the damage word (+0x2c) is rebuilt, and the
- * lost ships are summed.
- * The messages 0xe3 (stargate_jump_loss answered 0xffff: too far), 0xe4 (0xfffe: design i too heavy),
- * 0xe7 (nothing left) end it with 0; otherwise
- * when ships were lost one of 0xe8 to 0xeb tells how many, and G and F go to 10:0x6c1c; F replaces the
- * fleet and the result is 1. */
-DECOMP(16, 0x0962, apply_stargate_losses, FAR_CDECL)
-uint16_t apply_stargate_losses(uint32_t fleet, uint16_t a, uint16_t b, uint16_t c)
-{
-  FRAME_ENTER_REGS(0x13e, 2);
-#define FB (-0xc2)
-#define GB (-0x13e)
-#define LB (-0x46)
-#define FLT BP_LOCAL(struct Fleet, FB)
-#define LOSS(i) BP_LOCAL(uint16_ua, LB + 2 * (i))
-  uint16_t fseg = FP_SEG(fleet), foff = FP_OFF(fleet);
-  uint16_t cnt = 0;
-  int32_t lost = 0, total = 0;
-  for (uint16_t i = 0; i < 16; i++) LOSS(i) = 0;
-  memcpy(LIN(MK_FP(rt_ss, (uint16_t)(rt_bp + FB))), LIN(fleet), 0x7c);
-  /* the planet: by the id of waypoint 1, or the table index of its position */
-  uint16_t wseg = FP_SEG(FLT.waypoints), woff = FP_OFF(FLT.waypoints);
-  uint16_t pid;
-  if ((rd8(wseg, (uint16_t)(woff + 0x1d)) & 0x0f) == 1) {
-    pid = rd16(wseg, (uint16_t)(woff + 0x1a));
-  } else {
-    uint32_t xy = rd32(wseg, (uint16_t)(woff + 0x16));
-    pid = 0;
-    if ((int16_t)drd16(0x007a) > 0) {
-      uint16_t at = 0x31ba;
-      do {
-        if (xy == drd32(at)) break;
-        at = (uint16_t)(at + 4);
-        pid++;
-      } while ((int16_t)pid < (int16_t)drd16(0x007a));
+  enum { FRAME = 58, STEALTH_UNITS = 300, MANY_UNITS = 4000, LARGE_MASS = 500000, LARGE_CLOAKED = 100000000, LARGE_TOTAL_MASS = 50000000 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  const struct Fleet *fleet = FAR_AT(struct Fleet, fleet_at);
+  int32_t total_mass = 0, cloaked = 0; /* cloaked: units times mass */
+  double large_mass = 0, large_cloaked = 0;
+  bool large = false;
+  for (uint16_t i = 0; i < SHIP_DESIGNS_PER_PLAYER; i++) {
+    if (fleet_ships(fleet, i) <= 0) continue;
+    const struct ShipDesign *design = fleet_design(fleet, i);
+    int32_t mass = mul32(fleet_ships(fleet, i), design->mass);
+    int32_t units = primary_trait(fleet->owner) == PRIMARY_TRAIT_SUPER_STEALTH ? STEALTH_UNITS : 0;
+    uint32_t slot_at = player_ship_design(fleet->owner, i) + offsetof(struct ShipDesign, slots);
+    for (uint16_t n = 0; n < design->slot_count; n++) {
+      units = add32(units, CALLS(slot_cloak_units, (uint16_t)(FP_OFF(slot_at) + n * sizeof(struct DesignSlot)), FP_SEG(slot_at)));
     }
-  }
-  /* the loss percentage of every design with ships */
-  for (uint16_t i = 0; i < 16; i++) {
-    uint16_t n = FLT.ship_count[i];
-    if (n == 0) continue;
-    cnt++;
-    total += (int16_t)n;
-    uint32_t designs = owner_designs(FLT.owner);
-    uint16_t d28 = rd16(FP_SEG(designs), (uint16_t)(FP_OFF(designs) + 0x8d * i + 0x28));
-    uint16_t r = CALL16(stargate_jump_loss, a, b, c, d28, (uint16_t)(rt_bp + LB + 2 * i));
-    if (r == 0xfffe) {
-      post_message(FLT.owner, 0xe4, FLT.id, FLT.planet_id, pid, i, 0, 0, 0);
-      FRAME_LEAVE();
-      return 0;
-    }
-    if (r == 0xffff) {
-      post_message(FLT.owner, 0xe3, FLT.id, FLT.planet_id, pid, 0, 0, 0, 0);
-      FRAME_LEAVE();
-      return 0;
-    }
-    if (r == 0) cnt--;
-    else if (r == 1) FLT.flags |= 0x40;
-  }
-  if (cnt != 0) {
-    memset(LIN(MK_FP(rt_ss, (uint16_t)(rt_bp + GB))), 0, 0x7c);
-    for (uint16_t i = 0; i < 16; i++) {
-      uint16_t ls = LOSS(i);
-      if (FLT.ship_count[i] == 0 || ls == 0) continue;
-      if (ls == 0x64) {
-        lost += (int16_t)FLT.ship_count[i];
-        FLT.ship_count[i] = 0;
-        FLT.damage[i] = 0;
-        cnt--;
-      } else {
-        int16_t si = (int16_t)FLT.ship_count[i];
-        uint32_t designs = owner_designs(rd16(fseg, (uint16_t)(foff + 2)));
-        int16_t strength = (int16_t)rd16(FP_SEG(designs), (uint16_t)(FP_OFF(designs) + 0x8d * i + 0x38));
-        int16_t attr = (int16_t)CALL16(race_attribute, (uint16_t)(0x5a64 + (uint16_t)(rd16(fseg, (uint16_t)(foff + 2)) * 0xc0)), 14);
-        uint8_t hit = attr == 7 ? 0 : (uint8_t)((int16_t)ls / 3);
-        uint16_t w8 = 0;
-        if (FLT.damage[i] != 0)
-          w8 = (uint16_t)idiv32_at((int32_t)(int16_t)(FLT.damage[i] & 0x7f) * si, 100, 0x0962);
-        if (FLT.damage[i] != 0 && w8 == 0) w8 = 1;
-        if (hit != 0) {
-          uint16_t rounds = 0;
-          if ((int16_t)FLT.ship_count[i] > 0) {
-            int16_t survivors = si;
-            si = (int16_t)w8;
-            do {
-              uint16_t roll = CALL16(random_below, 0x64);
-              if ((int16_t)roll < (int16_t)(uint16_t)hit) {
-                survivors--;
-                if (si != 0) {
-                  uint16_t roll2 = CALL16(random_below, 0x1f4);
-                  if ((uint16_t)(FLT.damage[i] >> 7) > roll2) si--;
-                }
-              }
-              rounds++;
-            } while ((int16_t)FLT.ship_count[i] > (int16_t)rounds);
-            w8 = (uint16_t)si;
-            si = survivors;
-          }
-          lost += (int16_t)(uint16_t)(FLT.ship_count[i] - (uint16_t)si);
-        }
-        if (si != 0) {
-          uint16_t wa = 0, wl;
-          if (FLT.damage[i] != 0) {
-            wa = (uint16_t)idiv32_at((int32_t)(uint16_t)(FLT.damage[i] >> 7) * strength, 500, 0x0962);
-            if (wa == 0) wa = 1;
-          }
-          wl = (uint16_t)idiv32_at((int32_t)(int16_t)ls * strength, 100, 0x0962);
-          if (wl == 0) wl = 1;
-          if (w8 != 0 && !((int16_t)(uint16_t)(wl + wa) < strength)) {
-            lost += (int16_t)w8;
-            si = (int16_t)(uint16_t)((uint16_t)si - w8);
-          }
-          if (si != 0) {
-            int32_t sum = add32(mul32((int16_t)wl, si), (int32_t)(int16_t)wa * (int16_t)w8);
-            int32_t q1 = idiv32_at(sum, si, 0x0962);
-            uint16_t dmg = (uint16_t)idiv32_at(mul32(q1, 500), strength, 0x0962);
-            if (dmg == 0) dmg = 1;
-            uint16_t t = (uint16_t)(dmg << 7);
-            uint8_t old = (uint8_t)FLT.damage[i];
-            uint16_t nw = (uint16_t)(t ^ (uint16_t)((uint8_t)(old ^ (uint8_t)t) & 0x7f));
-            FLT.damage[i] = (uint16_t)((nw & 0xff00) | (uint8_t)(((uint8_t)nw & 0xe4) | 0x64));
-          }
-        }
-        FLT.ship_count[i] = (uint16_t)si;
-        if (si == 0) {
-          FLT.damage[i] = 0;
-          cnt--;
-        }
+    if (units > 0) {
+      if (!large && (units > MANY_UNITS || mass > LARGE_MASS || cloaked > LARGE_CLOAKED || total_mass > LARGE_TOTAL_MASS)) {
+        large_cloaked = fp80_to_f64(fp80_from_i32(cloaked));
+        large_mass = fp80_to_f64(fp80_from_i32(total_mass));
+        large = true;
       }
-      BP_LOCAL(uint16_ua, GB + 0x0c + 2 * i) = (uint16_t)(rd16(fseg, (uint16_t)(foff + 0x0c + 2 * i)) - FLT.ship_count[i]);
+      if (large) large_cloaked = fp80_to_f64(fp80_add(fp80_mul(fp80_from_i32(units), fp80_from_i32(mass)), fp80_from_f64(large_cloaked)));
+      else cloaked = add32(cloaked, mul32(units, mass));
+    }
+    if (large) large_mass = fp80_to_f64(fp80_add(fp80_from_i32(mass), fp80_from_f64(large_mass)));
+    else total_mass = add32(total_mass, mass);
+  }
+  uint16_t percent = 0;
+  if (large || cloaked != 0) {
+    if (primary_trait(fleet->owner) != PRIMARY_TRAIT_SUPER_STEALTH) {
+      Fp80 sum = fp80_from_f64(large_mass);
+      for (uint16_t kind = CARGO_IRONIUM; kind <= CARGO_COLONISTS; kind++) {
+        sum = fp80_add(fp80_from_i32((int32_t)fleet->cargo[kind]), sum);
+        total_mass = add32(total_mass, (int32_t)fleet->cargo[kind]);
+      }
+      large_mass = fp80_to_f64(sum);
+    }
+    int32_t units = large ? fp80_to_i32_ftol(fp80_div(fp80_from_f64(large_cloaked), fp80_from_f64(large_mass))) : idiv32(cloaked, total_mass);
+    if (units >= 0) percent = cloak_percent((int16_t)units);
+  }
+  FRAME_LEAVE();
+  return percent;
+}
+
+/* ---- Stargates ---- */
+
+enum { GATE_JUMP_SAFE_OR_HURT = 1, GATE_JUMP_ALL_LOST = 0, GATE_OUT_OF_RANGE = 0xffff, GATE_TOO_HEAVY = 0xfffe }; /* results of stargate_jump_loss */
+enum { PERCENT = 100 };
+
+/* The part of a load beyond the limit of a gate that gets through, in 1/10000: none at five times the limit. */
+enum { GATE_OVERLOAD = 5, GATE_WHOLE = 10000, GATE_PER_LIMIT = 2500 };
+static int32_t gate_part(int32_t limit, int32_t load) { return idiv32(mul32(mul32(limit, GATE_OVERLOAD) - load, GATE_PER_LIMIT), limit); }
+
+/* stargate_jump_loss: how much damage a ship takes that jumps from one stargate to another. Up to the range of the first gate and the mass limits of
+ * both there is none; up to five times as much it grows; beyond that the jump is refused.
+ * Tag: 16:0x0e10 FUN_1078_0e10, FAR CDECL (from, to: stargate items, distance, mass, loss: near pointer to a word); AX = 1 with *loss = the percentage, 0
+ * with *loss = 100 when no ship can get through, 0xffff = too far, 0xfffe = too heavy. */
+DECOMP(16, 0x0e10, stargate_jump_loss, FAR_CDECL)
+uint16_t stargate_jump_loss(uint16_t from, uint16_t to, int16_t distance, int16_t mass, uint16_t loss)
+{
+  enum { FRAME = 34, FROM_AT = -16, TO_AT = -24, ANY_RANGE = -1, LONGEST_RANGE = 8000 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  BP_LOCAL(struct PartQuery, TO_AT).part.category = PARTS_ORBITAL;
+  BP_LOCAL(struct PartQuery, FROM_AT).part.category = PARTS_ORBITAL;
+  BP_LOCAL(struct PartQuery, FROM_AT).part.item = (uint8_t)from;
+  BP_LOCAL(struct PartQuery, TO_AT).part.item = (uint8_t)to;
+  const struct PartData *first = FAR_AT(struct PartData, part_record(FROM_AT));
+  const struct PartData *second = FAR_AT(struct PartData, part_record(TO_AT));
+  int32_t range = first->power == ANY_RANGE ? LONGEST_RANGE : first->power;
+  const int16_t limits[] = {first->value, second->value}; /* not above 0: any mass */
+  uint16_t result = GATE_JUMP_SAFE_OR_HURT;
+  if (mul32(range, GATE_OVERLOAD) < distance) result = GATE_OUT_OF_RANGE;
+  for (uint16_t i = 0; i < 2 && result == GATE_JUMP_SAFE_OR_HURT; i++) {
+    if (limits[i] > 0 && limits[i] * GATE_OVERLOAD < mass) result = GATE_TOO_HEAVY;
+  }
+  if (result == GATE_JUMP_SAFE_OR_HURT) {
+    int32_t arrives = range < distance ? gate_part(range, distance) : GATE_WHOLE;
+    if (arrives <= 0) result = GATE_JUMP_ALL_LOST;
+    for (uint16_t i = 0; i < 2 && result == GATE_JUMP_SAFE_OR_HURT; i++) {
+      if (limits[i] <= 0 || limits[i] >= mass) continue;
+      int32_t part = gate_part(limits[i], mass);
+      if (part <= 0) result = GATE_JUMP_ALL_LOST;
+      else arrives = idiv32(mul32(part, arrives), GATE_WHOLE);
+    }
+    NEAR_AT(uint16_ua, loss) = result == GATE_JUMP_ALL_LOST ? PERCENT : (uint16_t)((GATE_WHOLE - arrives) / PERCENT);
+  }
+  FRAME_LEAVE();
+  return result;
+}
+
+/* A message about a fleet; a subject with the top bit set is a fleet. */
+static void tell_owner(const struct Fleet *fleet, uint16_t message, uint16_t from, uint16_t to, uint16_t value, uint16_t second_value)
+{
+  enum { IS_FLEET = 32768 };
+  CALL(add_message, fleet->owner, message, (uint16_t)(fleet->id | IS_FLEET), fleet->id, from, to, value, second_value, 0, 0);
+}
+
+/* In the frame of apply_stargate_losses: the ships that are lost and the ships that arrive, as fleets, and the percentage of damage for each design. */
+enum { LOST_FLEET_AT = -318, ARRIVING_FLEET_AT = -194, JUMP_LOSS_AT = -70 };
+static struct Fleet *arriving(void) { return &BP_LOCAL(struct Fleet, ARRIVING_FLEET_AT); }
+static struct Fleet *lost_ships(void) { return &BP_LOCAL(struct Fleet, LOST_FLEET_AT); }
+static uint16_ua *jump_loss(uint16_t design) { return &BP_LOCAL(uint16_ua, JUMP_LOSS_AT + 2 * design); }
+
+/* The planet the fleet jumps to: that of waypoint 1, or the one at its place. */
+static uint16_t gate_destination(void)
+{
+  const struct Waypoint *next = FLEET_WAYPOINT(arriving()->waypoints, 1);
+  if ((next->flags & WAYPOINT_TARGET_MASK) == WAYPOINT_TARGET_PLANET) return next->target_id;
+  uint16_t planet = 0;
+  while ((int16_t)planet < (int16_t)g_planet_count_in_game && planet_position(planet) != *(const uint32_ua *)&next->x) planet++;
+  return planet;
+}
+
+static int32_t at_least_1(int32_t value) { return value == 0 ? 1 : value; }
+
+/* The ships of one design take the damage of the jump. Every ship is lost with a chance of a third of the percentage (never with the interstellar
+ * travelers); what the others take can finish those that were damaged before. The number that is lost. */
+static int32_t damage_ships(uint16_t design, int16_t percent, uint16_t trait, int16_t strength)
+{
+  enum { DAMAGE_UNIT = 500, LOSS_PART = 3 };
+  struct Fleet *fleet = arriving();
+  const uint16_t damage = fleet->damage[design];
+  const uint16_t old_damage = damage >> FLEET_DAMAGE_SHIFT; /* of each damaged ship, in 1/500 of its strength */
+  int16_t ships = fleet_ships(fleet, design), left = ships;
+  int16_t damaged = damage == 0 ? 0 : (int16_t)at_least_1(idiv32((damage & FLEET_DAMAGE_PCT_MASK) * ships, PERCENT));
+  uint8_t chance = trait == PRIMARY_TRAIT_INTERSTELLAR_TRAVELER ? 0 : (uint8_t)(percent / LOSS_PART);
+  if (chance != 0) {
+    for (int16_t ship = 0; ship < ships; ship++) {
+      if (CALLS(random_below, PERCENT) >= chance) continue;
+      left--;
+      if (damaged != 0 && CALL16(random_below, DAMAGE_UNIT) < old_damage) damaged--;
     }
   }
-  if (cnt == 0) {
-    wr8(fseg, (uint16_t)(foff + 5), (uint8_t)(rd8(fseg, (uint16_t)(foff + 5)) | 4));
-    post_message(FLT.owner, 0xe7, FLT.id, FLT.planet_id, pid, 0, 0, 0, 0);
+  if (left != 0) {
+    int16_t had = damage == 0 ? 0 : (int16_t)at_least_1((int16_t)idiv32(mul32(old_damage, strength), DAMAGE_UNIT));
+    int16_t takes = (int16_t)at_least_1((int16_t)idiv32(mul32(percent, strength), PERCENT));
+    if (damaged != 0 && (int16_t)(takes + had) >= strength) left = (int16_t)(left - damaged);
+    if (left != 0) {
+      int32_t each = idiv32(add32(mul32(takes, left), mul32(had, damaged)), left);
+      uint16_t share = (uint16_t)at_least_1((uint16_t)idiv32(mul32(each, DAMAGE_UNIT), strength));
+      fleet->damage[design] = (uint16_t)(share << FLEET_DAMAGE_SHIFT | PERCENT); /* now all of them are damaged */
+    }
+  }
+  fleet->ship_count[design] = (uint16_t)left;
+  if (left == 0) fleet->damage[design] = 0;
+  return ships - left;
+}
+
+/* Tells how many ships were lost, and gives their part of the cargo, the fuel and the damage up. */
+static void settle_losses(const struct Fleet *fleet, uint16_t destination, int32_t lost, int32_t ships)
+{
+  enum { FEW_LOST = 232, SOME_LOST = 233, MANY_LOST = 234, UNBELIEVABLE = 235, FULL_RECORD = 7 };
+  const uint16_t low = (uint16_t)lost, high = (uint16_t)((uint32_t)lost >> 16);
+  if (high != 0) tell_owner(fleet, UNBELIEVABLE, fleet->planet_id, destination, low, high);
+  else tell_owner(fleet, ships / 4 > lost ? FEW_LOST : ships / 2 < lost ? MANY_LOST : SOME_LOST, fleet->planet_id, destination, low, 0);
+  lost_ships()->owner = arriving()->owner;
+  lost_ships()->flags |= FLEET_FLAG_EMPTY;
+  lost_ships()->version = FULL_RECORD;
+  CALL(split_fleet_buffers_maybe, bp_near(ARRIVING_FLEET_AT), bp_near(LOST_FLEET_AT));
+}
+
+/* apply_stargate_losses: a fleet jumps through a stargate: ships are damaged or lost when the distance or their mass is more than the gates are made for.
+ * Tag: 16:0x0962 FUN_1078_0962, FAR CDECL (fleet: far pointer, from, to: stargate items, distance); AX = 1 when the fleet arrives, 0 when it stays
+ * where it is or is lost. */
+DECOMP(16, 0x0962, apply_stargate_losses, FAR_CDECL)
+uint16_t apply_stargate_losses(uint32_t fleet_at, uint16_t from, uint16_t to, uint16_t distance)
+{
+  enum { FRAME = 318, TOO_FAR = 227, TOO_HEAVY = 228, NEVER_ARRIVED = 231 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  struct Fleet *fleet = FAR_AT(struct Fleet, fleet_at);
+  memset(jump_loss(0), 0, FLEET_DESIGN_SLOTS * sizeof(uint16_t));
+  *arriving() = *fleet;
+  uint16_t destination = gate_destination();
+  int16_t designs_left = 0;
+  int32_t ships = 0, lost = 0;
+  for (uint16_t i = 0; i < SHIP_DESIGNS_PER_PLAYER; i++) {
+    if (arriving()->ship_count[i] == 0) continue;
+    designs_left++;
+    ships += fleet_ships(arriving(), i);
+    uint16_t result = CALL16(stargate_jump_loss, from, to, distance, fleet_design(arriving(), i)->mass, bp_near((int16_t)(JUMP_LOSS_AT + 2 * i)));
+    if (result == GATE_TOO_HEAVY || result == GATE_OUT_OF_RANGE) {
+      bool heavy = result == GATE_TOO_HEAVY;
+      tell_owner(arriving(), heavy ? TOO_HEAVY : TOO_FAR, arriving()->planet_id, destination, heavy ? i : 0, 0);
+      FRAME_LEAVE();
+      return 0;
+    }
+    if (result == GATE_JUMP_ALL_LOST) designs_left--;
+    else arriving()->flags |= FLEET_FLAG_HURT;
+  }
+  if (designs_left != 0) {
+    memset(lost_ships(), 0, sizeof(struct Fleet));
+    for (uint16_t i = 0; i < SHIP_DESIGNS_PER_PLAYER; i++) {
+      const int16_t percent = (int16_t)*jump_loss(i);
+      if (arriving()->ship_count[i] == 0 || percent == 0) continue;
+      if (percent == PERCENT) {
+        lost += fleet_ships(arriving(), i);
+        arriving()->ship_count[i] = 0;
+        arriving()->damage[i] = 0;
+      } else {
+        int16_t strength = (int16_t)fleet_design(fleet, i)->strength;
+        lost += damage_ships(i, percent, primary_trait(fleet->owner), strength);
+      }
+      if (arriving()->ship_count[i] == 0) designs_left--;
+      lost_ships()->ship_count[i] = (uint16_t)(fleet->ship_count[i] - arriving()->ship_count[i]);
+    }
+  }
+  if (designs_left == 0) {
+    fleet->flags |= FLEET_FLAG_EMPTY;
+    tell_owner(arriving(), NEVER_ARRIVED, arriving()->planet_id, destination, 0, 0);
     FRAME_LEAVE();
     return 0;
   }
-  if (lost != 0) {
-    uint16_t owner = rd16(fseg, (uint16_t)(foff + 2)), id = rd16(fseg, foff), planet = rd16(fseg, (uint16_t)(foff + 6));
-    if ((uint16_t)((uint32_t)lost >> 16) != 0) {
-      post_message(owner, 0xeb, id, planet, pid, (uint16_t)lost, (uint16_t)((uint32_t)lost >> 16), 0, 0);
-    } else {
-      uint16_t kind = (total >> 2) > lost ? 0xe8 : (total >> 1) < lost ? 0xea : 0xe9;
-      post_message(owner, kind, id, planet, pid, (uint16_t)lost, 0, 0, 0);
-    }
-    BP_LOCAL(uint16_ua, GB + 2) = FLT.owner;
-    BP_LOCAL(uint8_t, GB + 5) = (uint8_t)(BP_LOCAL(uint8_t, GB + 5) | 4);
-    BP_LOCAL(uint8_t, GB + 4) = 7;
-    (void)CALL(split_fleet_buffers_maybe, (uint16_t)(rt_bp + FB), (uint16_t)(rt_bp + GB));
-  }
-  memcpy(LIN(fleet), LIN(MK_FP(rt_ss, (uint16_t)(rt_bp + FB))), 0x7c);
+  if (lost != 0) settle_losses(fleet, destination, lost, ships);
+  *fleet = *arriving();
   FRAME_LEAVE();
   return 1;
-#undef FB
-#undef GB
-#undef LB
-#undef FLT
-#undef LOSS
 }
 
-/* set_mining_waypoint_task: 16:0x17c2 (Ghidra FUN_1078_17c2, alias fn_16_17c2), 379 bytes. ENTER 0x12,0;
- * PUSH DI; PUSH SI.
- * FAR CDECL (fleet [BP+6], planet [BP+0xA]), no result. Sets the task of the fleet's first waypoint (waypoint 0, at
- * the waypoint list +4): unless the planet belongs to somebody (owner word +2 not -1) who is not the
- * fleet's owner or the fleet's owner lacks attribute 14 = 8, and when fleet_mining_rate (16:0x193e) of the
- * fleet is not 0: for an unowned planet it looks through the fleet table (ascending owners) for another live
- * fleet of the same owner at the same position whose fleet_mining_rate is between 1 and 0xfa0 - 1; if found,
- * word +6 of the waypoint becomes (w & 0xf2f4) | 0x0204 (task nibble 4, target type 2: a fleet) and its
- * word +4 the id of that fleet, else (w & 0xfff3) | 3 (task nibble 3). What tasks 3 and 4 are is not
- * confirmed here. Finally the byte at fleet +0x60 is cleared. */
+/* ---- Waypoints ---- */
+
+static void set_task(struct Waypoint *waypoint, uint16_t task) { waypoint->flags = (uint16_t)((waypoint->flags & ~WAYPOINT_TASK_MASK) | task); }
+static void set_target(struct Waypoint *waypoint, uint16_t kind, uint16_t id)
+{
+  waypoint->flags = (uint16_t)((waypoint->flags & ~WAYPOINT_TARGET_MASK) | kind);
+  waypoint->target_id = id;
+}
+static void set_warp(struct Waypoint *waypoint, int16_t warp)
+{
+  waypoint->flags = (uint16_t)((waypoint->flags & ~WAYPOINT_WARP_MASK) | ((uint16_t)warp << WAYPOINT_WARP_SHIFT & WAYPOINT_WARP_MASK));
+}
+static uint16_t task_of(const struct Waypoint *waypoint) { return waypoint->flags & WAYPOINT_TASK_MASK; }
+static uint16_t target_of(const struct Waypoint *waypoint) { return waypoint->flags & WAYPOINT_TARGET_MASK; }
+
+/* freeze_waypoints_aimed_at_fleet: a fleet jumps through a stargate: the fleets of other players that follow it keep going to where it was.
+ * Tag: 16:0x133e FUN_1078_133e, FAR CDECL (fleet: far pointer); no result. */
+DECOMP(16, 0x133e, freeze_waypoints_aimed_at_fleet, FAR_CDECL)
+void freeze_waypoints_aimed_at_fleet(uint32_t fleet_at)
+{
+  const struct Fleet *fleet = FAR_AT(struct Fleet, fleet_at);
+  for (uint16_t n = 0; (int16_t)n < (int16_t)g_fleet_count && fleet_table_entry(n) != 0; n++) {
+    const struct Fleet *other = FAR_AT(struct Fleet, fleet_table_entry(n));
+    if (other->owner == fleet->owner) continue;
+    for (int16_t k = 1; k < (int16_t)other->waypoint_count; k++) {
+      struct Waypoint *waypoint = FLEET_WAYPOINT(other->waypoints, k);
+      if (target_of(waypoint) != WAYPOINT_TARGET_FLEET || waypoint->target_id != fleet->id) continue;
+      waypoint->flags |= WAYPOINT_KEEPS_PLACE;
+      waypoint->x = fleet->x;
+      waypoint->y = fleet->y;
+    }
+  }
+}
+
+/* Another fleet of the owner at the same place that can mine and has room for more robots, as a far pointer, or 0. The fleets are in the order of
+ * their owners. */
+static uint32_t miners_to_join(uint32_t fleet_at)
+{
+  const struct Fleet *fleet = FAR_AT(struct Fleet, fleet_at);
+  for (uint16_t n = 0; (int16_t)n < (int16_t)g_fleet_count; n++) {
+    uint32_t at = fleet_table_entry(n);
+    if (at == 0) break;
+    const struct Fleet *other = FAR_AT(struct Fleet, at);
+    if ((int16_t)other->owner < (int16_t)fleet->owner || (other->flags & FLEET_FLAG_EMPTY) != 0 || at == fleet_at) continue;
+    if (other->owner != fleet->owner) break;
+    if (other->xy != fleet->xy) continue;
+    int32_t rate = (int32_t)CALL(fleet_mining_rate, ARG32(at));
+    if (rate > 0 && rate < MOST_MINING) return at;
+  }
+  return 0;
+}
+
+/* set_mining_waypoint_task: a new fleet with mining robots gets to work: it joins a fleet there that can mine, or mines itself. The planet must be
+ * free, or belong to the same player when that lives in starbases.
+ * Tag: 16:0x17c2 FUN_1078_17c2, FAR CDECL (fleet: far pointer, planet: far pointer); no result. */
 DECOMP(16, 0x17c2, set_mining_waypoint_task, FAR_CDECL)
-void set_mining_waypoint_task(uint32_t fleet, uint32_t planet)
+void set_mining_waypoint_task(uint32_t fleet_at, uint32_t planet_at)
 {
-  FRAME_ENTER_REGS(0x12, 2);
-  uint16_t seg = FP_SEG(fleet), off = FP_OFF(fleet), pseg = FP_SEG(planet), poff = FP_OFF(planet);
-  uint32_t list = rd32(seg, (uint16_t)(off + 0x64));
-  uint16_t lseg = FP_SEG(list), wp0 = (uint16_t)(FP_OFF(list) + 4);
-  bool found = false;
-  uint16_t fseg = 0, foff = 0;
-  bool go = true;
-  if (rd16(pseg, (uint16_t)(poff + 2)) != 0xffff) {
-    uint16_t owner = rd16(seg, (uint16_t)(off + 2));
-    int16_t attr = (int16_t)CALL16(race_attribute, (uint16_t)(0x5a64 + (uint16_t)(owner * 0xc0)), 14);
-    if (attr != 8 || rd16(pseg, (uint16_t)(poff + 2)) != owner) go = false;
-  }
-  if (go) {
-    uint32_t v = CALL(fleet_mining_rate, off, seg);
-    if (v == 0) go = false;
-  }
-  if (go) {
-    if (rd16(pseg, (uint16_t)(poff + 2)) == 0xffff && (int16_t)drd16(0x553a) > 0) {
-      for (uint16_t n = 0; (int16_t)n < (int16_t)drd16(0x553a); n++) {
-        uint16_t at = (uint16_t)(drd16(0x00ba) + 4 * n);
-        uint16_t so = rd16(drd16(0x00bc), at), ss = rd16(drd16(0x00bc), (uint16_t)(at + 2));
-        if ((ss | so) == 0) break;
-        int16_t fo_owner = (int16_t)rd16(ss, (uint16_t)(so + 2)), my_owner = (int16_t)rd16(seg, (uint16_t)(off + 2));
-        if (fo_owner < my_owner) continue;
-        if ((rd8(ss, (uint16_t)(so + 5)) & 4) != 0) continue;
-        if (so == off && ss == seg) continue;
-        if (fo_owner > my_owner) break;
-        if (rd16(ss, (uint16_t)(so + 8)) != rd16(seg, (uint16_t)(off + 8))) continue;
-        if (rd16(ss, (uint16_t)(so + 0x0a)) != rd16(seg, (uint16_t)(off + 0x0a))) continue;
-        uint32_t v2 = CALL(fleet_mining_rate, so, ss);
-        if ((int32_t)v2 <= 0) continue;
-        if (v2 < 0xfa0) {
-          found = true;
-          fseg = ss;
-          foff = so;
-          break;
-        }
-      }
-    }
-    uint16_t w = rd16(lseg, (uint16_t)(wp0 + 6));
-    if (found) {
-      wr16(lseg, (uint16_t)(wp0 + 6), (uint16_t)((w & 0xf2f4) | 0x0204));
-      wr16(lseg, (uint16_t)(wp0 + 4), rd16(fseg, foff));
+  enum { FRAME = 18 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  struct Fleet *fleet = FAR_AT(struct Fleet, fleet_at);
+  const struct Planet *planet = FAR_AT(struct Planet, planet_at);
+  struct Waypoint *here = FLEET_WAYPOINT(fleet->waypoints, 0);
+  bool unowned = planet->owner == OWNER_NONE;
+  bool may_mine = unowned || (primary_trait(fleet->owner) == PRIMARY_TRAIT_ALTERNATE_REALITY && planet->owner == fleet->owner);
+  if (may_mine && CALL(fleet_mining_rate, ARG32(fleet_at)) != 0) {
+    uint32_t other = unowned ? miners_to_join(fleet_at) : 0;
+    if (other != 0) {
+      set_task(here, WAYPOINT_TASK_MERGE);
+      set_target(here, WAYPOINT_TARGET_FLEET, FAR_AT(struct Fleet, other)->id);
     } else {
-      wr16(lseg, (uint16_t)(wp0 + 6), (uint16_t)((w & 0xfff3) | 0x0003));
+      set_task(here, WAYPOINT_TASK_REMOTE_MINING);
     }
   }
-  wr8(seg, (uint16_t)(off + 0x60), 0);
+  fleet->battle_plan = 0;
   FRAME_LEAVE();
 }
 
-/* fleet_cloak_percent: 16:0x1e02 (Ghidra FUN_1078_1e02, alias fn_16_1e02), 709 bytes. ENTER 0x3a,0;
- * PUSH DI; PUSH SI.
- * FAR CDECL (fleet [BP+6]), AX = 0 to 98. The fleet's cloaking (0 to 98, so a percentage): for every design
- * with a ship count above 0, ca = count * the design word +0x28 (the mass; 32-bit, the word zero-extended)
- * and sum = the slot_cloak_units (16:0x20c8) of the slots (+ 300 when the owner's attribute 14 is 1); a = the
- * sum of the ca, b = the sum of sum * ca. When any of
- * sum > 0xfa0, ca > 500000, b > 100000000 or a > 50000000 happens the totals switch to doubles (x87:
- * FILD, FIMUL, FADD, FSTP m64 at every store; Fp80 here, rounding to a double at each store). Then
- * the four cargo dwords at fleet +0x4c are added to a unless the attribute is 1, and the ratio b / a
- * (IDIV, or FDIV and the C runtime's ftol) is mapped piecewise to 0..98 (halved up to 100, then steps
- * of 8, 24, 64 and a last 96 / 97 / 98). 0 when b is 0 or the ratio is negative. */
-DECOMP(16, 0x1e02, fleet_cloak_percent, FAR_CDECL)
-uint16_t fleet_cloak_percent(uint32_t fleet)
+/* The waypoints that follow a fleet move with it; when that fleet is gone they become places in space. */
+static void follow_fleets(struct Fleet *fleet)
 {
-  FRAME_ENTER_REGS(0x3a, 2);
-  uint16_t seg = FP_SEG(fleet), off = FP_OFF(fleet);
-  int32_t a = 0, b = 0;
-  double dbl_a, dbl_b;
-  memcpy(&dbl_a, LINN(0x208c), 8);
-  memcpy(&dbl_b, LINN(0x208c), 8);
-  bool fp = false;
-  uint16_t dofs = 0;
-  for (uint16_t i = 0; (int16_t)dofs < 0x8d0; i++, dofs = (uint16_t)(dofs + 0x8d)) {
-    int16_t count = (int16_t)rd16(seg, (uint16_t)(off + 0x0c + 2 * i));
-    if (count <= 0) continue;
-    uint32_t designs = owner_designs(rd16(seg, (uint16_t)(off + 2)));
-    uint16_t dseg = FP_SEG(designs), dbase = (uint16_t)(FP_OFF(designs) + dofs);
-    uint16_t nslots = rd8(dseg, (uint16_t)(dbase + 0x7a));
-    int32_t ca = mul32(count, rd16(dseg, (uint16_t)(dbase + 0x28)));
-    int32_t sum = 0;
-    int16_t attr = (int16_t)CALL16(race_attribute, (uint16_t)(0x5a64 + (uint16_t)(rd16(seg, (uint16_t)(off + 2)) * 0xc0)), 14);
-    if (attr == 1) sum = 300;
-    uint16_t slot = (uint16_t)(dbase + 0x3a);
-    for (uint16_t k = 0; k < nslots; k++, slot = (uint16_t)(slot + 4))
-      sum = add32(sum, (int16_t)CALL16(slot_cloak_units, slot, dseg));
-    if (sum > 0) {
-      if (!fp && (sum > 0xfa0 || ca > 500000 || b > 100000000 || a > 50000000)) {
-        dbl_b = fp80_to_f64(fp80_from_i32(b));
-        dbl_a = fp80_to_f64(fp80_from_i32(a));
-        fp = true;
-      }
-      if (fp)
-        dbl_b = fp80_to_f64(fp80_add(fp80_mul(fp80_from_i32(sum), fp80_from_i32(ca)), fp80_from_f64(dbl_b)));
-      else
-        b = add32(b, mul32(sum, ca));
+  for (int16_t k = 1; k < (int16_t)fleet->waypoint_count; k++) {
+    struct Waypoint *waypoint = FLEET_WAYPOINT(fleet->waypoints, k);
+    if (target_of(waypoint) != WAYPOINT_TARGET_FLEET) continue;
+    fleet->next = CALL(fleet_by_id, waypoint->target_id);
+    if (fleet->next == 0) {
+      set_target(waypoint, WAYPOINT_TARGET_SPACE, 0);
+      continue;
     }
-    if (fp) dbl_a = fp80_to_f64(fp80_add(fp80_from_i32(ca), fp80_from_f64(dbl_a)));
-    else a = add32(a, ca);
+    if ((waypoint->flags & WAYPOINT_KEEPS_PLACE) == 0) *(uint32_ua *)&waypoint->x = FAR_AT(struct Fleet, fleet->next)->xy;
+    fleet->next = 0;
   }
-  if (!fp && b == 0) {
-    FRAME_LEAVE();
-    return 0;
-  }
-  int16_t attr = (int16_t)CALL16(race_attribute, (uint16_t)(0x5a64 + (uint16_t)(rd16(seg, (uint16_t)(off + 2)) * 0xc0)), 14);
-  if (attr != 1) {
-    if (fp) {
-      Fp80 acc = fp80_from_f64(dbl_a);
-      for (uint16_t k = 0; k < 4; k++) acc = fp80_add(fp80_from_i32((int32_t)rd32(seg, (uint16_t)(off + 0x4c + 4 * k))), acc);
-      dbl_a = fp80_to_f64(acc);
-    } else {
-      for (uint16_t k = 0; k < 4; k++) a = add32(a, (int32_t)rd32(seg, (uint16_t)(off + 0x4c + 4 * k)));
-    }
-  }
-  int32_t ratio;
-  if (fp) ratio = fp80_to_i32_ftol(fp80_div(fp80_from_f64(dbl_b), fp80_from_f64(dbl_a)));
-  else ratio = idiv32_at(b, a, 0x1e02);
-  uint16_t ret;
-  if ((int16_t)(ratio >> 16) < 0) {
-    ret = 0;
-  } else {
-    int16_t bx = (int16_t)ratio;
-    if (bx <= 100) {
-      ret = (uint16_t)(bx >> 1);
-    } else if ((bx = (int16_t)(bx - 100)) <= 200) {
-      ret = (uint16_t)((bx >> 3) + 0x32);
-    } else if ((bx = (int16_t)(bx - 200)) <= 0x138) {
-      ret = (uint16_t)(bx / 24 + 0x4b);
-    } else if ((bx = (int16_t)(bx - 0x138)) <= 0x200) {
-      ret = (uint16_t)((bx >> 6) + 0x58);
-    } else if (bx >= 0x3e8) {
-      ret = 0x62;
-    } else {
-      ret = (uint16_t)((bx >= 0x300 ? 1 : 0) + 0x60);
-    }
-  }
-  FRAME_LEAVE();
-  return ret;
 }
 
-/* update_fleet_waypoints: 16:0x1060 (Ghidra FUN_1078_1060, alias fn_16_1060), 733 bytes. ENTER 0xc,0;
- * PUSH DI; PUSH SI.
- * FAR CDECL, no arguments or result. For every fleet of the table (far pointer DS:0xBA, count DS:0x553A, a null
- * entry ends the walk) with more than one waypoint: a fleet with bit 7 of its flags (+5) is handed to 10:0x6230
- * and told off with the message 0x137; for the other, each waypoint k >= 1 of type 2 (follow a fleet: the id
- * is the word at +4) is resolved with 7:0x14a8: a fleet found gives the waypoint its position (unless
- * bit 5 of +7 is set) and f +0x68 is cleared, none found makes the waypoint a plain one ((w & 0xf4ff) | 0x0400 at +6,
- * id 0). When waypoint 1 lies at the fleet's own position it moves up into slot 0 (18 bytes); a following
- * waypoint gets its task fixed from the fleet's planet; 10:0x6230 then does its work (it may drop waypoints) and,
- * left with exactly one, the task nibble of waypoint 0 decides whether message 0x4e goes out (8: only when the
- * fleet's planet is another player's or has no route set (word +0x30 & 0x3ff is 0), 0 / 4 / above 8:
- * always). */
+/* Has a fleet with only one waypoint left done all it was told? */
+static bool has_no_orders(const struct Fleet *fleet)
+{
+  switch (task_of(FLEET_WAYPOINT(fleet->waypoints, 0))) {
+    case WAYPOINT_TASK_ROUTE: {
+      if (fleet->planet_id == FLEET_IN_DEEP_SPACE) return true;
+      const struct Planet *planet = FAR_AT(struct Planet, CALL(planet_by_id, fleet->planet_id));
+      return planet->owner != fleet->owner || (planet->route_target & PLANET_ROUTE_TARGET_MASK) == 0;
+    }
+    case WAYPOINT_TASK_TRANSPORT:
+    case WAYPOINT_TASK_COLONIZE:
+    case WAYPOINT_TASK_REMOTE_MINING:
+    case WAYPOINT_TASK_SCRAP:
+    case WAYPOINT_TASK_LAY_MINES:
+    case WAYPOINT_TASK_PATROL: return false;
+    default: return true;
+  }
+}
+
+/* update_fleet_waypoints: after the fleets have moved: take the waypoints away that were reached, and tell the owners of fleets without orders.
+ * Tag: 16:0x1060 FUN_1078_1060, FAR CDECL; no result. */
 DECOMP(16, 0x1060, update_fleet_waypoints, FAR_CDECL)
 void update_fleet_waypoints(void)
 {
-  FRAME_ENTER_REGS(0x0c, 2);
-  for (uint16_t n = 0; (int16_t)n < (int16_t)drd16(0x553a); n++) {
-    uint16_t at = (uint16_t)(drd16(0x00ba) + 4 * n);
-    uint16_t fo = rd16(drd16(0x00bc), at), fs = rd16(drd16(0x00bc), (uint16_t)(at + 2));
-    if ((fs | fo) == 0) break;
-    if ((int16_t)rd16(fs, (uint16_t)(fo + 0x62)) <= 1) continue;
-    uint16_t owner = rd16(fs, (uint16_t)(fo + 2)), id = rd16(fs, fo);
-    if ((rd8(fs, (uint16_t)(fo + 5)) & 0x80) != 0) {
-      CALL(remove_waypoint, fo, fs, 1, 0);
-      post_message(owner, 0x137, id, 0, 0, 0, 0, 0, 0);
+  enum { FRAME = 12, ORDERS_DONE = 78, FOLLOWED = 311, FLEET_FOLLOWS = FLEET_FLAG_ORDERED /* set when it moved after another one */, REPEATS = 2 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  for (uint16_t n = 0; (int16_t)n < (int16_t)g_fleet_count && fleet_table_entry(n) != 0; n++) {
+    uint32_t at = fleet_table_entry(n);
+    struct Fleet *fleet = FAR_AT(struct Fleet, at);
+    if ((int16_t)fleet->waypoint_count <= 1) continue;
+    if ((fleet->flags & FLEET_FOLLOWS) != 0) {
+      CALL(remove_waypoint, ARG32(at), 1, 0);
+      tell_owner(fleet, FOLLOWED, 0, 0, 0, 0);
       continue;
     }
-    /* follow-a-fleet waypoints 1 and up */
-    uint16_t k = 1, di = 0x12;
-    do {
-      uint32_t list = rd32(fs, (uint16_t)(fo + 0x64));
-      uint16_t ls = FP_SEG(list), lo = FP_OFF(list);
-      if ((rd8(ls, (uint16_t)(lo + di + 0x0b)) & 0x0f) == 2) {
-        uint32_t target = CALL(fleet_by_id, rd16(ls, (uint16_t)(lo + di + 8)));
-        wr32(fs, (uint16_t)(fo + 0x68), target);
-        if (target != 0) {
-          if ((rd8(ls, (uint16_t)(lo + di + 0x0b)) & 0x20) == 0)
-            wr32(ls, (uint16_t)(lo + di + 4), rd32(FP_SEG(target), (uint16_t)(FP_OFF(target) + 8)));
-          wr32(fs, (uint16_t)(fo + 0x68), 0);
-        } else {
-          wr16(ls, (uint16_t)(lo + di + 0x0a), (uint16_t)((rd16(ls, (uint16_t)(lo + di + 0x0a)) & 0xf4ff) | 0x0400));
-          wr16(ls, (uint16_t)(lo + di + 8), 0);
-        }
-      }
-      di = (uint16_t)(di + 0x12);
-      k++;
-    } while ((int16_t)rd16(fs, (uint16_t)(fo + 0x62)) > (int16_t)k);
-    /* waypoint 1 at the fleet's position moves up into slot 0 */
-    uint32_t list = rd32(fs, (uint16_t)(fo + 0x64));
-    uint16_t ls = FP_SEG(list), lo = FP_OFF(list);
-    if (rd32(ls, (uint16_t)(lo + 0x16)) != rd32(fs, (uint16_t)(fo + 8))) continue;
-    for (uint16_t b = 0; b < 0x12; b++) wr8(ls, (uint16_t)(lo + 4 + b), rd8(ls, (uint16_t)(lo + 0x16 + b)));
-    if ((rd8(ls, (uint16_t)(lo + 0x0b)) & 0x0f) == 2 && (rd8(ls, (uint16_t)(lo + 0x0a)) & 0x0f) != 1 &&
-        (rd8(ls, (uint16_t)(lo + 0x0a)) & 0x0f) != 4) {
-      if (rd16(fs, (uint16_t)(fo + 6)) == 0xffff) {
-        wr16(ls, (uint16_t)(lo + 0x0a), (uint16_t)((rd16(ls, (uint16_t)(lo + 0x0a)) & 0xf4ff) | 0x0400));
-        wr16(ls, (uint16_t)(lo + 8), 0);
-      } else {
-        wr16(ls, (uint16_t)(lo + 0x0a), (uint16_t)((rd16(ls, (uint16_t)(lo + 0x0a)) & 0xf1ff) | 0x0100));
-        wr16(ls, (uint16_t)(lo + 8), rd16(fs, (uint16_t)(fo + 6)));
-      }
+    follow_fleets(fleet);
+    struct Waypoint *here = FLEET_WAYPOINT(fleet->waypoints, 0), *next = FLEET_WAYPOINT(fleet->waypoints, 1);
+    if (*(const uint32_ua *)&next->x != fleet->xy) continue;
+    *here = *next;
+    if (target_of(here) == WAYPOINT_TARGET_FLEET && task_of(here) != WAYPOINT_TASK_TRANSPORT && task_of(here) != WAYPOINT_TASK_MERGE) {
+      bool in_space = fleet->planet_id == FLEET_IN_DEEP_SPACE;
+      set_target(here, in_space ? WAYPOINT_TARGET_SPACE : WAYPOINT_TARGET_PLANET, in_space ? 0 : fleet->planet_id);
     }
-    uint16_t flag;
-    if ((rd8(ls, (uint16_t)(lo + 0x1c)) & 0x0f) == 7 && (rd8(ls, (uint16_t)(lo + 0x1d)) & 0x0f) == 2) flag = 0;
-    else flag = (uint16_t)((rd8(fs, (uint16_t)(fo + 5)) & 2) >> 1);
-    CALL(remove_waypoint, fo, fs, 1, flag);
-    if (rd16(fs, (uint16_t)(fo + 0x62)) != 1) continue;
-    /* one waypoint left: the task of waypoint 0 */
-    list = rd32(fs, (uint16_t)(fo + 0x64));
-    ls = FP_SEG(list);
-    lo = FP_OFF(list);
-    uint16_t task = rd8(ls, (uint16_t)(lo + 0x0a)) & 0x0f;
-    bool say = true;
-    if (task == 8) {
-      if (rd16(fs, (uint16_t)(fo + 6)) != 0xffff) {
-        uint32_t planet = CALL(planet_by_id, rd16(fs, (uint16_t)(fo + 6)));
-        uint16_t ps = FP_SEG(planet), po = FP_OFF(planet);
-        if (rd16(ps, (uint16_t)(po + 2)) == rd16(fs, (uint16_t)(fo + 2)) && (rd16(ps, (uint16_t)(po + 0x30)) & 0x3ff) != 0) say = false;
-      }
-    } else if ((task >= 1 && task <= 3) || (task >= 5 && task <= 7)) {
-      say = false;
-    }
-    if (say) post_message(owner, 0x4e, id, 0, 0, 0, 0, 0, 0);
+    bool patrol_chase = task_of(next) == WAYPOINT_TASK_PATROL && target_of(next) == WAYPOINT_TARGET_FLEET;
+    CALL(remove_waypoint, ARG32(at), 1, !patrol_chase && (fleet->flags & REPEATS) != 0);
+    if (fleet->waypoint_count == 1 && has_no_orders(fleet)) tell_owner(fleet, ORDERS_DONE, 0, 0, 0, 0);
   }
   FRAME_LEAVE();
 }
 
-/* Merge the speed into the high nibble of a byte: b ^= ((b ^ (speed << 4)) & 0xf0). */
-static void set_speed_nibble(uint16_t seg, uint16_t off, int16_t speed)
+static Fp80 ds_double(uint16_t at)
 {
-  uint8_t b = rd8(seg, off);
-  wr8(seg, off, (uint8_t)(b ^ ((b ^ (uint8_t)((uint16_t)speed << 4)) & 0xf0)));
+  double value;
+  memcpy(&value, LINN(at), sizeof value);
+  return fp80_from_f64(value);
 }
 
-/* route_fleet_from_planet (PLACEHOLDER NAME, see the file header): 16:0x13f8 (Ghidra FUN_1078_13f8,
- * alias fn_16_13f8), 765 bytes. ENTER 0x26,0; PUSH DI; PUSH SI.
- * FAR CDECL (fleet [BP+6], planet [BP+0xA]), no result. Makes the fleet's course one leg to the planet
- * that `planet` names:
- * the waypoint count becomes 2 (the list header's count too), waypoint 1 gets the task bits
- * (w & 0xf1f8) | 0x0108 at +6, the planet id (the low 10 bits of the planet's word +0x30, minus 1) at
- * +4, that planet's position (DS:0x31b6 + 4 * (the 10 bits)) at +0 and bit 4 at +7. The warp speed starts as
- * 10:0x678c(fleet). When the planet and the planet with that id belong to one player, both have bit 1
- * of +5 and the fleet carries no cargo (the four dwords at +0x4c), and 7:0xaf8 finds a stargate item (not
- * -1) for both, stargate_jump_loss (16:0x0e10) with the heaviest design (word +0x28, the mass) of the fleet
- * and the distance (the C runtime's ftol
- * of the double 7:0x28ea returns, plus DS:0x2084) may set the speed to 11. A speed below 9 is then
- * searched downward from 9 while the cost 10:0x6312(fleet, speed) stays below the distance, when the
- * other planet's starbase hull (2:0x507c, word +0x34 non-zero) exists. Then, for a speed of 1 to 10, it is
- * lowered while the distance over speed squared stays the same (down to 2) and while the cost exceeds
- * the fleet's fuel (dword +0x5c, the fifth cargo dword; 10:0x6312 reads the 2:0x50a2 kind-1 item
- * records at +0x36 + 2 * speed and computes this dword * 1000 / a value derived from them). The
- * speed ends in the high nibble of the byte at waypoint 1 +6. */
+enum { WARP_STARGATE = 11, SAFEST_FAST_WARP = 9 };
+
+/* Can the fleet jump from one planet to another through their stargates without damage? */
+static bool can_use_gates(const struct Fleet *fleet, uint32_t from_at, uint32_t to_at, int32_t distance, int16_t loss_at)
+{
+  enum { NO_GATE = -1 };
+  int16_t to_gate = CALLS(planet_stargate, ARG32(to_at)), from_gate = CALLS(planet_stargate, ARG32(from_at));
+  for (uint16_t kind = CARGO_IRONIUM; kind <= CARGO_COLONISTS; kind++) {
+    if (fleet->cargo[kind] != 0) return false;
+  }
+  if (to_gate == NO_GATE || from_gate == NO_GATE) return false;
+  int16_t heaviest = 0;
+  for (uint16_t i = 0; i < SHIP_DESIGNS_PER_PLAYER; i++) {
+    if (fleet->ship_count[i] != 0 && (int16_t)fleet_design(fleet, i)->mass > heaviest) heaviest = (int16_t)fleet_design(fleet, i)->mass;
+  }
+  uint16_t result = CALL16(stargate_jump_loss, (uint16_t)from_gate, (uint16_t)to_gate, (uint16_t)distance, (uint16_t)heaviest, bp_near(loss_at));
+  return result == GATE_JUMP_SAFE_OR_HURT && BP_LOCAL(uint16_ua, loss_at) == 0;
+}
+
+static bool has_dock(const struct Planet *planet, uint16_t player)
+{
+  uint16_t design = planet->starbase_low & PLANET_STARBASE_DESIGN_MASK;
+  uint16_t hull = FAR_AT(struct ShipDesign, player_starbase_design(player, design))->hull;
+  return FAR_AT(struct HullRecord, CALL(hull_by_number, hull))->hold != 0;
+}
+
+/* The lowest warp that takes as many years as the given one, or a lower one when the fuel does not last. */
+static int16_t saving_warp(uint32_t fleet_at, int16_t warp, int32_t distance)
+{
+  enum { LOWEST = 2, FUEL_NEEDED = 0 };
+  int32_t years = idiv32(idiv32(distance, warp), warp);
+  while (warp > LOWEST && idiv32(idiv32(distance, warp - 1), warp - 1) <= years) warp--;
+  for (; warp != 0; warp--) {
+    int32_t needs = (int32_t)CALL(fleet_range, ARG32(fleet_at), 0, (uint16_t)warp, ARG32((uint32_t)distance), FUEL_NEEDED);
+    if ((int32_t)FAR_AT(struct Fleet, fleet_at)->fuel >= needs) break;
+  }
+  return warp;
+}
+
+/* route_fleet_from_planet: send a fleet from a planet to the one that the planet routes its fleets to. It goes through stargates when that is safe,
+ * else with a warp that its fuel lasts for; where it can refuel it goes as fast as its range allows.
+ * Tag: 16:0x13f8 FUN_1078_13f8, FAR CDECL (fleet: far pointer, planet: far pointer); no result. */
 DECOMP(16, 0x13f8, route_fleet_from_planet, FAR_CDECL)
-void route_fleet_from_planet(uint32_t fleet, uint32_t planet)
+void route_fleet_from_planet(uint32_t fleet_at, uint32_t planet_at)
 {
-  FRAME_ENTER_REGS(0x26, 2);
-  uint16_t seg = FP_SEG(fleet), off = FP_OFF(fleet), pseg = FP_SEG(planet), poff = FP_OFF(planet);
-  wr16(seg, (uint16_t)(off + 0x62), 2);
-  uint32_t list = rd32(seg, (uint16_t)(off + 0x64));
-  uint16_t ls = FP_SEG(list), wp = (uint16_t)(FP_OFF(list) + 0x16);        /* waypoint 1 */
-  wr8(ls, (uint16_t)(FP_OFF(list) + 3), 2);
-  wr16(ls, (uint16_t)(wp + 6), (uint16_t)((rd16(ls, (uint16_t)(wp + 6)) & 0xfff8) | 0x0008));
-  wr16(ls, (uint16_t)(wp + 6), (uint16_t)((rd16(ls, (uint16_t)(wp + 6)) & 0xf1ff) | 0x0100));
-  uint16_t pid = rd16(pseg, (uint16_t)(poff + 0x30)) & 0x3ff;
-  wr16(ls, (uint16_t)(wp + 4), (uint16_t)(pid - 1));
-  uint32_t other = CALL(planet_by_id, (uint16_t)(pid - 1));
-  uint16_t os = FP_SEG(other), oo = FP_OFF(other);
-  wr32(ls, wp, drd32((uint16_t)((pid << 2) + 0x31b6)));
-  wr8(ls, (uint16_t)(wp + 7), (uint8_t)(rd8(ls, (uint16_t)(wp + 7)) | 0x10));
-  int16_t speed = (int16_t)CALL16(fleet_best_warp, off, seg, 0);
-  uint16_t dptr = CALL16(distance_between_places, rd16(seg, (uint16_t)(off + 8)), rd16(seg, (uint16_t)(off + 0x0a)), rd16(ls, wp), rd16(ls, (uint16_t)(wp + 2)));
-  double dist, add;
-  memcpy(&dist, LINN(dptr), 8);
-  memcpy(&add, LINN(0x2084), 8);
-  int32_t need = fp80_to_i32_ftol(fp80_add(fp80_from_f64(dist), fp80_from_f64(add)));
-  bool searched = false;      /* the block for a speed below 9 is reached only on the "same player" path */
-  if (rd16(pseg, (uint16_t)(poff + 2)) == rd16(os, (uint16_t)(oo + 2)) && (rd8(pseg, (uint16_t)(poff + 5)) & 2) != 0 &&
-      (rd8(os, (uint16_t)(oo + 5)) & 2) != 0) {
-    searched = true;
-    int16_t item_other = (int16_t)CALL16(starbase_driver_item_maybe, oo, os);
-    int16_t item_here = (int16_t)CALL16(starbase_driver_item_maybe, poff, pseg);
-    uint16_t c = 0;
-    while (c < 4 && rd32(seg, (uint16_t)(off + 0x4c + 4 * c)) == 0) c++;
-    if (c == 4 && item_other != -1 && item_here != -1) {
-      int16_t widest = 0;
-      uint32_t designs = owner_designs(rd16(seg, (uint16_t)(off + 2)));
-      for (uint16_t i = 0; i < 16; i++) {
-        if (rd16(seg, (uint16_t)(off + 0x0c + 2 * i)) == 0) continue;
-        int16_t w = (int16_t)rd16(FP_SEG(designs), (uint16_t)(FP_OFF(designs) + 0x28 + 0x8d * i));
-        if (w > widest) widest = w;
+  enum { FRAME = 38, LOSS_AT = -26, DS_NEARLY_ONE = 8324 /* a double */, RANGE_WANTED = 1, FULL_RANGE = -1 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  struct Fleet *fleet = FAR_AT(struct Fleet, fleet_at);
+  const struct Planet *planet = FAR_AT(struct Planet, planet_at);
+  fleet->waypoint_count = 2;
+  FAR_AT(struct ListHeader, fleet->waypoints)->count = 2;
+  struct Waypoint *next = FLEET_WAYPOINT(fleet->waypoints, 1);
+  uint16_t destination = (uint16_t)((planet->route_target & PLANET_ROUTE_TARGET_MASK) - 1);
+  set_task(next, WAYPOINT_TASK_ROUTE);
+  set_target(next, WAYPOINT_TARGET_PLANET, destination);
+  uint32_t other_at = CALL(planet_by_id, destination);
+  const struct Planet *other = FAR_AT(struct Planet, other_at);
+  *(uint32_ua *)&next->x = planet_position(destination);
+  next->flags |= WAYPOINT_FLAG_1000;
+  int16_t warp = CALLS(fleet_best_warp, ARG32(fleet_at), 0);
+  uint16_t length = CALL16(distance_between_places, fleet->x, fleet->y, next->x, next->y);
+  int32_t distance = fp80_to_i32_ftol(fp80_add(ds_double(length), ds_double(DS_NEARLY_ONE)));
+  if (planet->owner == other->owner && (planet->flags & other->flags & PLANET_FLAG_HAS_STARBASE) != 0) {
+    if (can_use_gates(fleet, planet_at, other_at, distance, LOSS_AT)) warp = WARP_STARGATE;
+    if (warp < SAFEST_FAST_WARP && has_dock(other, fleet->owner)) {
+      for (warp = SAFEST_FAST_WARP; warp > 0; warp--) {
+        if ((int32_t)CALL(fleet_range, ARG32(fleet_at), 0, (uint16_t)warp, ARG32(FULL_RANGE), RANGE_WANTED) >= distance) break;
       }
-      uint16_t r = CALL16(stargate_jump_loss, (uint16_t)item_here, (uint16_t)item_other, (uint16_t)need, (uint16_t)widest,
-                                                            (uint16_t)(rt_bp - 0x1a));
-      if (r == 1 && BP_LOCAL(uint16_ua, -0x1a) == 0) speed = 11;
+      set_warp(next, warp);
     }
   }
-  if (searched && speed < 9) {
-    /* the other planet's starbase design (index: the low nibble of its byte +0x2c) must have a hull entry */
-    uint32_t sbd = MK_FP(drd16((uint16_t)(rd16(seg, (uint16_t)(off + 2)) * 4 + 0x10e)), drd16((uint16_t)(rd16(seg, (uint16_t)(off + 2)) * 4 + 0x10c)));
-    uint16_t hull = rd16(FP_SEG(sbd), (uint16_t)(FP_OFF(sbd) + (uint16_t)((rd8(os, (uint16_t)(oo + 0x2c)) & 0x0f) * 0x8d)));
-    uint32_t entry = CALL(hull_by_number, hull);
-    if (rd16(FP_SEG(entry), (uint16_t)(FP_OFF(entry) + 0x34)) != 0) {
-      speed = 9;
-      for (;;) {
-        int32_t cost = (int32_t)CALL(fleet_range, off, seg, 0, (uint16_t)speed, 0xffff, 0xffff, 1);
-        if (cost >= need) break;
-        speed--;
-        if (!(speed > 0)) break;
-      }
-      set_speed_nibble(ls, (uint16_t)(wp + 6), speed);
-    }
-  }
-  if (speed < 0x0b && speed != 0) {
-    int32_t base = idiv32_at(idiv32_at(need, speed, 0x13f8), speed, 0x13f8);
-    while (speed > 2) {
-      speed--;
-      if (idiv32_at(idiv32_at(need, speed, 0x13f8), speed, 0x13f8) > base) {
-        speed++;
-        break;
-      }
-    }
-    while (speed != 0) {
-      int32_t cost = (int32_t)CALL(fleet_range, off, seg, 0, (uint16_t)speed, (uint16_t)need, (uint16_t)((uint32_t)need >> 16), 0);
-      if ((int32_t)rd32(seg, (uint16_t)(off + 0x5c)) >= cost) break;
-      speed--;
-    }
-  }
-  set_speed_nibble(ls, (uint16_t)(wp + 6), speed);
+  if (warp < WARP_STARGATE && warp != 0) warp = saving_warp(fleet_at, warp, distance);
+  set_warp(next, warp);
   FRAME_LEAVE();
-}
-
-/* 16:0x21bc MERGEFLEETSDLG (Ghidra MERGEFLEETSDLG), 656 bytes. ENTER 0x60,0; PUSH DI; PUSH SI.
- * FAR PASCAL dialog procedure (hwnd [BP+0xE], msg [BP+0xC], wParam [BP+0xA], lParam [BP+6..8]) of the dialog that
- * chooses which of DS:0x27f2 fleets to merge; their indices in the fleet table (DS:0xBA) are the words
- * of the array DS:0x53a0 points to, and the list box 0x51 holds one line per fleet. WM_ERASEBKGND fills the
- * background; WM_CTLCOLOR leaves the list box alone and gives the others the dialog colour; WM_INITDIALOG
- * fills the list box with the fleet names (7:0x1a70 of the id, with DS:0x18ba appended for a fleet of
- * more than one waypoint) and selects the line of the current fleet (its id is DS:0x4b8c), or every line when
- * exactly two fleets were chosen; WM_COMMAND: OK / Cancel (1, 2) store 0xffff for every line left unselected
- * and end the dialog (OK asks 31:0xab72 first when bit 3 of DS:0x791 is set), 0x7f8 / 0x7f9 select / clear
- * all lines, 0x76 is help. Returns 1 for what it handled. */
-DECOMP(16, 0x21bc, MERGEFLEETSDLG, FAR_PASCAL)
-uint16_t MERGEFLEETSDLG(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lParam)
-{
-  FRAME_ENTER_REGS(0x60, 2);
-  uint16_t ret = 0;
-  if (msg == 0x0014) { /* WM_ERASEBKGND */
-    ret = dlg_erase(hwnd, wParam, -0x0e);
-  } else if (msg == 0x0019) { /* WM_CTLCOLOR */
-    if (GetDlgItem(hwnd, 0x51) != (uint16_t)lParam) {
-      (void)SetBkColor(wParam, drd32(0x253a));
-      ret = drd16(0x0010);
-    }
-  } else if (msg == 0x0110) { /* WM_INITDIALOG */
-    CALL(window_place, hwnd, 0x18b6, 1);
-    for (uint16_t i = 0; (int16_t)i < (int16_t)drd16(0x27f2); i++) {
-      uint16_t index = drd16((uint16_t)(drd16(0x53a0) + 2 * i));
-      uint32_t fleet = MK_FP(rd16(drd16(0x00bc), (uint16_t)(drd16(0x00ba) + 4 * index + 2)), rd16(drd16(0x00bc), (uint16_t)(drd16(0x00ba) + 4 * index)));
-      uint16_t name = CALL16(fleet_description, rd16(FP_SEG(fleet), FP_OFF(fleet)));
-      uint16_t len = ds_strlen(name);
-      for (uint16_t k = 0; k <= len; k++) BP_LOCAL(uint8_t, -0x5e + k) = drd8((uint16_t)(name + k));
-      if ((int16_t)rd16(FP_SEG(fleet), (uint16_t)(FP_OFF(fleet) + 0x62)) > 1) {
-        uint16_t tail = ds_strlen(0x18ba);
-        for (uint16_t k = 0; k <= tail; k++) BP_LOCAL(uint8_t, -0x5e + len + k) = drd8((uint16_t)(0x18ba + k));
-      }
-      (void)SendMessage(GetDlgItem(hwnd, 0x51), 0x0401, 0, bpfp(-0x5e));
-      uint16_t selected = (drd16(0x27f2) == 2 || rd16(FP_SEG(fleet), FP_OFF(fleet)) == drd16(0x4b8c)) ? 1 : 0;
-      (void)SendMessage(GetDlgItem(hwnd, 0x51), 0x0406, selected, (uint32_t)(int32_t)(int16_t)i);
-    }
-    if ((drd8(0x0791) & 8) != 0) CALL(next_tutorial_step);
-    ret = 1;
-  } else if (msg == 0x0111) { /* WM_COMMAND */
-    if (wParam == 1 || wParam == 2) {
-      for (uint16_t i = 0; (int16_t)drd16(0x27f2) > (int16_t)i; i++) {
-        if (SendMessage(GetDlgItem(hwnd, 0x51), 0x0408, i, 0) == 0) dwr16((uint16_t)(drd16(0x53a0) + 2 * i), 0xffff);
-      }
-      bool done = false;
-      if (wParam == 1 && (drd8(0x0791) & 8) != 0 && CALL16(tutorial_allows_merge) == 0) done = true;
-      if (!done) {
-        CALL(window_place, hwnd, 0x18b6, 0);
-        (void)EndDialog(hwnd, wParam == 1 ? 1 : 0);
-      }
-      ret = 1;
-    } else if (wParam == 0x76) {
-      (void)WinHelp(hwnd, dsfp(drd16(0x010a)), 1, 0x00000453);
-      ret = 1;
-    } else if (wParam == 0x7f8 || wParam == 0x7f9) {
-      for (uint16_t i = 0; (int16_t)i < (int16_t)drd16(0x27f2); i++)
-        (void)SendMessage(GetDlgItem(hwnd, 0x51), 0x0406, wParam == 0x7f8 ? 1 : 0, (uint32_t)(int32_t)(int16_t)i);
-      ret = 1;
-    }
-  }
-  FRAME_LEAVE();
-  return ret;
 }

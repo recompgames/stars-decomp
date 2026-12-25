@@ -402,7 +402,7 @@ static void delete_plan(uint16_t window)
 /* The name of a copy: "Name (2)", "Name (3)" and so on, but after 9 comes 0. A name without room stays as it is. */
 static void number_name(void)
 {
-  enum { LONGEST = 27, DS_CHARACTER_CLASSES = 6485, IS_DIGIT = 4, DS_COPY_MARK = 3548 /* " (2)" */, MARK_SIZE = 5 };
+  enum { LONGEST = 27, IS_DIGIT = 4, DS_COPY_MARK = 3548 /* " (2)" */, MARK_SIZE = 5 };
   uint16_t end = (uint16_t)(edited_name() + strlen(LINN(edited_name())));
   if (end - edited_name() > LONGEST) return;
   uint8_t *digit = &NEAR_AT(uint8_t, end - 2);
@@ -1243,7 +1243,7 @@ void restore_token_shields(uint32_t token_at)
   FRAME_ENTER_REGS(FRAME, 1);
   struct BattleToken *token = FAR_AT(struct BattleToken, token_at);
   uint32_t design = CALL(token_design, ARG32(token_at));
-  int32_t full = (int32_t)CALL(design_shield_strength_maybe, ARG32(design), token->owner);
+  int32_t full = (int32_t)CALL(design_shield_strength, ARG32(design), token->owner);
   if (token->shields != 0) {
     int32_t shields = add32(idiv32(full, PART), token->shields);
     token->shields = (uint16_t)(shields > full ? full : shields);
@@ -1388,7 +1388,7 @@ void set_token_weapons(uint32_t token_at, uint16_t dampener_at, uint16_t initiat
   struct BattleToken *token = FAR_AT(struct BattleToken, token_at);
   uint32_t design_at = CALL(token_design, ARG32(token_at));
   const struct ShipDesign *design = FAR_AT(struct ShipDesign, design_at);
-  uint32_t shields = CALL(design_shield_strength_maybe, ARG32(design_at), token->owner);
+  uint32_t shields = CALL(design_shield_strength, ARG32(design_at), token->owner);
   for (uint16_t n = 0; n < design->slot_count; n++) {
     struct DesignSlot slot = design->slots[n];
     if ((slot.category & MATTERS) == 0 || slot.count == 0) continue;
@@ -3305,7 +3305,7 @@ void bomb_planets(void)
     const struct Planet *planet = FAR_AT(struct Planet, planet_at);
     if (planet->owner == fleet->owner || planet->owner == OWNER_NONE) continue;
     if (CALL16(plan_attacks_player, ARG32(fleet_at), planet->owner) == 0 || (planet->flags & PLANET_FLAG_HAS_STARBASE) != 0) continue;
-    if (CALL16(fleet_group_combat_tally_maybe, ARG32(fleet_at), bp_near(NORMAL_AT), bp_near(LEAST_AT), bp_near(SMART_AT), bp_near(INSTALLATIONS_AT),
+    if (CALL16(fleet_bombs, ARG32(fleet_at), bp_near(NORMAL_AT), bp_near(LEAST_AT), bp_near(SMART_AT), bp_near(INSTALLATIONS_AT),
                bp_near(RETRO_AT), bp_near(MANY_AT)) != 0)
       bomb_planet(fleet_at, planet_at);
   }

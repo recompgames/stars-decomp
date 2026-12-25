@@ -58,7 +58,7 @@ static void new_queue(unsigned n, unsigned entries, unsigned spare)
   uint32_t queue = rt_call_orig(12, 0x0568, FAR_CDECL, 3, 4, entries + spare, 0);
   CHECK(queue != 0);
   for (unsigned k = 0; k < entries; k++) PROD_QUEUE_ENTRY(queue, k) = some_entry();
-  FAR_AT(struct ProdQueueHdr, queue)->count = (uint8_t)entries;
+  FAR_AT(struct ListHeader, queue)->count = (uint8_t)entries;
   planet(n)->queue = queue;
 }
 static void stir_planet(unsigned n)

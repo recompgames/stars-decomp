@@ -69,7 +69,6 @@ static inline int16_t planet_x(uint16_t id) { return (int16_t)planet_position(id
 static inline int16_t planet_y(uint16_t id) { return (int16_t)(planet_position(id) >> 16); }
 
 /* DS:0x4b7c, the selected place, a NearestHit. */
-enum { DS_SELECTED_PLACE = 19324 };
 typedef double __attribute__((aligned(1))) DoubleUA;
 
 static inline struct MapObject *map_object_number(uint16_t n) { return map_object_at((uint16_t)(g_map_objects + (uint16_t)(n * sizeof(struct MapObject)))); }
@@ -793,7 +792,7 @@ static uint16_t add_scan_circles(const struct MapView *view, bool penetrating_pa
     uint32_t fleet_at = fleet_table_entry((uint16_t)i);
     if (fleet_at == 0) break;
     if (fleet_at_far(fleet_at)->owner != g_current_player) continue;
-    int16_t range = CALLS(fleet_ratings_slow_maybe, ARG32(fleet_at), bp_near(MAP_PEN_RANGE_AT), 0, 0);
+    int16_t range = CALLS(fleet_scanner_ranges_slow, ARG32(fleet_at), bp_near(MAP_PEN_RANGE_AT), 0, 0);
     int16_t penetrating = BP_LOCAL(int16_ua, MAP_PEN_RANGE_AT);
     if (!penetrating_pass) {
       if (penetrating > 0) found |= FOUND_FLEET_PENETRATION;
@@ -1128,7 +1127,7 @@ static void select_name_font(uint16_t dc) {
 static void draw_planet_name(const struct MapView *view, uint16_t id, int16_t x, int16_t y) {
   enum { BELOW = 5 };
   uint16_t dc = view->dc;
-  CALL(table_string_text, id);
+  CALL(planet_name_text, id);
   if ((g_view_flags & VIEW_OWNER_COLORS) != 0) {
     uint32_t planet = CALL(planet_by_id, id);
     if (planet != 0 && FAR_AT(struct Planet, planet)->owner != OWNER_NONE) {
@@ -1208,7 +1207,7 @@ static struct Orbitals orbitals_of(uint32_t planet_at) {
   uint16_t design_off = (uint16_t)(FP_OFF(designs) + (uint16_t)(number * sizeof(struct ShipDesign)));
   if (FAR_REC(struct ShipDesign, FP_SEG(designs), design_off)->hull == ORBITAL_FORT_HULL) orbitals.starbase = 2;
   orbitals.driver = CALLS(planet_mass_driver_warp, ARG32(planet_at), 0) > 0;
-  orbitals.gate = CALL16(starbase_driver_item_maybe, ARG32(planet_at)) != NO_GATE;
+  orbitals.gate = CALL16(planet_stargate, ARG32(planet_at)) != NO_GATE;
   return orbitals;
 }
 
@@ -2178,7 +2177,7 @@ static bool write_status_name(const struct StatusSubject *subject, uint16_t kind
   if (subject != NULL && subject->text != 0) {
     copy_value(ds_far(subject->text));
   } else if ((kinds & NEAREST_PLANETS) != 0) {
-    CALL(table_string_text, subject != NULL ? subject->id : g_selected_planet);
+    CALL(planet_name_text, subject != NULL ? subject->id : g_selected_planet);
   } else if ((kinds & NEAREST_FLEETS) != 0) {
     CALL(fleet_description, subject != NULL ? subject->id : fleet_at_far(fleet_table_entry(g_selected_fleet))->id);
   } else if ((kinds & NEAREST_MAP_OBJECTS) != 0) {
@@ -2641,7 +2640,7 @@ uint16_t cycle_selection_at_place(uint16_t hit_at, uint16_t own_only)
 
 static uint32_t waypoint_at(uint16_t n) {
   uint32_t list = NEAR_AT(uint32_ua, DS_CURSOR_WAYPOINTS);
-  return MK_FP(FP_SEG(list), (uint16_t)(FP_OFF(list) + sizeof(struct WaypointListHdr) + n * sizeof(struct Waypoint)));
+  return MK_FP(FP_SEG(list), (uint16_t)(FP_OFF(list) + sizeof(struct ListHeader) + n * sizeof(struct Waypoint)));
 }
 static struct Waypoint *waypoint_far(uint32_t at) { return FAR_AT(struct Waypoint, at); }
 static uint32_ua *waypoint_xy(uint32_t at) { return FAR_AT(uint32_ua, at); }
@@ -2750,7 +2749,7 @@ uint16_t waypoint_optimal_warp(uint32_t fleet_at, uint32_t at)
   const struct Fleet *fleet = fleet_at_far(fleet_at);
   int16_t number = (int16_t)(fleet->waypoint_count - 1);
   uint32_t list = fleet->waypoints;
-  while (number >= 0 && MK_FP(FP_SEG(list), (uint16_t)(FP_OFF(list) + sizeof(struct WaypointListHdr) + number * (int16_t)sizeof(struct Waypoint))) != at)
+  while (number >= 0 && MK_FP(FP_SEG(list), (uint16_t)(FP_OFF(list) + sizeof(struct ListHeader) + number * (int16_t)sizeof(struct Waypoint))) != at)
     number--;
   if (number <= 0) {
     FRAME_LEAVE();
@@ -2779,7 +2778,7 @@ uint16_t waypoint_optimal_warp(uint32_t fleet_at, uint32_t at)
     years = years_at_warp(distance, warp);
     while (warp > 2 && years_at_warp(distance, (int16_t)(warp - 1)) == years) warp--;
   }
-  if (years > 1 && CALL16(stargate_jump_check_maybe, ARG32(fleet_at), ARG32(*waypoint_xy(before_at)), ARG32(*waypoint_xy(at))) == 1)
+  if (years > 1 && CALL16(check_stargate_jump, ARG32(fleet_at), ARG32(*waypoint_xy(before_at)), ARG32(*waypoint_xy(at))) == 1)
     warp = STARGATE_WARP;
   FRAME_LEAVE();
   return (uint16_t)(warp > STARGATE_WARP ? FASTEST : warp);
@@ -2796,7 +2795,7 @@ static bool is_far_from(int16_t dx, int16_t dy) {
 static uint32_t insert_waypoint(void) {
   enum { ROOM_FOR_MORE = 3, SIZE = sizeof(struct Waypoint) };
   uint32_t list = NEAR_AT(uint32_ua, DS_CURSOR_WAYPOINTS);
-  uint16_t capacity = FAR_AT(struct WaypointListHdr, list)->capacity;
+  uint16_t capacity = FAR_AT(struct ListHeader, list)->capacity;
   if (capacity == g_waypoint_count_maybe) {
     list = CALL(typed_array_resize, ARG32(list), (uint16_t)(capacity + ROOM_FOR_MORE));
     NEAR_AT(uint32_ua, DS_CURSOR_WAYPOINTS) = list;
@@ -2865,7 +2864,7 @@ uint16_t add_waypoint_at(int16_t x, int16_t y, uint16_t hit_at)
   waypoint_far(added)->target_id = hit->first_kind != 0 ? hit_id(hit) : (uint16_t)dy;
   set_waypoint_target_kind(added, hit->first_kind);
   g_waypoint_count_maybe++;
-  FAR_AT(struct WaypointListHdr, NEAR_AT(uint32_ua, DS_CURSOR_WAYPOINTS))->count++;
+  FAR_AT(struct ListHeader, NEAR_AT(uint32_ua, DS_CURSOR_WAYPOINTS))->count++;
   uint16_t warp = CALL16(waypoint_optimal_warp, ARG32(ds_far(DS_CURRENT_FLEET)), ARG32(added));
   set_waypoint_warp(added, warp);
   hit->first_kind = NEAREST_WAYPOINTS;

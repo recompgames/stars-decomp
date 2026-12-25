@@ -95,10 +95,10 @@ static void set_bits16(uint16_ua *word, uint16_t mask, uint16_t bits) { *word = 
 
 /* ---- The production queue --------------------------------------------------------------------------------------------------------------- */
 
-static struct ProdQueueHdr *queue_of(uint32_t planet) { return FAR_AT(struct ProdQueueHdr, planet_at(planet)->queue); }
+static struct ListHeader *queue_of(uint32_t planet) { return FAR_AT(struct ListHeader, planet_at(planet)->queue); }
 static uint32_t entry_address(uint32_t queue, uint16_t n)
 {
-  return MK_FP(FP_SEG(queue), (uint16_t)(FP_OFF(queue) + sizeof(struct ProdQueueHdr) + n * sizeof(uint32_t)));
+  return MK_FP(FP_SEG(queue), (uint16_t)(FP_OFF(queue) + sizeof(struct ListHeader) + n * sizeof(uint32_t)));
 }
 static uint32_ua *queue_entry(uint32_t planet, uint16_t n) { return FAR_AT(uint32_ua, entry_address(planet_at(planet)->queue, n)); }
 static uint16_t entry_percent(uint32_t entry) { return (uint16_t)(entry >> PROD_PERCENT_SHIFT & PROD_PERCENT_MASK); }
@@ -477,7 +477,7 @@ static uint16_t design_in_text(uint16_t player, uint16_t n) { return (uint16_t)(
 
 static bool can_build(uint16_t player, uint32_t design)
 {
-  return (FAR_AT(struct ShipDesign, design)->flags & DESIGN_FLAG_FREE) == 0 && CALL16(design_usable_by_player_maybe, ARG32(design), player) != 0;
+  return (FAR_AT(struct ShipDesign, design)->flags & DESIGN_FLAG_FREE) == 0 && CALL16(design_usable_by_player, ARG32(design), player) != 0;
 }
 
 enum { DRIVER_SPEED_AT = -16 }; /* deliver_production's local for the second result of planet_mass_driver_warp */
@@ -1018,7 +1018,7 @@ static void set_default_queue(uint16_t owner)
     PROD_QUEUE_ENTRY(planet->queue, used) = prod_entry(item, order >> QUANTITY_SHIFT, PROD_CLASS_PLANET);
     used++;
   }
-  FAR_AT(struct ProdQueueHdr, planet->queue)->count = (uint8_t)used;
+  FAR_AT(struct ListHeader, planet->queue)->count = (uint8_t)used;
   planet_at(CALL(planet_by_id, planet->id))->queue = planet->queue;
 }
 
@@ -1726,7 +1726,7 @@ void update_scores(void)
   g_ui_flags_c_maybe &= (uint8_t)~GAME_IS_WON;
   for (uint16_t player = 0; (int16_t)player < (int16_t)g_player_count; player++) {
     struct ScoreRecord *record = score_record(player);
-    all.score[player] = (int32_t)CALL(player_score_maybe, player, bp_near(PARTS_AT));
+    all.score[player] = (int32_t)CALL(player_score, player, bp_near(PARTS_AT));
     memcpy(&record->score, LIN(bp_far(PARTS_AT)), PARTS_SIZE);
     set_bits16((uint16_ua *)&record->id_flags, SCORE_ID_MASK, player);
     record->id_flags = (uint16_t)((record->id_flags | SCORE_VALID) & ~SCORE_MET_MASK);

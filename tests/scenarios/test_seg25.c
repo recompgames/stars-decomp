@@ -91,7 +91,7 @@ static void order_ships(unsigned design, bool begun)
   struct Planet *p = (struct Planet *)live_planet(0);
   for (unsigned k = 0; k < DS_W(DS_PLANET_COUNT); k++)
     if (((struct Planet *)live_planet(k))->owner == 0) p = (struct Planet *)live_planet(k);
-  struct ProdQueueHdr *q = LIN(queue);
+  struct ListHeader *q = LIN(queue);
   q->capacity = 20;
   q->count = 2; /* the second entry keeps the queue from being freed: its block is not one of the game's */
   ((uint32_ua *)(q + 1))[0] = 4u << 16 | design << 10 | (begun ? 5u << 20 : 0) | (1 + rn(3));
@@ -920,12 +920,12 @@ static void queues(void)
   struct Planet *planet = (struct Planet *)live_planet(k);
   uint32_t at = DS_D(0xb6) + k * (uint32_t)sizeof *planet, queue = rt_call_orig(12, 0x0568, FAR_CDECL, 3, 4, 20, 3);
   planet->queue = queue;
-  *(struct ProdQueueHdr *)LIN(queue) = (struct ProdQueueHdr){{4, ((const uint8_t *)LIN(queue))[1]}, 20, 1};
+  *(struct ListHeader *)LIN(queue) = (struct ListHeader){4, ((const uint8_t *)LIN(queue))[1], 20, 1};
   (void)rt_call_orig(9, 0x2a74, FAR_CDECL, 2, 1, planet->id);
   uint16_t shown_planet = DS_W(0x4c08);
   for (unsigned i = 0; i < 100; i++) {
     unsigned count = i % 10 == 9 ? 0 : 1 + rn(8);
-    ((struct ProdQueueHdr *)LIN(queue))->count = (uint8_t)count;
+    ((struct ListHeader *)LIN(queue))->count = (uint8_t)count;
     for (unsigned n = 0; n < count; n++) {
       unsigned kind = i % 10 == 4 ? 0 : rn(4); /* 0: only what is dropped */
       static const uint8_t others[] = {7, 8, 9, 11, 12, 13}; /* there is no planet item 10: what it costs is whatever was on the stack */

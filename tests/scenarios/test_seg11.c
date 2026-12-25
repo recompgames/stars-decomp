@@ -575,7 +575,7 @@ enum {
 static uint32_t the_fleet(void) { return MK_FP(MEM_SEL_DGROUP, PANE_FLEET); }
 static uint32_t waypoint_ref(unsigned n) { return MK_FP(DS_W(WP_LIST + 2), (uint16_t)(DS_W(WP_LIST) + 4 + n * sizeof(struct Waypoint))); }
 static struct Waypoint *waypoint(unsigned n) { return LIN(waypoint_ref(n)); }
-static unsigned capacity(void) { return ((struct WaypointListHdr *)LIN(DS_D(WP_LIST)))->capacity; }
+static unsigned capacity(void) { return ((struct ListHeader *)LIN(DS_D(WP_LIST)))->capacity; }
 
 /* Every WM_SIZE posts a command that sets the scroll ranges again. At some sizes that shows and hides the scroll bars for ever, so no
  * such command may wait for the message loop of a dialog. */
@@ -704,7 +704,7 @@ static void select_own_fleet(unsigned count)
   }
   if (count > most) count = most;
   DS_W(WP_COUNT) = (uint16_t)count;
-  ((struct WaypointListHdr *)LIN(DS_D(WP_LIST)))->count = (uint8_t)count;
+  ((struct ListHeader *)LIN(DS_D(WP_LIST)))->count = (uint8_t)count;
   DS_W(SELECTED_WAYPOINT) = 0;
   (void)rt_call_orig(7, 0x153e, FAR_CDECL, 2, 0xffff, PANE_FLEET);
 }
@@ -828,7 +828,7 @@ static void waypoints(void)
     tidy_ships();
     ring_fleets();
     select_own_fleet(i % 5 == 0 ? 1 : 1 + rn(6));
-    if (i % 4 == 3) DS_W(WP_COUNT) = (uint16_t)capacity(), ((struct WaypointListHdr *)LIN(DS_D(WP_LIST)))->count = (uint8_t)capacity();
+    if (i % 4 == 3) DS_W(WP_COUNT) = (uint16_t)capacity(), ((struct ListHeader *)LIN(DS_D(WP_LIST)))->count = (uint8_t)capacity();
     DS_W(SELECTED_WAYPOINT) = (uint16_t)rn(DS_W(WP_COUNT));
     struct Waypoint *w = waypoint(DS_W(SELECTED_WAYPOINT));
     if (i % 6 == 5) w->flags = (uint16_t)((w->flags & ~15u) | 6), w->cargo_orders[0] = (uint16_t)(rn(4) ? 5 : 2);

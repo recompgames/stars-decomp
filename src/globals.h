@@ -464,9 +464,10 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_zip_production_text_y (*(uint16_t *)LINN(0x0d08))
 /* the research percent in the open Research dialog (seg27.c), 0xffff while it is closed; 31:0x663a tests that */
 #define g_research_percent_edited (*(uint16_t *)LINN(0x0d0a))
-#define g_DAT_1110_0d10 (*(uint16_t *)LINN(0x0d10))
-/* seg06.c MESSAGEWNDPROC: set to 1 before posting command 0x100 to the main window */
-#define g_tech_pending_flag_maybe (*(uint16_t *)LINN(0x0d3e))
+/* 27:0x06ba: the y of the lines "Your race has Generalized Research" and so on in the research dialog, -1 = there are none; 27:0x134c looks for a click there */
+#define g_research_notes_top (*(uint16_t *)LINN(0x0d10))
+/* 1 = the technology browser starts with the item that is in DS:0x252a (27:0x1604) */
+#define g_browser_shows_item (*(uint16_t *)LINN(0x0d3e))
 #define g_DAT_1110_0d74 (*(uint32_t *)LINN(0x0d74))
 #define g_DAT_1110_0d78 (*(uint32_t *)LINN(0x0d78))
 /* first segment of heap 11 (DS_HEAP_HEADS[11]), which holds the recordings of the battles: 14:0x27d4 and 29:0x01c2 walk it */
@@ -1017,7 +1018,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_style2_height (*(uint16_t *)LINN(0x265c))
 /* seg01.c ini Style2Height2 (key 0xaa, default 0xc0); seg04.c layout_panels */
 #define g_style2_height2 (*(uint16_t *)LINN(0x265e))
-#define g_DAT_1110_2660 (*(uint16_t *)LINN(0x2660))
+/* 27:0x0000: the width of the six fields in the research dialog */
+#define g_research_radio_width (*(uint16_t *)LINN(0x2660))
 /* 29:0x0000: far pointer behind the battle recording in the viewer */
 #define g_battle_end (*(uint32_ua *)LINN(0x2662))
 /* seg01.c LoadAccelerators(0x74) -> DS:0x2666; seg03.c message loop */
@@ -1030,7 +1032,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_frame_height (*(uint16_t *)LINN(0x266e))
 /* seg01.c cursors table: resource 0x102; seg04.c hit_test_dividers returns it on the vertical bar only */
 #define g_cursor_divider_vertical (*(uint16_t *)LINN(0x2670))
-#define g_DAT_1110_2672 (*(uint16_t *)LINN(0x2672))
+/* 27:0x0000: the width of the right half of the research dialog, of its pop-up text too */
+#define g_research_right_width (*(uint16_t *)LINN(0x2672))
 /* the width the combobox of the fleets was given last; 9:0x2586 */
 #define g_fleets_combo_width (*(uint16_t *)LINN(0x2674))
 /* seg01.c fn_01_08a4: cell_height of the font DS:0x2938 */
@@ -1057,7 +1060,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_map_object_pictures (*(uint16_t *)LINN(0x26ae))
 /* 1:0x0000 creates it (yellow), 3:0x0766 releases it; no other use */
 #define g_brush_yellow_unused (*(uint16_t *)LINN(0x26b0))
-#define g_DAT_1110_26b2 (*(uint32_ua *)LINN(0x26b2))
+/* the resources that the player will spend on research next year at the percentage that is shown (27:0x492e) */
+#define g_research_budget (*(uint32_ua *)LINN(0x26b2))
 /* seg25.c SLOTDLG: the first bytes of the ShipDesign that is being edited or stands for a bare hull */
 #define g_edited_design (*(uint32_ua *)LINN(0x26b6))
 #define g_DAT_1110_26ba (*(uint16_t *)LINN(0x26ba))
@@ -1090,7 +1094,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_color_brush_uses ((uint8_t *)LINN(0x2792))
 /* seg01.c procs table: MakeProcInstance of 10:0x674e FAKEEDITPROC (docs/functions.csv); freed by seg03.c release_all_resources */
 #define g_fake_edit_proc_instance (*(uint32_ua *)LINN(0x27b2))
-#define g_DAT_1110_27b6 (*(uint32_ua *)LINN(0x27b6))
+/* 27:0x0000: the resources that all planets of the player make in a year */
+#define g_all_planets_resources (*(uint32_ua *)LINN(0x27b6))
 /* 10:0x4196: near pointer to the buttons and gauges of the transfer dialog */
 #define g_cargo_spots (*(uint16_t *)LINN(0x27ba))
 /* seg01.c procs table: MakeProcInstance of 13:0x14bc FAKECOMBOPROC; seg13.c TBWNDPROC subclasses the zoom combo box (DS:0x18be) with it */
@@ -1147,7 +1152,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_bitmap_msg_icons_mask (*(uint16_t *)LINN(0x2884))
 /* 29:0x053e: the number of the step that the viewer shows, -1 before the first */
 #define g_battle_phase (*(int16_t *)LINN(0x2886))
-#define g_DAT_1110_2888 (*(uint16_t *)LINN(0x2888))
+/* 27:0x06ba: the length of the list of coming items in the research dialog (DS:0x4c52, at most 8) */
+#define g_research_item_count (*(uint16_t *)LINN(0x2888))
 /* seg01.c fn_01_08a4: GetTextExtent of 8 characters at DS:0x74a with font DS:0x292e */
 #define g_text_width_8_chars (*(uint16_t *)LINN(0x288a))
 /* 8:0xa4ae: the colour of each brush of the table */
@@ -1563,8 +1569,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_DAT_1110_4dcb (*(uint8_t *)LINN(0x4dcb))
 #define g_DAT_1110_4dcc (*(uint16_t *)LINN(0x4dcc))
 #define g_DAT_1110_4dd0 (*(uint16_t *)LINN(0x4dd0))
-/* 26:0x2d26 the preset that the ZIP production dialog shows, 0 to 3; the research dialog (segment 27) keeps its selected field here */
-#define g_zip_selected_preset (*(uint16_t *)LINN(0x51b2))
+/* 16:0x0000: the zip order set that is shown; 27:0x0000: the field of research that is shown */
+#define g_dialog_choice (*(uint16_t *)LINN(0x51b2))
 /* 28 the race wizard edits this player record of 192 bytes; 1:0x0000 fills it with the standard race of DS:0x0de2 */
 #define g_race_edited (*(uint32_t *)LINN(0x51b4))
 #define g_DAT_1110_51b8 (*(uint32_t *)LINN(0x51b8))
@@ -1603,7 +1609,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_filter_enemy_classes (*(uint16_t *)LINN(0x538e))
 /* seg03.c credits WM_INITDIALOG/WM_TIMER: DS:0x5390 pixel offset */
 #define g_credits_pixel_offset (*(uint16_t *)LINN(0x5390))
-#define g_DAT_1110_5392 (*(uint16_t *)LINN(0x5392))
+/* the states of the ten starbase designs of a computer player of kind 5 (DESIGN_* of src/seg18.c): a near pointer into the frame of 20:0x0000, read by 18:0x573e */
+#define g_ai5_starbase_states (*(uint16_t *)LINN(0x5392))
 /* seg03.c 3:file load: the end of the loaded text in DS:0x5394/0x5396 */
 #define g_file_text_end (*(uint16_t *)LINN(0x5394))
 /* seg03.c read_batch_file_name: the end of the loaded text is DS:0x5394 (offset) / DS:0x5396 (segment) */
@@ -1628,7 +1635,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_edited_battle_plan ((uint8_t *)LINN(0x53b8))
 /* width of the captions to the left of the score sheets: 32:0x0d70 */
 #define g_score_captions_width (*(uint16_t *)LINN(0x53dc))
-#define g_DAT_1110_53de (*(uint16_t *)LINN(0x53de))
+/* 27:0x0000: the width of the labels in the right half of the research dialog */
+#define g_research_label_width (*(uint16_t *)LINN(0x53de))
 /* 6:0x0000 creates it with "Everybody" and the names of the players */
 #define g_hwnd_msg_recipient_combo (*(uint16_t *)LINN(0x53e0))
 /* seg04.c 10000 ms timer with procedure DS:0x53e2 */
@@ -1737,8 +1745,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_designer_view (*(uint16_t *)LINN(0x564a))
 /* 8:0xb6b6: volume labels, their dates and the sizes of the hard disks C: and D: */
 #define g_computer_id ((uint8_t *)LINN(0x564c))
-/* seg06.c MESSAGEWNDPROC: InvalidateRect(DS:0x5658) when the dialog DS:0x14e exists */
-#define g_hwnd_modeless_list_maybe (*(uint16_t *)LINN(0x5658))
+/* the window with the item in the technology browser (27:0x1604) */
+#define g_browser_panel (*(uint16_t *)LINN(0x5658))
 /* seg01.c load_res(0x85); seg05.c paint_info_panel: 32 x 32 sprites chosen by the owner icon number (player row byte >> 3) as (icon & 7) columns by (icon >> 3) rows */
 #define g_player_icon_sprites (*(uint16_t *)LINN(0x565a))
 /* 25:0x2ed6, 29:0x084e (VCRDLG): the index of the token that the battle viewer has selected, -1 = none */
@@ -1826,9 +1834,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_battle_salvage (*(uint32_ua *)LINN(0x5a3e))
 /* 1:init CreatePen 0xff0000 */
 #define g_pen_blue (*(uint16_t *)LINN(0x5a42))
-/* seg13.c TOOLTIPWNDPROC: DS:0x5a44 + 10000 compared with the tick to destroy the tooltip */
-#define g_tooltip_last_move_tick (*(uint16_t *)LINN(0x5a44))
-#define g_DAT_1110_5a46 (*(uint16_t *)LINN(0x5a46))
+/* 13:0x1224: GetTickCount when the tooltip was shown, a dword */
+#define g_tooltip_last_move_tick (*(uint32_t *)LINN(0x5a44))
 /* the three OrdDD comboboxes 9:0x0000 creates; the first holds the tasks of a waypoint */
 #define g_order_combos ((uint16_t *)LINN(0x5a48))
 /* seg01.c load_res(0xb2); seg03.c 3:0x054c patches its colour at offset 0x41c; seg13.c 13:0x05a4 toolbar_paint_button blits the glyph strip (item * 0x18 wide cells) from it */
@@ -1847,7 +1854,8 @@ typedef uint32_t uint32_ua __attribute__((aligned(1)));
 #define g_landing_count (*(uint16_t *)LINN(0x5a5a))
 /* seg01.c brushes1: colour 0xff0000 (blue) stored in DS:0x5a5c; seg04.c paint_host_player_list */
 #define g_brush_blue (*(uint16_t *)LINN(0x5a5c))
-#define g_DAT_1110_5a5e (*(uint16_t *)LINN(0x5a5e))
+/* 27:0x0000: where the right half of the research dialog starts */
+#define g_research_right_x (*(uint16_t *)LINN(0x5a5e))
 /* 1:0x0000 a dotted gray pen; only 3:0x0766 releases it */
 #define g_pen_gray_dotted (*(uint16_t *)LINN(0x5a60))
 /* 26:0x0100 near pointer to the items that can be added to the production queue (dword entries, quantity 1023 = no limit) */

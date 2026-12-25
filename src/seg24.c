@@ -162,7 +162,7 @@ enum {
   PLAYER_ROW_SIZE = 0xc0,      /* sizeof(struct Player) */
   RACE_VALUE_NO_FACTORIES = 8, /* attribute PLAYER_ATTR_RACE == 8: the race can build no factories / mines the normal way */
   GAME_FLAG_BOTH_BUTTONS_MASK = 0xc0, /* DS:0x0791 bits 6 and 7 */
-  UI_FLAG_POPUP_REFRESH = 0x08,       /* DS:0x0791 bit 3: closing the pop-up asks the main window to repaint */
+  UI_FLAG_POPUP_REFRESH = 0x08,       /* DS:0x0791 bit 3: the tutorial runs: closing the pop-up is one of its steps */
   FRAME_FLAG_REPAINT = 0x04,          /* DS:0x53f1 bit 2 */
   AMPERSAND = 0x26,
   SM_CXSCREEN = 0,
@@ -256,7 +256,7 @@ static inline void draw_text_right_aligned(uint16_t hdc, int16_t x, int16_t y, u
   CALL(draw_text_right, hdc, (uint16_t)x, (uint16_t)y, str, len, field_width);
 }
 /* 7:0x1cce: the name of the planet with that id (a near pointer to a DS buffer). */
-static inline uint16_t planet_name(uint16_t id) { return CALL16(table_string_text, id); }
+static inline uint16_t planet_name(uint16_t id) { return CALL16(planet_name_text, id); }
 /* 9:0x3e72: the text of an environment value (axis, value), for instance "35C". */
 /* 28:0x21ee: the attribute `index` of the player record at DS offset row. */
 static inline uint16_t player_attribute(uint16_t row, uint16_t index) { return CALL16(race_attribute, row, index); }
@@ -282,9 +282,8 @@ static inline int16_t planet_habitability(uint16_t off, uint16_t seg, uint16_t p
 /* 25:0x185e / 25:0x2ed6: draw the picture and the details of a ship design into the rectangle at the near pointer. */
 static inline void draw_design_picture(uint16_t hwnd, uint16_t hdc, uint16_t rect) { CALL(draw_design_layout, hwnd, hdc, rect, 0xffff); }
 static inline void draw_design_details(uint16_t hwnd, uint16_t hdc, uint16_t rect) { CALL(draw_design_numbers, hwnd, hdc, 0xffff, rect); }
-/* 25:0x450c: prepares the design panel for the record DS:0x53e6. 31:0x61b0: refreshes the main window. */
+/* 25:0x450c: prepares the design panel for the record DS:0x53e6. 31:0x61b0: goes on with the tutorial. */
 static inline void prepare_design_panel(void) { CALL(place_design_slots); }
-static inline void refresh_main_window(void) { CALL(next_tutorial_step); }
 
 /* The functions of this segment and of segment 27 that mirror a frame, reached through rt_call_far. */
 enum {
@@ -326,7 +325,7 @@ static inline uint32_t layout_result_below(uint16_t width, uint16_t y) {
  * for the other kinds the default procedure.
  * WM_LBUTTONUP (0x202) and WM_RBUTTONUP (0x205): closes the pop-up if one is open: destroys the window
  * (DS:0x0bbe), clears it and the descriptor kind, releases the mouse and, when DS:0x0791 bit 3 is set,
- * sets bit 2 of DS:0x53f1 and calls 31:0x61b0 (the main window refresh). Returns 0.
+ * sets bit 2 of DS:0x53f1 and calls 31:0x61b0 (next_tutorial_step). Returns 0.
  * WM_CREATE returns 0; every other message is answered by DefWindowProc. DX:AX is the result. */
 DECOMP(24, 0x0000, POPUPWNDPROC, FAR_PASCAL)
 uint32_t POPUPWNDPROC(uint16_t hwnd, uint16_t msg, uint16_t wparam, uint32_t lparam)
@@ -356,7 +355,7 @@ uint32_t POPUPWNDPROC(uint16_t hwnd, uint16_t msg, uint16_t wparam, uint32_t lpa
       ReleaseCapture();
       if ((g_ui_flags_b_maybe & UI_FLAG_POPUP_REFRESH) != 0) {
         g_tutorial_flags_high = (uint8_t)(g_tutorial_flags_high | FRAME_FLAG_REPAINT);
-        refresh_main_window();
+        CALL(next_tutorial_step);
       }
     }
   } else {

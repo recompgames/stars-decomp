@@ -159,7 +159,8 @@ offset,name,type,evidence
 0x0cd8,production_dialog_running,,seg26.c: 1 while the production dialog runs; 11:0x4d26 then repaints instead of scrolling
 0x0d08,zip_production_text_y,,26:0x2d26 the y of the research line of the ZIP production dialog; 0xffff = the dialog is closed
 0x0d0a,research_percent_edited,,"the research percent in the open Research dialog (seg27.c), 0xffff while it is closed; 31:0x663a tests that"
-0x0d3e,tech_pending_flag_maybe,,seg06.c MESSAGEWNDPROC: set to 1 before posting command 0x100 to the main window
+0x0d10,research_notes_top,,"27:0x06ba: the y of the lines ""Your race has Generalized Research"" and so on in the research dialog, -1 = there are none; 27:0x134c looks for a click there"
+0x0d3e,browser_shows_item,,1 = the technology browser starts with the item that is in DS:0x252a (27:0x1604)
 0x0da0,battle_heap,,"first segment of heap 11 (DS_HEAP_HEADS[11]), which holds the recordings of the battles: 14:0x27d4 and 29:0x01c2 walk it"
 0x0dbc,battles,,far pointer to the first battle recording: 14:0x0508 allocates it from heap 11
 0x0dc0,battles_end,,"far pointer behind the last battle recording, where the end mark 0xffff goes: 14:0x0508"
@@ -357,12 +358,14 @@ offset,name,type,evidence
 0x265a,style2_width,,"seg01.c ini Style2Width (key 0xa8, default 0x18c); seg04.c layout_panels"
 0x265c,style2_height,,"seg01.c ini Style2Height (key 0xa9, default 0x6e); seg04.c layout_panels"
 0x265e,style2_height2,,"seg01.c ini Style2Height2 (key 0xaa, default 0xc0); seg04.c layout_panels"
+0x2660,research_radio_width,,27:0x0000: the width of the six fields in the research dialog
 0x2662,battle_end,,29:0x0000: far pointer behind the battle recording in the viewer
 0x2666,accel_table_main,,seg01.c LoadAccelerators(0x74) -> DS:0x2666; seg03.c message loop
 0x2668,combo_old_wndproc,,seg13.c 13:subclass: CallWindowProc with DS:0x2668 for the combo box
 0x266c,frame_width,,seg03.c 3:0x054c: GetSystemMetrics(0x20) (SM_CXFRAME) stored in DS:0x266c
 0x266e,frame_height,,seg03.c 3:0x054c: GetSystemMetrics(0x21) (SM_CYFRAME) stored in DS:0x266e
 0x2670,cursor_divider_vertical,,seg01.c cursors table: resource 0x102; seg04.c hit_test_dividers returns it on the vertical bar only
+0x2672,research_right_width,,"27:0x0000: the width of the right half of the research dialog, of its pop-up text too"
 0x2674,fleets_combo_width,,the width the combobox of the fleets was given last; 9:0x2586
 0x2676,cell_height_7pt,,seg01.c fn_01_08a4: cell_height of the font DS:0x2938
 0x2678,cell_height_6pt,,seg01.c fn_01_08a4: cell_height of the font DS:0x293a
@@ -376,6 +379,7 @@ offset,name,type,evidence
 0x268e,score_history_counts,,"9:0x80da, 32:0x1a0e: how many records each score history has"
 0x26ae,map_object_pictures,,seg01.c load_res(0x57); seg05.c paint_info_panel mode 8 (5:0x04e8) blits one 64 x 64 picture per map-object kind (index from the kind bits) with 8:0xaa4e
 0x26b0,brush_yellow_unused,,"1:0x0000 creates it (yellow), 3:0x0766 releases it; no other use"
+0x26b2,research_budget,,the resources that the player will spend on research next year at the percentage that is shown (27:0x492e)
 0x26b6,edited_design,,seg25.c SLOTDLG: the first bytes of the ShipDesign that is being edited or stands for a bare hull
 0x2744,waiting_cargo_change,,"9:0x59d2: the first half of a cargo transfer (24 bytes: id, kind, five changes)"
 0x275c,bitmap_res_77,,seg01.c LoadBitmap(0x77); checked non-zero and deleted (seg03.c). Game meaning unknown: no code in src/ selects it
@@ -386,6 +390,7 @@ offset,name,type,evidence
 0x276e,waiting_ships_change,,"9:0x59d2: the first half of a move of ships (36 bytes: id, kind, sixteen changes)"
 0x2792,color_brush_uses,,8:0xa4ae: users of each brush of the table
 0x27b2,fake_edit_proc_instance,,seg01.c procs table: MakeProcInstance of 10:0x674e FAKEEDITPROC (docs/functions.csv); freed by seg03.c release_all_resources
+0x27b6,all_planets_resources,,27:0x0000: the resources that all planets of the player make in a year
 0x27ba,cargo_spots,,10:0x4196: near pointer to the buttons and gauges of the transfer dialog
 0x27be,fake_combo_proc_instance,,seg01.c procs table: MakeProcInstance of 13:0x14bc FAKECOMBOPROC; seg13.c TBWNDPROC subclasses the zoom combo box (DS:0x18be) with it
 0x27c2,password_from_ini,,seg01.c reads the Misc entry 0x76a of the ini file; 8:0xb1ec tries it first
@@ -413,6 +418,7 @@ offset,name,type,evidence
 0x2882,shown_planet_odds,,28:0x11a8: the number in the text 1 in n planets that is on the screen
 0x2884,bitmap_msg_icons_mask,,seg06.c 6:paint: bitmap DS:0x5a54 and its mask DS:0x2884
 0x2886,battle_phase,,"29:0x053e: the number of the step that the viewer shows, -1 before the first"
+0x2888,research_item_count,,"27:0x06ba: the length of the list of coming items in the research dialog (DS:0x4c52, at most 8)"
 0x288a,text_width_8_chars,,seg01.c fn_01_08a4: GetTextExtent of 8 characters at DS:0x74a with font DS:0x292e
 0x288c,color_brush_colors,,8:0xa4ae: the colour of each brush of the table
 0x290c,brush_purple,,1:0x0000 makes this brush with the colour 0x7f007f
@@ -502,7 +508,7 @@ offset,name,type,evidence
 0x4b68,msg_title_rect_right,,seg06.c hit_test_message_window: rectangle DS:0x4b64.. right edge
 0x4b6a,msg_title_rect_bottom,,seg06.c hit_test_message_window: rectangle DS:0x4b64.. bottom edge
 0x4b6c,res_handle_70,,seg01.c load_res(0x70); only checked non-zero (seg01.c) and freed (seg03.c). Game meaning unknown: no code in src/ reads it
-0x4b6e,dialog_list_y,,26:0x08e2 the y below the lists of the production dialog; 27 the y of the first listed tech item
+0x4b6e,dialog_list_y,,27:0x06ba: the y of that list
 0x4b70,goto_place_xy_maybe,,"seg04.c FRAMEWNDPROC: x, y at DS:0x4b70/0x4b72 above 0x3e8 go to 11:0x5142. Also covers the used offsets DS:0x4b72 (no label of their own; pass 2 reaches them through this macro)"
 0x4b74,selection_kind_maybe,,seg03.c WM_KEYDOWN: DELETE/BACKSPACE act when DS:0x4B74 is 2; seg04.c mode letter
 0x4b76,selection_kinds,,"9:0x2a74: which of the two records at the selected place are valid: bit 0 the planet DS:0x4c08, bit 1 the fleet DS:0x4b8c"
@@ -556,7 +562,7 @@ offset,name,type,evidence
 0x4dba,file_header_version,uint8_t,stars.h FileHeader.version at DS:0x4db2 + 8; seg04.c check_game_file masks it with 0xfe0
 0x4dbb,file_header_version_high_maybe,,seg04.c check_game_file: (DS:0x4dbb & 0xf0) must be 0x20
 0x4dc0,file_header_flags,,stars.h FileHeader.flags at DS:0x4db2 + 0xe; seg04.c check_game_file requires byte 5
-0x51b2,zip_selected_preset,,"26:0x2d26 the preset that the ZIP production dialog shows, 0 to 3; the research dialog (segment 27) keeps its selected field here"
+0x51b2,dialog_choice,,16:0x0000: the zip order set that is shown; 27:0x0000: the field of research that is shown
 0x51b4,race_edited,,28 the race wizard edits this player record of 192 bytes; 1:0x0000 fills it with the standard race of DS:0x0de2
 0x5274,caption_height,,seg03.c 3:0x054c: GetSystemMetrics(4) (SM_CYCAPTION) stored in DS:0x5274
 0x5276,message_format,,6:0x8864 unpacks the format string of a message id into it
@@ -570,6 +576,7 @@ offset,name,type,evidence
 0x5382,serial_computer_id,,6:0x0000 copies DS:0x564c (the id of this computer) here when a serial number was accepted
 0x538e,filter_enemy_classes,,11:0x3638 bit per hull class: only these ships of other players are counted when the class filter is on
 0x5390,credits_pixel_offset,,seg03.c credits WM_INITDIALOG/WM_TIMER: DS:0x5390 pixel offset
+0x5392,ai5_starbase_states,,"the states of the ten starbase designs of a computer player of kind 5 (DESIGN_* of src/seg18.c): a near pointer into the frame of 20:0x0000, read by 18:0x573e"
 0x5394,file_text_end,,seg03.c 3:file load: the end of the loaded text in DS:0x5394/0x5396
 0x5396,file_text_end_segment_maybe,,seg03.c read_batch_file_name: the end of the loaded text is DS:0x5394 (offset) / DS:0x5396 (segment)
 0x5398,designer_width,,seg25.c open_ship_designer: the width of the client area of the ship designer
@@ -582,6 +589,7 @@ offset,name,type,evidence
 0x53b4,browser_dlg_proc_instance,,"seg01.c procs table: MakeProcInstance of 27:0x1604 BROWSERDLG; seg04.c frame_on_command CreateDialog(.., DS:0x53b4)"
 0x53b8,edited_battle_plan,,"30:0x049a, 30:0x038e: the BattlePlan that the dialog changes"
 0x53dc,score_captions_width,,width of the captions to the left of the score sheets: 32:0x0d70
+0x53de,research_label_width,,27:0x0000: the width of the labels in the right half of the research dialog
 0x53e0,hwnd_msg_recipient_combo,,"6:0x0000 creates it with ""Everybody"" and the names of the players"
 0x53e2,timer_proc,,seg04.c 10000 ms timer with procedure DS:0x53e2
 0x53e6,design_shown,,"seg25.c: far pointer to the design on show in the ship designer or in a pop-up, 0 = none"
@@ -628,7 +636,7 @@ offset,name,type,evidence
 0x5646,definition_end,,15:0x39d4: far pointer to the end of the definition file's text
 0x564a,designer_view,,"seg25.c SLOTDLG: what the ship designer shows: 0 existing designs, 1 hulls, 2 enemy designs, 3 components, 4 a design being edited"
 0x564c,computer_id,,"8:0xb6b6: volume labels, their dates and the sizes of the hard disks C: and D:"
-0x5658,hwnd_modeless_list_maybe,,seg06.c MESSAGEWNDPROC: InvalidateRect(DS:0x5658) when the dialog DS:0x14e exists
+0x5658,browser_panel,,the window with the item in the technology browser (27:0x1604)
 0x565a,player_icon_sprites,,seg01.c load_res(0x85); seg05.c paint_info_panel: 32 x 32 sprites chosen by the owner icon number (player row byte >> 3) as (icon & 7) columns by (icon >> 3) rows
 0x565c,selected_token,,"25:0x2ed6, 29:0x084e (VCRDLG): the index of the token that the battle viewer has selected, -1 = none"
 0x565e,string_text,,8:0x8df4 unpacks a string of the game here
@@ -639,7 +647,7 @@ offset,name,type,evidence
 0x5742,environment_brushes,,28:0x11a8 paints the bar of axis n with brush 2 n
 0x574e,pen_red,,1:init CreatePen 0x0000ff
 0x5750,brush_scan_range,,11:0x0b46 makes it: the brush of the penetrating scanner circles
-0x5752,pen_dark_blue,,1:0x0000 the pen of colour 00007F (blue half)
+0x5752,pen_dark_blue,,the pen for the curves in the technology browser (27:0x1e06)
 0x5754,bar_brushes,,"1:0x0000 blue, green, yellow and red, each bright and dark; 5:0x04e8 draws the bars of the info panel with them"
 0x5764,game_file_name,,seg03.c DS:0x5764 is the game file name; seg01.c ini key File1 copied to it
 0x5864,cursor_scanner_add,,1:init LoadCursor ScannerAdd
@@ -663,7 +671,7 @@ offset,name,type,evidence
 0x5a3c,bitmap_count_digits,,1:init LoadBitmap resource 0xf9: the small digits of the ship counts (11:0x3414)
 0x5a3e,battle_salvage,,"30:0x173e, 30:0x183a: far pointer to the MapObject with the salvage of the battle, 0 = none yet"
 0x5a42,pen_blue,,1:init CreatePen 0xff0000
-0x5a44,tooltip_last_move_tick,,seg13.c TOOLTIPWNDPROC: DS:0x5a44 + 10000 compared with the tick to destroy the tooltip
+0x5a44,tooltip_last_move_tick,,"13:0x1224: GetTickCount when the tooltip was shown, a dword"
 0x5a48,order_combos,,the three OrdDD comboboxes 9:0x0000 creates; the first holds the tasks of a waypoint
 0x5a4e,toolbar_glyph_dib,,seg01.c load_res(0xb2); seg03.c 3:0x054c patches its colour at offset 0x41c; seg13.c 13:0x05a4 toolbar_paint_button blits the glyph strip (item * 0x18 wide cells) from it
 0x5a50,designing_starbases,,"seg25.c SLOTDLG: 1 = the ship designer shows starbases, 0 = ships"
@@ -673,6 +681,7 @@ offset,name,type,evidence
 0x5a58,brush_scanner_red,,1:init CreateSolidBrush 0x0000ff (a second red brush beside g_brush_red)
 0x5a5a,landing_count,,9:0x651e: records at DS:0x988
 0x5a5c,brush_blue,,seg01.c brushes1: colour 0xff0000 (blue) stored in DS:0x5a5c; seg04.c paint_host_player_list
+0x5a5e,research_right_x,,27:0x0000: where the right half of the research dialog starts
 0x5a60,pen_gray_dotted,,1:0x0000 a dotted gray pen; only 3:0x0766 releases it
 0x5a62,available_items,,"26:0x0100 near pointer to the items that can be added to the production queue (dword entries, quantity 1023 = no limit)"
 0x6664,pen_green,,1:init CreatePen 0x00ff00

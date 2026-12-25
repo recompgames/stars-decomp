@@ -18,9 +18,8 @@
 /* Places in DGROUP. */
 enum {
   DS_GAME_TITLE = 144, DS_FILE_NAME_FORMAT = 2532 /* "%s.xy" */, DS_CAPTION_RACE = 2542, DS_CAPTION_VICTORY = 2549, DS_NEW_GAME_PLACE = 2684,
-  DS_STANDARD_RACES = 3554, DS_RACE_NAMES = 5086, DS_CLOSING_BUTTONS = 5134, DS_PLANET_NAME_NUMBERS = 10728,
-  DS_CHOSEN_RACE = 20916, DS_GAME_FILE_NAME = 22372,
-  DS_RACE_FILE_NAME = 5188, DS_DECEASED = 2688, DS_FORMAT_FILE_NAME = 2700 /* " %s" */, DS_DIGIT = 2704 /* "9" */, DS_PERCENT = 2706, DS_PLURAL_ENDING = 2708,
+  DS_RACE_NAMES = 5086, DS_CLOSING_BUTTONS = 5134, DS_PLANET_NAME_NUMBERS = 10728,
+  DS_DECEASED = 2688, DS_FORMAT_FILE_NAME = 2700 /* " %s" */, DS_DIGIT = 2704 /* "9" */, DS_PERCENT = 2706, DS_PLURAL_ENDING = 2708,
   DS_CAPTION_GAME_NAME = 2710, DS_COMPUTER_LEVELS = 2674, DS_COMPUTER_KINDS = 2626, DS_LAST_DIRECTORY = 530
 };
 /* The game flags: g_game_flags, and g_game_flags_high. */
@@ -1380,8 +1379,8 @@ static int16_t read_definition(void)
 }
 
 /* create_game_from_definition: make a new game from a definition file, for the command line.
- * Tag: 15:0x39d4 FUN_1070_39d4, FAR CDECL (name: near pointer to the file's name); AX = 1 when the game is there.
- * The definition may have 15999 bytes. The result is 1 even when create_game (15:0x1334) failed. */
+ * Tag: 15:0x39d4 FUN_1070_39d4, FAR CDECL (name: near pointer to the file's name); AX = 1 when the definition was good, even when
+ * create_game (15:0x1334) then failed. The definition may have 15999 bytes. */
 DECOMP(15, 0x39d4, create_game_from_definition, FAR_CDECL)
 uint16_t create_game_from_definition(uint16_t name)
 {

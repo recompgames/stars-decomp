@@ -28,7 +28,7 @@ static inline uint16_t fleet_table_seg(void) { return (uint16_t)(g_fleet_table >
  * player (the player DS:0x14c):
  *   18:0x5584 queue_terraform_item_maybe                  queue a terraforming item on a populated planet whose environment is off
  *   18:0x573e queue_stock_item_if_affordable_maybe        queue the last stock item (0x4800 to 0x6800) the planet can pay for
- *   18:0x58b0 queue_auto_item_for_crowded_planet_maybe    queue item 9 (auto-build) on a planet with many colonists
+ *   18:0x58b0 queue_auto_item_for_crowded_planet_maybe    queue defenses (item 9) on a planet with many colonists
  *   18:0x59ba plan_planet_production                      decide the production of every planet of the player
  *   18:0x5bae split_fleets_by_design_maybe                split off the ships of the chosen designs into new fleets
  *   18:0x5d3c design_range_summary_maybe                  total of the ship counts of a design range and the design to replace
@@ -967,7 +967,7 @@ uint16_t set_fleet_destination(uint32_t fleet, uint16_t waypoint, int16_t after_
   list = MK_FP(g_waypoint_table_segment_maybe, g_waypoint_table);
   memcpy(FLEET_WAYPOINT(list, before), LINN(waypoint), WAYPOINT_COPY_BYTES);
   g_waypoint_count_maybe = (uint16_t)(before + 1);
-  FAR_AT(struct WaypointListHdr, list)->count = (uint8_t)g_waypoint_count_maybe;
+  FAR_AT(struct ListHeader, list)->count = (uint8_t)g_waypoint_count_maybe;
   uint16_t stored = store_selected_fleet();
   FRAME_LEAVE();
   return stored;
@@ -1203,7 +1203,7 @@ void queue_production(uint16_t item, uint16_t quantity, uint16_t item_class, uin
 {
   enum { FRAME = 260, CHOICES_AT = -260 };
   FRAME_ENTER_REGS(FRAME, 2);
-  if (g_list_data_ptr_maybe != 0 && FAR_AT(struct ProdQueueHdr, g_list_data_ptr_maybe)->count > QUEUE_FULL) {
+  if (g_list_data_ptr_maybe != 0 && FAR_AT(struct ListHeader, g_list_data_ptr_maybe)->count > QUEUE_FULL) {
     FRAME_LEAVE();
     return;
   }
@@ -1217,15 +1217,15 @@ void queue_production(uint16_t item, uint16_t quantity, uint16_t item_class, uin
     else if (prod_entry_quantity(choices[n]) < quantity) quantity = prod_entry_quantity(choices[n]);
   }
   if (quantity != 0) {
-    struct ProdQueueHdr *queue = FAR_AT(struct ProdQueueHdr, g_production_list);
+    struct ListHeader *queue = FAR_AT(struct ListHeader, g_production_list);
     if (position != QUEUE_ALONE && queue->capacity == queue->count) {
       g_production_list = CALL(typed_array_resize, ARG32(g_production_list), (uint16_t)(queue->count + QUEUE_GROWTH));
-      queue = FAR_AT(struct ProdQueueHdr, g_production_list);
+      queue = FAR_AT(struct ListHeader, g_production_list);
     }
     if (position == QUEUE_ALONE) queue->count = 0;
     uint16_t at = position == QUEUE_FRONT ? 0 : queue->count;
     if (position == QUEUE_FRONT) {
-      uint32_t first = g_production_list + sizeof(struct ProdQueueHdr);
+      uint32_t first = g_production_list + sizeof(struct ListHeader);
       CALL(crt_far_memmove, ARG32(first + sizeof(uint32_t)), ARG32(first), (uint16_t)(queue->count * sizeof(uint32_t)));
     }
     PROD_QUEUE_ENTRY(g_production_list, at) = prod_entry(item, quantity, item_class);
@@ -1284,7 +1284,7 @@ void set_warp_for_minefields(uint32_t fleet, uint16_t limit, int16_t count, uint
     uint16_t row = (uint16_t)(DS_PLAYERS + (uint16_t)(g_current_player * sizeof(struct Player)));
     if (CALL16(race_attribute, row, RACE_ATTR_PRIMARY_TRAIT) == PRIMARY_TRAIT_SUPER_STEALTH) warp++;
   } else {
-    warp = CALL16(waypoint_optimal_warp, ARG32(fleet), ARG32(f->waypoints + sizeof(struct WaypointListHdr) + sizeof(struct Waypoint)));
+    warp = CALL16(waypoint_optimal_warp, ARG32(fleet), ARG32(f->waypoints + sizeof(struct ListHeader) + sizeof(struct Waypoint)));
   }
   if ((next_waypoint(f)->flags & WAYPOINT_WARP_MASK) >> WAYPOINT_WARP_SHIFT != warp) {
     struct Waypoint *next = FLEET_WAYPOINT(MK_FP(g_waypoint_table_segment_maybe, g_waypoint_table), 1);
@@ -1656,9 +1656,9 @@ void build_mines_first(void)
     if (turns_with_mines <= turns_now) {
       *entry = (*entry & ~(uint32_t)PRODITEM_QTY_MASK) | prod_entry(0, (uint16_t)mines, 0);
     } else {
-      struct ProdQueueHdr *queue = FAR_AT(struct ProdQueueHdr, g_list_data_ptr_maybe);
+      struct ListHeader *queue = FAR_AT(struct ListHeader, g_list_data_ptr_maybe);
       queue->count--;
-      uint32_t front = g_list_data_ptr_maybe + sizeof(struct ProdQueueHdr);
+      uint32_t front = g_list_data_ptr_maybe + sizeof(struct ListHeader);
       CALL(crt_far_memmove, ARG32(front), ARG32(front + sizeof(uint32_t)), (uint16_t)(queue->count * sizeof(uint32_t)));
     }
   }
@@ -1667,7 +1667,7 @@ void build_mines_first(void)
 
 /* ---- freighters ---- */
 
-/* The mineral the home planet has least of, and how badly it is needed: FREIGHT_* by comparing it with the second lowest. */
+/* The mineral the home planet has least of, and how badly it is needed: FREIGHT_* by comparing it with the lowest one before it (none: 1000000000). */
 static uint16_t scarce_mineral(const struct Planet *home, uint16_t *mode)
 {
   int32_t lowest = 1000000000, second = 1000000000;
@@ -2143,8 +2143,8 @@ void queue_cost(uint32_t planet, uint16_t cost)
   memset(total, 0, COST_WORDS * sizeof *total);
   uint32_t queue = FAR_AT(struct Planet, planet)->queue;
   if (queue != 0) {
-    for (int16_t n = 0; n < FAR_AT(struct ProdQueueHdr, queue)->count; n++) {
-      uint32_t entry = queue + sizeof(struct ProdQueueHdr) + (uint16_t)n * sizeof(uint32_t);
+    for (int16_t n = 0; n < FAR_AT(struct ListHeader, queue)->count; n++) {
+      uint32_t entry = queue + sizeof(struct ListHeader) + (uint16_t)n * sizeof(uint32_t);
       CALL(production_item_cost, ARG32(planet), ARG32(entry), (uint16_t)(rt_bp + ITEM_COST_AT), g_current_player, 0);
       for (uint16_t k = 0; k < COST_WORDS; k++) total[k] += (&BP_LOCAL(uint32_ua, ITEM_COST_AT))[k];
     }
@@ -2477,7 +2477,7 @@ uint16_t order_scout(uint32_t fleet, uint32_t own_fleets, uint32_t enemies, uint
 /* Does a production queue have an item of this class with a number from `first` to `last`? */
 static bool queue_has(uint32_t queue, uint16_t item_class, uint16_t first, uint16_t last)
 {
-  for (uint16_t n = 0; n < FAR_AT(struct ProdQueueHdr, queue)->count; n++) {
+  for (uint16_t n = 0; n < FAR_AT(struct ListHeader, queue)->count; n++) {
     uint32_t entry = PROD_QUEUE_ENTRY(queue, n);
     if (prod_entry_class(entry) == item_class && prod_entry_item(entry) >= first && prod_entry_item(entry) <= last) return true;
   }
@@ -2868,7 +2868,7 @@ static int16_t next_design_by_state(uint32_t planet)
 {
   enum { SMALL_DESIGNS = 4, GROUP = 3, CAPACITY_MIN = 15 };
   uint16_t design = (uint16_t)(FAR_AT(struct Planet, planet)->starbase & PLANET_STARBASE_DESIGN_MASK);
-  const uint8_t *states = &NEAR_AT(uint8_t, g_DAT_1110_5392);
+  const uint8_t *states = &NEAR_AT(uint8_t, g_ai5_starbase_states);
   bool upgrade = states[design] == DESIGN_OUTDATED || (states[design] == DESIGN_OLD && CALLS(random_below, 100) < 10);
   if (!upgrade) {
     if (design >= SMALL_DESIGNS && design != 6 && design != 9 && CALLS(random_below, 100) < 8) return (int16_t)(design + 1);
@@ -2878,7 +2878,7 @@ static int16_t next_design_by_state(uint32_t planet)
   }
   uint16_t next = (uint16_t)(design + (design < SMALL_DESIGNS ? 1 : GROUP));
   if (design >= SMALL_DESIGNS) return (int16_t)(next >= STARBASE_DESIGNS_PER_PLAYER ? next - 2 * GROUP : next);
-  while (next < 9 && NEAR_AT(uint8_t, (uint16_t)(g_DAT_1110_5392 + next)) != DESIGN_READY) next++;
+  while (next < 9 && NEAR_AT(uint8_t, (uint16_t)(g_ai5_starbase_states + next)) != DESIGN_READY) next++;
   return (int16_t)next;
 }
 /* The design the other players should build next on a planet with a starbase, or -1: the next level of the newest family when the planet has 200 of

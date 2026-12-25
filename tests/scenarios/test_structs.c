@@ -49,8 +49,8 @@ _Static_assert(sizeof(struct MapObject) == 0x12, "14:0x0508 allocates count * 0x
 _Static_assert(sizeof(struct Waypoint) == 0x12, "14:0x235e allocates (count + 1) * 0x12 behind a 4-byte header");
 _Static_assert(sizeof(struct ZipPreset) == 0x28, "26:0x2d26 DS:0x2576 + n*0x28");
 _Static_assert(sizeof(struct ProdItem) == 4, "14:0x0508 queue block: size >> 2 entries; 14:0x35b0 count << 2");
-_Static_assert(sizeof(struct ProdQueueHdr) == 4, "14:0x0508 allocates (n + 2) 4-byte cells");
-_Static_assert(sizeof(struct WaypointListHdr) == 4, "14:0x235e entries start at list + 4");
+_Static_assert(sizeof(struct ListHeader) == 4, "14:0x0508 allocates (n + 2) 4-byte cells");
+_Static_assert(sizeof(struct ListHeader) == 4, "14:0x235e entries start at list + 4");
 _Static_assert(sizeof(struct FileHeader) == 0x10, "14:0x2caa copies 4 dwords of the type-8 body");
 _Static_assert(sizeof(struct MessageHeader) == 4, "6:0x752e: word 0 (id | argument bits), word 1");
 

@@ -1,2588 +1,1620 @@
-/* Decompiled code segment 27 (NE segment 27, selector 0x00D8).
- * Original: stars26i.exe. Oracle: the original machine code, diffed by
- * tests/scenarios/test_seg27.c; Ghidra's pseudo-C in re/decomp/seg27 is only a reading aid.
- *
- * Segment 27 is the research and tech-browser user interface:
- *   27:0x0000  RESEARCHDLG: the research dialog procedure (research percent, current and next field)
- *   27:0x06ba  paint_research_dialog: draws the information panel of the research dialog
- *   27:0x134c  research_dialog_click: mouse click on the panel, bumps the research percent
- *   27:0x1546  research_level_cost: the research cost of one tech level
- *   27:0x1604  BROWSERDLG: the tech browser dialog procedure (steps through the tech items)
- *   27:0x1c68  BROWSERWNDPROC: the window procedure of the browser's item panel
- *   27:0x1e06  paint_tech_item_panel: draws one tech item (the long part of the function, 27:0x29ff
- *              to 0x492d, is the per-kind drawing code that the inventory does not list)
- *   27:0x492e  research_budget_at_percent: the resources a given research percent would spend
- *   27:0x49ee  research_cost_to_reach: the research cost of raising the tech levels to a target
- *   27:0x4af6  special_item_missing_maybe: has the player not yet got a special item
- * Data in the code segment: 27:0x062c is a table of 17 words (the tech item kinds, index 0 unused,
- * read by BROWSERDLG, 16 bit mask words in the order the browser steps through them) and 27:0x064e
- * a table of 27 dwords (the research cost of each tech level, read by research_level_cost).
- *
- * Names: RESEARCHDLG, BROWSERDLG and BROWSERWNDPROC are the export names. The other names describe
- * what a function does (CONVENTIONS rule f); names ending in _maybe are inferred and carry the
- * evidence in the comment. The old Ghidra names FUN_10d0_<off> are kept in the comment above each
- * function. The tech fields are the six Stars! fields (Energy, Weapons, Propulsion, Construction,
- * Electronics, Biotechnology: the order is inferred from the six radio buttons 0x431 to 0x436 and the
- * strings 0x5b to 0x60, not read from the strings).
- *
- * The functions mirror their original frames (CONVENTIONS rule d): FRAME_ENTER_REGS(n, pushes) with n
- * the ENTER size and one push for each PUSH SI / PUSH DI. A callee that mirrors a frame is reached
- * through rt_call_far, callees outside this file are not decompiled yet: CALL_ORIG. Where the original
- * has already pushed some arguments of an API call when it calls a function of the program, those
- * words stay below SP during the call (the callee's frame, and the stack addresses it hands to the
- * APIs, sit below them): PENDING(n, call) lowers the emulated SP by n words for the call. */
-#include <stdio.h>
-#include <stdlib.h>
+/* Decompiled code segment 27 (NE segment 27, selector 0x00D8): the research dialog and the technology browser, and what research costs.
+ * Original: stars26i.exe. Oracle: the original machine code, diffed by tests/scenarios/test_seg27.c. */
 #include <string.h>
 
-#include "src/stars.h"
+#include "src/info.h"
+#include "src/pane.h"
+#include "src/ui.h"
 
-/* ---- shared definitions ---------------------------------------------------------------------- */
-
+/* Tables in this code segment. */
+enum { LEVEL_COSTS = 1614 /* a dword for each technology level */, BROWSER_KINDS = 1580 /* the PARTS_* categories in the order of the list; the first is not used */, LAST_KIND = 16 };
+/* In the data segment. */
 enum {
-  /* DGROUP game flags bit 1 (DS:0x80): research costs twice as much. Evidence: 27:0x1546 and 27:0x49ee
-   * double the level cost / the spent research when it is set (the "slow tech advance" game option). */
-  GAME_FLAG_SLOW_TECH_MAYBE = 0x02,
-  CS_TECH_COST_TABLE = 0x064e, /* 27 dwords in this code segment: the cost of tech level 0 to 26 */
-  SHIPDESIGN_COPY_BYTES = 0x7b /* the browser copies a hull record up to (not including) struct ShipDesign.version */
+  DS_RESEARCH_PLACE = 3340, DS_BROWSER_PLACE = 3386, /* where the windows were the last time */
+  DS_LEVEL = 3346, DS_999999 = 3352, DS_FIELD_AND_LEVEL = 3359 /* %s, Tech Level %d */, DS_100 = 3377, DS_PERCENT = 3381, DS_PERCENT_DRAWN = 3383, DS_99 = 3392, DS_KT = 3395,
+  DS_BLEEDING_EDGE = 3398, DS_0 = 3412, DS_MG = 3414 /* %dmg */, DS_NUM_SAMPLE = 3419, DS_STANDARD = 3423, DS_SMART = 3432, DS_NUM = 3438, DS_0_OF_AXIS = 3442,
+  DS_BROWSER_CLASS = 476,
+  DS_BROWSER_ITEM = 9514,                            /* struct PartQuery: what the browser shows */
+  DS_BROWSER_HULL = 9910,                            /* a copy of its hull for the pop-up */
+  DS_PERCENT_UP = 10710, DS_PERCENT_DOWN = 10718,    /* the rectangles of the two arrows of the research percentage */
+  DS_COMING_ITEMS = 19538, MOST_COMING_ITEMS = 8     /* struct DesignSlot: the list in the research dialog */
 };
+enum { SLOW_TECH = 2 /* g_game_flags: slower tech advances */, TUTORIAL = 8 /* g_ui_flags_b_maybe */, NO_COST = 0xffffffff /* it cannot be researched */ };
+enum { BLACK = 0, DARK_RED = 127, DARK_GREEN = 32512, DARK_BLUE = 8323072, YELLOW = 65535 };
+/* Texts of both windows. */
+enum { SAME_FIELD = 83, FIELD_NAMES = 84, SHORT_FIELD_NAMES = 91 /* Ener: and so on */, SMALL_LINES = 14 /* above that the texts are bigger than normal */ };
 
-/* The Player record (stars.h struct Player, 0xC0 bytes at DS:0x5A64) as the research code reads it.
- * The bytes between +0x10 and +0x37 and +0x38 to +0x3d are "unknown" padding in stars.h; this segment
- * shows what they hold. */
-#pragma pack(push, 1)
-struct PlayerResearch {
-  uint8_t before_tech_levels[0x1a];
-  int8_t tech_level[TECH_FIELD_COUNT];                  /* +0x1a: the six tech levels (27:0x1546, 27:0x49ee) */
-  uint32_t research_spent_maybe[TECH_FIELD_COUNT];      /* +0x20: research spent per field; 27:0x49ee subtracts it from the cost to reach a level */
-  int8_t research_percent;                              /* +0x38: Player.research_percent, the share of resources spent on research (27:0x0000 edits it) */
-  uint8_t research_field_bits;                          /* +0x39: low nibble = field being researched, high nibble = field researched next (27:0x0000, 27:0x06ba) */
-  uint32_t research_resources_maybe;                    /* +0x3a: printed by 27:0x06ba next to the label of string 0x4f */
-  uint8_t before_special_items[0x52 - 0x3e];
-  uint16_t special_items_owned_maybe;                   /* +0x52: one bit per special item, tested by 27:0x4af6 */
-  uint8_t after_special_items[0xc0 - 0x54];
-};
-STATIC_SIZE(struct PlayerResearch, 0xC0);
-STATIC_OFFSET(struct PlayerResearch, tech_level, 0x1a);
-STATIC_OFFSET(struct PlayerResearch, research_spent_maybe, 0x20);
-STATIC_OFFSET(struct PlayerResearch, research_percent, 0x38);
-STATIC_OFFSET(struct PlayerResearch, research_field_bits, 0x39);
-STATIC_OFFSET(struct PlayerResearch, research_resources_maybe, 0x3a);
-STATIC_OFFSET(struct PlayerResearch, special_items_owned_maybe, 0x52);
-#pragma pack(pop)
-
-/* The offset of the player's record in DGROUP: a 16-bit product, as in the original. */
-static inline uint16_t player_row_at(uint16_t player) {
-  return (uint16_t)(DS_PLAYERS + (uint16_t)(player * sizeof(struct Player)));
-}
-/* The fields below are reached with 16-bit wrapping offsets like the original's [bx + disp]. */
-static inline int8_t *player_tech_level(uint16_t player, uint16_t field) {
-  return (int8_t *)LINN((uint16_t)(player_row_at(player) + offsetof(struct PlayerResearch, tech_level) + field));
-}
-static inline int8_t *player_research_percent(uint16_t player) {
-  return (int8_t *)LINN((uint16_t)(player_row_at(player) + offsetof(struct PlayerResearch, research_percent)));
-}
-static inline uint8_t *player_research_field_bits(uint16_t player) {
-  return (uint8_t *)LINN((uint16_t)(player_row_at(player) + offsetof(struct PlayerResearch, research_field_bits)));
-}
-static inline uint16_t *player_special_items(uint16_t player) {
-  return (uint16_t *)LINN((uint16_t)(player_row_at(player) + offsetof(struct PlayerResearch, special_items_owned_maybe)));
-}
-/* The dword research_spent_maybe[field]: the original indexes it as ((player * 0x30 + field) << 2) + 0x5a84. */
-static inline uint32_ua *player_research_spent(uint16_t player, uint16_t field) {
-  return (uint32_ua *)LINN((uint16_t)((uint16_t)((uint16_t)(player * 0x30 + field) << 2) + DS_PLAYERS +
-                                      offsetof(struct PlayerResearch, research_spent_maybe)));
-}
-/* A word or dword of this code segment (the original reads them with CS: overrides). */
-static inline uint16_t cs_word(uint16_t off) { return *(uint16_ua *)LIN(MK_FP(SEG_SEL(27), off)); }
-static inline uint32_t cs_dword(uint16_t off) {
-  return (uint32_t)cs_word(off) | ((uint32_t)cs_word((uint16_t)(off + 2)) << 16);
-}
-
-/* ---- the DGROUP data of the research and tech-browser screens ---------------------------------------
- * globals.h has no name for these words (they are g_DAT_...): the names below are provisional, the
- * evidence is the code of this segment. */
-#define g_research_percent_edit_maybe g_research_percent_edited    /* the research percent being edited: RESEARCHDLG loads it from the player's byte, research_dialog_click moves it by 1 or 10, OK stores it back */
-#define g_research_info_top_maybe g_DAT_1110_0d10        /* y of the first "resources" line the panel draws (-1: not drawn); clicks and the cursor test the band below it */
-#define g_tech_panel_locked_maybe g_designer_window        /* BROWSERWNDPROC hands the mouse to DefWindowProc while it is non-zero */
-#define g_research_radio_width_maybe g_DAT_1110_2660     /* the widest of the six field names + 0x40: the width of the radio buttons */
-#define g_research_label_width_maybe g_DAT_1110_2672     /* the widest of the six labels of strings 0x4c to 0x51, then + the width of string 0x37e + 0x30 */
-#define g_research_label_width_copy_maybe g_DAT_1110_53de /* the first value of g_research_label_width_maybe: the x offset of the second text column */
-#define g_research_column_x_maybe g_DAT_1110_5a5e        /* x of the right column of the panel: width of string 0x1b8 + the radio width + 0x28 */
-#define g_research_item_count_maybe g_DAT_1110_2888      /* how many tech items the panel lists (at most 8) */
-#define g_research_list_top_maybe g_dialog_list_y        /* y of the first listed tech item */
-#define g_research_budget_maybe g_DAT_1110_26b2          /* the dword research_budget_at_percent returned for the edited percent */
-#define g_research_resources_total_maybe g_DAT_1110_27b6 /* the dword sum of the resources of the player's planets (9:0x4de8) */
-#define g_tech_arg_record_maybe g_DAT_1110_252e         /* the dword (pointer to the record) 2:0x50f8 stores in the tech item request */
-#define g_research_field_maybe (*(uint16_t *)&g_zip_selected_preset) /* word access to the byte globals.h names; the field selected in the dialog (0 to 5): the low nibble of the player's research byte */
-/* DS:0x0bc0, the descriptor 24:0x091e shows (stars.h g_info_descriptor is a dword there, the code here writes words) */
-#define g_info_kind_maybe (*(uint16_t *)&g_info_descriptor)              /* what to show: 9 a tech item request, 0xa a text, 0xe a hull record */
-#define g_info_arg_a_maybe (*(uint16_t *)((uint8_t *)&g_info_descriptor + 2)) /* first argument: a pointer, a request dword's low word or a width */
-#define g_info_request_maybe (*(uint32_ua *)((uint8_t *)&g_info_descriptor + 2)) /* the same two words as the tech item request (kind, index) of a listed item */
-#define g_info_arg_c_maybe (*(uint16_t *)&g_info_descriptor_plus06)  /* third argument word (always 0 here) */
-/* A far pointer to a local of the running frame (the original passes SS:BP+off to the API). */
-#define BP_FP(off) MK_FP(rt_ss, (uint16_t)(rt_bp + (off)))
-/* PENDING(n, call): the original has pushed n words of an API call's arguments when it makes the nested call
- * that produces the next one; those words stay below SP during the nested call. */
-#define PENDING(nwords, call)                                  \
-  ({                                                          \
-    uint16_t sp_pending_ = rt_sp;                             \
-    rt_sp = (uint16_t)(rt_sp - 2 * (nwords));                 \
-    __typeof__(call) value_pending_ = (call);                 \
-    rt_sp = sp_pending_;                                      \
-    value_pending_;                                           \
-  })
-enum {
-  DS_RESEARCH_DLG_POS = 0x0d0c,       /* 6 bytes (-1 at start): the remembered dialog position, 8:0x97a2 reads and writes it */
-  DS_BROWSER_DLG_POS = 0x0d3a,        /* the same for the tech browser dialog */
-  DS_STR_LEVEL = 0x0d12,              /* "Level" */
-  DS_STR_999999 = 0x0d18,             /* "999999": the sample whose width sizes a number column */
-  DS_FMT_TECH_LEVEL = 0x0d1f,         /* "%s, Tech Level %d" */
-  DS_STR_100 = 0x0d31,                /* "100" */
-  DS_STR_PERCENT_SIGN = 0x0d35,       /* "%" */
-  DS_STR_PERCENT_SIGN_2 = 0x0d37,     /* "%" (a second copy, the one that is drawn) */
-  DS_STR_99 = 0x0d40,                 /* "99" */
-  DS_STR_KT = 0x0d43,                 /* "kT" */
-  DS_STR_BLEEDING_EDGE = 0x0d46,      /* "Bleeding Edge" */
-  DS_STR_0 = 0x0d54,                  /* "0" */
-  DS_STR_MG_FORMAT = 0x0d56,          /* "%dmg" */
-  DS_STR_NUM_SAMPLE = 0x0d5b,         /* "Num": sample text for the width of the defence chart's number column */
-  DS_STR_STANDARD = 0x0d5f,           /* "Standard" */
-  DS_STR_SMART = 0x0d68,              /* "Smart" */
-  DS_STR_NUM = 0x0d6e,                /* "Num" */
-  DS_STR_0_AXIS = 0x0d72,             /* "0" */
-  DS_TEXT_BUFFER = 0x5866,            /* g_text_buffer: the scratch string the drawing code formats into */
-  DS_TECH_REQUEST = 0x252a,           /* the tech item request: kind word, index byte (+2), the record pointer (+4) 2:0x50f8 fills */
-  DS_INFO_ARG_A = 0x0bc2,             /* g_info_arg_a_maybe as an address: 2:0x50f8 is asked about the request stored there */
-  DS_BROWSER_DESIGN_COPY = 0x26b6,    /* a 0x7b-byte copy of the hull record the browser shows (struct ShipDesign) */
-  DS_RESEARCH_UP_RECT = 0x29d6,       /* the two small arrow buttons beside the research percent: RECT of the one that raises it ... */
-  DS_RESEARCH_DOWN_RECT = 0x29de,     /* ... and of the one that lowers it */
-  DS_RESEARCH_ITEM_REQUESTS = 0x4c52, /* up to 8 dwords: the tech item request of each listed item (kind word, index word) */
-  DS_CLASS_STARSBROWSER = 0x01dc,     /* "starsbrowser": the window class of BROWSERWNDPROC */
-  CS_TECH_KIND_TABLE = 0x062c,        /* 17 words in this code segment: [0] unused, [1..16] the tech item kinds in the order the browser steps through them */
-  CS_TECH_KIND_TABLE_END = 0x064e,
-  CMD_BROWSER_ONLY_AVAILABLE = 0x10a, /* the check box of the browser (checked: only the items the player can use? inferred) */
-  CMD_BROWSER_KIND_COMBO = 0x10b,     /* the combo box of the tech item kinds */
-  CMD_BROWSER_PREVIOUS = 0x42e,       /* the buttons that step to the previous / next item */
-  CMD_BROWSER_NEXT = 0x42f,
-  CMD_RESEARCH_FIELD_FIRST = 0x431,   /* the six radio buttons of the research fields */
-  CMD_RESEARCH_FIELD_LAST = 0x436,
-  CMD_RESEARCH_NEXT_COMBO = 0x43b,    /* the combo box of the field to research next */
-  CMD_RESEARCH_HELP = 0x76,
-  CMD_RESEARCH_CLOSE = 2
-};
-
-/* Three halves of a 16-bit value, rounded toward zero: ax = 3 * ax; cdq; sub ax, dx; sar ax, 1. */
-/* IDIV with the divisor in a register: the original traps (#DE) on a zero divisor and on a quotient that does not fit;
- * the C version stops with a message (CONVENTIONS rule b). `where` is the offset of the IDIV in segment 27. */
-static int32_t idiv32_at(int32_t num, int32_t den, uint16_t where)
+static uint16_t my_row(void) { return (uint16_t)(DS_PLAYERS + g_current_player * sizeof(struct Player)); }
+static struct Player *me(void) { return player_row(g_current_player); }
+static bool i_have_trait(uint16_t trait) { return CALL16(race_has_trait, my_row(), trait) != 0; }
+/* The far pointer to planet n when it belongs to the current player, else 0. */
+static uint32_t own_planet(uint16_t n)
 {
-  if (den == 0 || (num == INT32_MIN && den == -1)) {
-    fprintf(stderr, "27:0x%04x: divide error (IDIV %d by %d)\n", where, num, den);
-    abort();
-  }
-  return num / den;
+  const uint32_t at = MK_FP(g_planet_table_segment_maybe, (uint16_t)(g_planet_table + n * sizeof(struct Planet)));
+  return FAR_AT(struct Planet, at)->owner == g_current_player ? at : 0;
 }
-static int16_t idiv16_at(int16_t num, int16_t den, uint16_t where)
+static int16_t text_line(void) { return (int16_t)g_text_line_height; }
+static int16_t line_and_half(void) { return (int16_t)((int16_t)(text_line() * 3) / 2); }
+static void tutorial_step(void)
 {
-  if (den == 0 || (num == INT16_MIN && den == -1)) {
-    fprintf(stderr, "27:0x%04x: divide error (IDIV %d by %d)\n", where, num, den);
-    abort();
-  }
-  return (int16_t)(num / den);
+  if ((g_ui_flags_b_maybe & TUTORIAL) != 0) CALL(next_tutorial_step);
 }
-static inline int16_t three_halves(int16_t v) { return (int16_t)((int16_t)(uint16_t)(v + v + v) / 2); }
-
-/* The `what` word of paint_research_dialog (27:0x06ba): the low byte selects the boxes, the high byte the lines. */
-enum {
-  PAINT_LEVELS_BOX = 0x0003,        /* low byte: the box with the six tech levels */
-  PAINT_INVALIDATE_ONLY = 0x0004,   /* low byte: with no box bit, only ask for a repaint of the region */
-  PAINT_BOX_ANY = 0x000f,           /* low byte: any box bit: the labels are already on the screen */
-  PAINT_COST_LINES = 0x0300,        /* high byte: the cost of the next level of the field (and the turns it takes) */
-  PAINT_COST_NUMBERS = 0x0200,      /* high byte bit: with no box, only the numbers of those lines */
-  PAINT_RESOURCES_BOX = 0x0400,     /* high byte: the "resources" box title */
-  PAINT_RESOURCES_TOTAL = 0x0800,   /* high byte: the resources of all planets */
-  PAINT_RESOURCES_SPENT = 0x1000,   /* high byte: the player's research resources */
-  PAINT_PERCENT_LABEL = 0x2000,     /* high byte: the label of the research percent */
-  PAINT_PERCENT_VALUE = 0x4000      /* high byte: the percent (with the arrows when drawn with the labels) */
-};
-/* PUSH on the emulated stack: the variable arguments of _wsprintf and arguments still pending. */
-static inline void push_word(uint16_t v) {
-  rt_sp = (uint16_t)(rt_sp - 2);
-  memcpy(LIN(MK_FP(rt_ss, rt_sp)), &v, 2);
-}
-static inline void push_dword(uint32_t v) {
-  push_word((uint16_t)(v >> 16));
-  push_word((uint16_t)v);
-}
-static inline void pop_words(uint16_t n) { rt_sp = (uint16_t)(rt_sp + 2 * n); }
-static inline uint32_t ds_far(uint16_t off) { return MK_FP(MEM_SEL_DGROUP, off); }
-/* The length of a NUL-terminated string (the original scans for the NUL with REPNE SCASB). */
-static inline uint16_t cstr_length(const uint8_t *s) {
-  uint16_t n = 0;
-  while (s[n] != 0) n++;
-  return n;
-}
-/* The width of the text at DS:off, count characters. */
-static inline int16_t text_width(uint16_t hdc, uint16_t off, int16_t count) {
-  return (int16_t)(uint16_t)GetTextExtent(hdc, ds_far(off), count);
-}
-static inline void text_out_ds(uint16_t hdc, int16_t x, int16_t y, uint16_t off, int16_t count) {
-  (void)TextOut(hdc, x, y, ds_far(off), count);
-}
-
-/* ---- 27:0x4af6 ---------------------------------------------------------------------------------- */
-
-/* special_item_missing_maybe: 27:0x4af6 (Ghidra FUN_10d0_4af6). 240 bytes.
- * PUSH BP; MOV BP,SP; PUSH DI; PUSH SI. FAR CDECL, one argument: a near pointer to a tech item request
- * (word kind at +0, byte index at +2; the record 2:0x50f8 and 2:0x50d8 take). AX only.
- * Twelve special items (kind, index) each own one bit of the word at +0x52 of the current player's
- * record (DS:0x5A64 + 0xC0 * DS:0x14C); the request is such an item and that bit is clear -> 1,
- * otherwise (no current player, another item, bit set) 0. 2:0x50f8 asks it for the kinds that are
- * hidden until a player has the item. Name provisional: the twelve items look like the ones that come
- * from outside the tech tree (the bits are set by 9:0x6372 messages, not shown here). */
-DECOMP(27, 0x4af6, special_item_missing_maybe, FAR_CDECL)
-uint16_t special_item_missing_maybe(uint16_t request)
+static int16_t print_number(uint16_t value) { return print_int(ds_far(DS_TEXT_BUFFER), g_fmt_int, value); }
+static void text_out(uint16_t dc, int16_t x, int16_t y, uint16_t text, uint16_t length) { TextOut(dc, x, y, ds_far(text), (int16_t)length); }
+/* A text that ends at x. */
+static void text_before(uint16_t dc, int16_t x, int16_t y, uint16_t text, uint16_t length) { CALL(draw_text_right, dc, x, y, text, length, 0); }
+static void text_around(uint16_t dc, int16_t x, int16_t y, uint16_t text, uint16_t length) { CALL(draw_text_centred, dc, x, y, text, length); }
+static void place_control(uint16_t window, uint16_t id, int16_t x, int16_t y, int16_t width, int16_t height, uint16_t flags)
 {
-  FRAME_ENTER_REGS(0, 2);
-  static const struct { uint16_t kind; uint8_t index; uint16_t bit; } items[] = {
-    {0x1000, 4, 0x0001}, {0x0800, 4, 0x0002}, {0x0004, 6, 0x0004}, {0x0008, 9, 0x0008},
-    {0x0080, 6, 0x0010}, {0x0040, 8, 0x0020}, {0x0020, 7, 0x0040}, {0x0010, 0x12, 0x0080},
-    {0x4000, 0x1e, 0x0100}, {0x0001, 8, 0x0200}, {0x8000, 0x0e, 0x0400}, {0x1000, 9, 0x0800},
+  SetWindowPos(GetDlgItem(window, (int16_t)id), 0, x, y, width, height, SWP_NOZORDER | flags);
+}
+/* Does a WM_CTLCOLOR message come from a static text or from one of the controls first to last? */
+static bool has_dialog_color(uint16_t window, uint32_t lParam, uint16_t first, uint16_t last)
+{
+  for (uint16_t id = first; id <= last; id++)
+    if (GetDlgItem(window, (int16_t)id) == FP_OFF(lParam)) return true;
+  return FP_SEG(lParam) == CTLCOLOR_STATIC;
+}
+/* Is a part usable? 0: there is no such part, 1: yes, 0xffff: this player never gets it, else 1 + the level that the current field needs for it. The answer also has its
+ * record in the query. */
+enum { NO_SUCH_PART = 0, USABLE = 1, NEVER_USABLE = 0xffff };
+static uint16_t part_state(uint16_t query) { return CALL16(check_item_usable, query); }
+
+/* ---- what research costs ---- */
+
+/* special_item_missing: is a part one of the twelve that cannot be researched (they come from the mystery trader), and the player does not have it?
+ * Tag: 27:0x4af6 FUN_10d0_4af6, FAR CDECL (near pointer to a struct PartQuery); AX = 0 or 1. */
+DECOMP(27, 0x4af6, special_item_missing, FAR_CDECL)
+uint16_t special_item_missing(uint16_t query)
+{
+  /* in the order of the bits of Player.special_parts */
+  static const struct { uint16_t category; uint8_t item; } specials[] = {
+      {PARTS_MECHANICAL, ITEM_MULTI_CARGO_POD}, {PARTS_ELECTRICAL, ITEM_MULTI_FUNCTION_POD}, {PARTS_SHIELDS, ITEM_LANGSTON_SHELL}, {PARTS_ARMOR, ITEM_MEGA_POLY_SHELL},
+      {PARTS_ROBOTS, ITEM_ALIEN_MINER}, {PARTS_BOMBS, ITEM_HUSH_A_BOOM}, {PARTS_TORPEDOES, ITEM_ANTI_MATTER_TORPEDO}, {PARTS_BEAMS, ITEM_MULTI_CONTAINED_MUNITION},
+      {PARTS_SHIP_HULLS, ITEM_MINI_MORPH}, {PARTS_ENGINES, ITEM_ENIGMA_PULSAR}, {PARTS_PLANETARY, ITEM_GENESIS_DEVICE}, {PARTS_MECHANICAL, ITEM_JUMP_GATE},
   };
-  uint16_t result = 0;
-  if (g_current_player != 0xffff) {
-    uint16_t bit = 0;
-    uint16_t index = NEAR_AT(uint8_t, (uint16_t)(request + 2));
-    uint16_t kind = NEAR_AT(uint16_ua, request);
-    for (uint16_t k = 0; k < sizeof items / sizeof items[0]; k++) {
-      if (items[k].kind == kind && items[k].index == index) bit = items[k].bit;
-    }
-    if (bit != 0 && (*player_special_items(g_current_player) & bit) == 0) result = 1;
-  }
+  FRAME_ENTER_REGS(0, 2);
+  const struct DesignSlot *part = &NEAR_AT(struct PartQuery, query).part;
+  bool missing = false;
+  for (uint16_t n = 0; g_current_player != NO_PLAYER && n < sizeof specials / sizeof specials[0]; n++)
+    if (specials[n].category == part->category && specials[n].item == part->item) missing = (me()->special_parts & 1 << n) == 0;
   FRAME_LEAVE();
-  return result;
+  return missing;
 }
 
-/* ---- 27:0x1546 ---------------------------------------------------------------------------------- */
-
-/* research_level_cost: 27:0x1546 (Ghidra FUN_10d0_1546). 190 bytes. ENTER 8,0; PUSH DI; PUSH SI.
- * FAR CDECL (field [BP+6], level [BP+8], player [BP+0xA]); DX:AX.
- * The research cost of reaching `level` in tech field `field` for `player`: ten times the sum of the
- * player's six tech levels (signed bytes at +0x1a of the record, 16-bit product) plus the table entry
- * of the level (27:0x064e + 4 * level, a dword in this code segment). The player's field cost modifier
- * (28:0x21ee(record, field + 8), the signed byte at +0x46 + field) then scales it: 1 leaves it, below 1
- * the cost grows to twice minus a quarter (x * 7 / 4), above 1 it halves (a signed division by 2). With
- * the slow-tech game flag (DS:0x80 bit 1) the result is doubled (32-bit). BP-8 holds the record offset,
- * BP-4 the running cost. */
+/* research_level_cost: what a technology level costs: a price for the level, and 10 more for each level that the player has in any field. Fields that are expensive
+ * for the race cost 75 percent more, cheap ones half; with slow tech advances everything costs twice as much.
+ * Tag: 27:0x1546 FUN_10d0_1546, FAR CDECL (field, level, player); DX:AX. */
 DECOMP(27, 0x1546, research_level_cost, FAR_CDECL)
 uint32_t research_level_cost(int16_t field, int16_t level, int16_t player)
 {
-  FRAME_ENTER_REGS(8, 2);
-  BP_LOCAL(uint16_ua, -8) = (uint16_t)((uint16_t)player * sizeof(struct Player));
-  int16_t level_sum = 0;
-  for (int16_t k = 0; k < TECH_FIELD_COUNT; k++) level_sum = (int16_t)(level_sum + *player_tech_level((uint16_t)player, (uint16_t)k));
-  int16_t scaled_sum = (int16_t)((uint16_t)level_sum * 10);
-  uint16_t table_at = (uint16_t)((uint16_t)level << 2);
-  uint32_t cost = (uint32_t)(int32_t)scaled_sum + cs_dword((uint16_t)(table_at + CS_TECH_COST_TABLE));
-  BP_LOCAL(uint32_ua, -4) = cost;
-  uint16_t modifier = CALL16(race_attribute, player_row_at((uint16_t)player), (uint16_t)(field + 8));
-  uint16_t above_one = (uint16_t)(modifier - 1);
-  if (above_one != 0) {
-    if ((int16_t)above_one < 0) cost = (cost << 1) - (uint32_t)((int32_t)cost >> 2);
-    else cost = (uint32_t)((int32_t)cost / 2);
-    BP_LOCAL(uint32_ua, -4) = cost;
-  }
-  if ((g_game_flags & GAME_FLAG_SLOW_TECH_MAYBE) != 0) {
-    cost = cost + cost;
-    BP_LOCAL(uint32_ua, -4) = cost;
-  }
+  enum { FRAME = 8, EXPENSIVE = 0, NORMAL = 1, FOR_EACH_LEVEL = 10 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  int16_t levels = 0;
+  for (uint16_t n = 0; n < TECH_FIELD_COUNT; n++) levels = (int16_t)(levels + player_row((uint16_t)player)->tech_levels[n]);
+  uint32_t cost = *FAR_REC(uint32_ua, SEG_SEL(27), (uint16_t)(LEVEL_COSTS + level * (int16_t)sizeof(uint32_t))) + (uint32_t)(int32_t)(int16_t)(levels * FOR_EACH_LEVEL);
+  const int16_t price = CALLS(race_attribute, DS_PLAYERS + player * (int16_t)sizeof(struct Player), RACE_ATTR_RESEARCH_COSTS + field);
+  if (price <= EXPENSIVE) cost = cost * 2 - (uint32_t)((int32_t)cost >> 2);
+  else if (price > NORMAL) cost = (uint32_t)((int32_t)cost / 2);
+  if ((g_game_flags & SLOW_TECH) != 0) cost *= 2;
   FRAME_LEAVE();
   return cost;
 }
+/* The field can be one of the other choices of the list too: then these read what follows, as the original does. */
+static int8_t my_level(uint16_t field)
+{
+  const int8_t *levels = me()->tech_levels;
+  return levels[field];
+}
+static uint32_t cost_of_next_level(uint16_t field) { return CALL(research_level_cost, field, my_level(field) + 1, g_current_player); }
+/* What the player has spent already on the next level of a field, in the prices of this game. */
+static uint32_t spent_on_field(uint16_t field)
+{
+  const uint32_ua *progress = me()->tech_progress;
+  return progress[field] * ((g_game_flags & SLOW_TECH) != 0 ? 2 : 1);
+}
 
-/* ---- 27:0x492e ---------------------------------------------------------------------------------- */
-
-/* research_budget_at_percent: 27:0x492e (Ghidra FUN_10d0_492e). 191 bytes. ENTER 0x16,0; PUSH DI;
- * PUSH SI. FAR CDECL (percent: the byte at [BP+6]); DX:AX.
- * What the current player would spend on research per turn at `percent` (the player's research percent
- * byte, +0x38 of the record, is set to it for the calculation and restored): the sum, over the
- * planets of the current player, of the planet's resources (9:0x4de8(planet, player), signed 16 bit)
- * or, for a planet with a production queue that holds entries, the resources 26:0x29da answers for
- * target -1 (its first_turn out word, BP-0x14: the planet's resources plus the research share, signed
- * 16 bit). BP-0x14 and BP-0x16 are the two out words of 26:0x29da. */
+/* research_budget_at_percent: what the current player would spend on research in a year if he gave it a percentage. On a planet with a production queue it is what the
+ * queue leaves.
+ * Tag: 27:0x492e FUN_10d0_492e, FAR CDECL (percent); DX:AX. */
 DECOMP(27, 0x492e, research_budget_at_percent, FAR_CDECL)
 uint32_t research_budget_at_percent(uint8_t percent)
 {
-  FRAME_ENTER_REGS(0x16, 2);
+  enum { FRAME = 22, FOR_RESEARCH_AT = -20, DONE_AT = -22, NO_ITEM = 0xffff };
+  FRAME_ENTER_REGS(FRAME, 2);
   uint32_t total = 0;
-  BP_LOCAL(uint32_ua, -8) = total;
-  int8_t saved_percent = *player_research_percent(g_current_player);
-  BP_LOCAL(int8_t, -0xd) = saved_percent;
-  *player_research_percent(g_current_player) = (int8_t)percent;
-  uint16_t planet_seg = g_planet_table_segment_maybe;
-  uint16_t at = g_planet_table;
-  uint16_t end = (uint16_t)(at + (uint16_t)(g_planet_count * sizeof(struct Planet)));
-  BP_LOCAL(uint16_ua, -0x10) = planet_seg;
-  if (end > at) {
-    for (; at < end; at = (uint16_t)(at + sizeof(struct Planet))) {
-      if (FAR_REC(struct Planet, planet_seg, at)->owner != g_current_player) continue;
-      int32_t resources = (int16_t)CALL16(planet_resources_per_year, at, planet_seg, g_current_player);
-      FARPTR queue = FAR_REC(struct Planet, planet_seg, at)->queue;
-      if (queue != 0 && FAR_REC(struct ProdQueueHdr, FP_SEG(queue), FP_OFF(queue))->count != 0) {
-        const uint16_t args[7] = {at, planet_seg, 0, 0, 0xffff, (uint16_t)(rt_bp - 0x14), (uint16_t)(rt_bp - 0x16)};
-        (void)rt_call_far((uint32_t)FN_production_simulate_queue, FAR_CDECL, args, 7);
-        resources = (int16_t)BP_LOCAL(uint16_ua, -0x14);
-      }
-      total += (uint32_t)resources;
-      BP_LOCAL(uint32_ua, -8) = total;
+  const int8_t old_percent = me()->research_percent;
+  me()->research_percent = (int8_t)percent;
+  for (uint16_t n = 0; n < g_planet_count; n++) {
+    const uint32_t at = own_planet(n);
+    if (at == 0) continue;
+    int16_t resources = CALLS(planet_resources_per_year, ARG32(at), g_current_player);
+    const uint32_t queue = FAR_AT(struct Planet, at)->queue;
+    if (queue != 0 && FAR_AT(struct ListHeader, queue)->count != 0) {
+      CALL(production_simulate_queue, ARG32(at), 0, 0, NO_ITEM, bp_near(FOR_RESEARCH_AT), bp_near(DONE_AT));
+      resources = BP_LOCAL(int16_ua, FOR_RESEARCH_AT);
     }
+    total += (uint32_t)(int32_t)resources;
   }
-  *player_research_percent(g_current_player) = BP_LOCAL(int8_t, -0xd);
+  me()->research_percent = old_percent;
   FRAME_LEAVE();
   return total;
 }
 
-/* ---- 27:0x49ee ---------------------------------------------------------------------------------- */
-
-/* research_cost_to_reach: 27:0x49ee (Ghidra FUN_10d0_49ee). 264 bytes. ENTER 0x18,0; PUSH DI; PUSH SI.
- * FAR CDECL (target_levels: a far pointer to six signed level bytes, [BP+6]); DX:AX.
- * The research the current player still has to spend to raise the six tech levels to the target
- * levels: -1 when any target is above 26. For each field below its target the cost of every level up
- * to the target is added with 27:0x1546 (the player's level in the record is raised one at a time, so
- * every step is costed with the levels reached so far), the research already spent in the field
- * (doubled with the slow-tech flag) is subtracted, and a field total below zero counts as zero. The six
- * levels are put back at the end (the copy is at BP-0x16). */
+/* research_cost_to_reach: what the current player still has to spend to reach six technology levels.
+ * Tag: 27:0x49ee FUN_10d0_49ee, FAR CDECL (far pointer to the levels); DX:AX = the cost, -1 when a level is above the highest. */
 DECOMP(27, 0x49ee, research_cost_to_reach, FAR_CDECL)
 uint32_t research_cost_to_reach(uint32_t target_levels)
 {
-  FRAME_ENTER_REGS(0x18, 2);
-  const uint16_t tseg = FP_SEG(target_levels), toff = FP_OFF(target_levels);
-  uint32_t total = 0;
-  BP_LOCAL(uint32_ua, -0xe) = total;
-  uint16_t k = 0;
-  while (k < TECH_FIELD_COUNT && *FAR_REC(int8_t, tseg, toff + k) <= TECH_LEVEL_MAX) k++;
-  if (k < TECH_FIELD_COUNT) {
-    FRAME_LEAVE();
-    return 0xffffffffu;
-  }
+  enum { FRAME = 24 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  const int8_t *target = FAR_AT(int8_t, target_levels);
+  int8_t *levels = me()->tech_levels, old_levels[TECH_FIELD_COUNT];
   for (uint16_t field = 0; field < TECH_FIELD_COUNT; field++) {
-    int8_t current = *player_tech_level(g_current_player, field);
-    BP_LOCAL(int8_t, (int16_t)(-0x16 + field)) = current;
-    if (*FAR_REC(int8_t, tseg, toff + field) > current) {
-      uint32_t spent = *player_research_spent(g_current_player, field);
-      BP_LOCAL(uint32_ua, -4) = spent;
-      if ((g_game_flags & GAME_FLAG_SLOW_TECH_MAYBE) != 0) {
-        spent = spent + spent;
-        BP_LOCAL(uint32_ua, -4) = spent;
-      }
-      uint32_t field_cost = 0u - spent;
-      BP_LOCAL(uint32_ua, -0xa) = field_cost;
-      if (*FAR_REC(int8_t, tseg, toff + field) > *player_tech_level(g_current_player, field)) {
-        do {
-          BP_LOCAL(uint16_ua, -6) = field;
-          const uint16_t args[3] = {field, (uint16_t)(int16_t)(*player_tech_level(g_current_player, field) + 1), g_current_player};
-          field_cost += rt_call_far((uint32_t)FN_research_level_cost, FAR_CDECL, args, 3);
-          BP_LOCAL(uint32_ua, -0xa) = field_cost;
-          *player_tech_level(g_current_player, field) += 1;
-        } while (*FAR_REC(int8_t, tseg, toff + field) > *player_tech_level(g_current_player, field));
-      }
-      if ((int16_t)(field_cost >> 16) < 0) field_cost = 0;
-      total += field_cost;
-      BP_LOCAL(uint32_ua, -0xe) = total;
-    }
+    if (target[field] <= TECH_LEVEL_MAX) continue;
+    FRAME_LEAVE();
+    return NO_COST;
   }
-  for (uint16_t field = 0; field < TECH_FIELD_COUNT; field++)
-    *player_tech_level(g_current_player, field) = BP_LOCAL(int8_t, (int16_t)(-0x16 + field));
+  uint32_t total = 0;
+  for (uint16_t field = 0; field < TECH_FIELD_COUNT; field++) {
+    old_levels[field] = levels[field];
+    if (target[field] <= levels[field]) continue;
+    uint32_t cost = 0 - spent_on_field(field);
+    for (; levels[field] < target[field]; levels[field]++) cost += cost_of_next_level(field); /* each level makes the next ones dearer */
+    if ((int32_t)cost > 0) total += cost;
+  }
+  memcpy(levels, old_levels, sizeof old_levels);
   FRAME_LEAVE();
   return total;
 }
 
-/* ---- 27:0x1c68 ---------------------------------------------------------------------------------- */
+/* ---- the research dialog ---- */
 
-/* BROWSERWNDPROC: 27:0x1c68 (Ghidra and export name BROWSERWNDPROC). 414 bytes. ENTER 0x2c,0; PUSH DI;
- * PUSH SI. FAR PASCAL (hwnd [BP+0xE], msg [BP+0xC], wParam [BP+0xA], lParam [BP+6]); DX:AX.
- * The window procedure of the item panel of the tech browser (BROWSERDLG creates it). The panel
- * shows the tech item request at DS:0x252a.
- *   WM_CREATE (1)        returns 0.
- *   WM_PAINT (0xf)       paints with 27:0x1e06(hdc, client width, client height, DS:0x252a); returns 0.
- *   WM_ERASEBKGND (0x14) fills the client area with the button face brush DS:0x10; returns 1.
- *   WM_SETCURSOR (0x20) and WM_LBUTTONDOWN (0x201): the mouse position (the cursor position in client
- *     coordinates, or lParam) is looked at only when the panel shows a starbase hull (kind 0x400) or a ship
- *     hull (kind 0x4000), DS:0xc7e is 0 and the point is in the 0x40 by 0x40 picture box (x 5 to 0x44,
- *     y from DS:0x54ee + 5 for 0x40 rows); there the cursor becomes the info cursor DS:0x4ac8, and a click
- *     copies the hull record (2:0x0000 for 0x400, 2:0x507c for 0x4000, indexed by the request's item byte
- *     DS:0x252c) to DS:0x26b6, clears the part count of every slot of the copy and shows it with
- *     24:0x091e(hwnd, x, y) (info kind 0xe, argument = the copy). Both return 1.
- *   Everything else (and the mouse outside the picture box) goes to DefWindowProc. */
-DECOMP(27, 0x1c68, BROWSERWNDPROC, FAR_PASCAL)
-uint32_t BROWSERWNDPROC(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lParam)
-{
-  FRAME_ENTER_REGS(0x2c, 2);
-  if (msg == WM_CREATE) {
-    FRAME_LEAVE();
-    return 0;
-  }
-  if (msg == WM_PAINT) {
-    uint16_t hdc = BeginPaint(hwnd, BP_FP(-0x2c));
-    GetClientRect(hwnd, BP_FP(-0xc));
-    const uint16_t args[4] = {hdc, BP_LOCAL(uint16_ua, -8), BP_LOCAL(uint16_ua, -6), DS_TECH_REQUEST};
-    (void)rt_call_far((uint32_t)FN_paint_tech_item_panel, FAR_CDECL, args, 4);
-    EndPaint(hwnd, BP_FP(-0x2c));
-    FRAME_LEAVE();
-    return 0;
-  }
-  if (msg == WM_ERASEBKGND) {
-    GetClientRect(hwnd, BP_FP(-0xc));
-    (void)FillRect(wParam, BP_FP(-0xc), g_brush_btnface);
-    FRAME_LEAVE();
-    return 1;
-  }
-  if (msg == WM_SETCURSOR) {
-    GetCursorPos(BP_FP(-4));
-    ScreenToClient(hwnd, BP_FP(-4));
-  } else if (msg == WM_LBUTTONDOWN) {
-    BP_LOCAL(uint16_ua, -4) = (uint16_t)lParam;
-    BP_LOCAL(uint16_ua, -2) = (uint16_t)(lParam >> 16);
-  } else {
-    uint32_t def = DefWindowProc(hwnd, msg, wParam, lParam);
-    FRAME_LEAVE();
-    return def;
-  }
-  if ((g_tech_arg_mask_maybe != 0x4000 && g_tech_arg_mask_maybe != 0x400) || g_tech_panel_locked_maybe != 0 ||
-      BP_LOCAL(int16_ua, -4) < 5 || BP_LOCAL(int16_ua, -4) >= 0x45 ||
-      (int16_t)(g_cell_height_10pt + 5) > BP_LOCAL(int16_ua, -2) || (int16_t)(g_cell_height_10pt + 0x45) <= BP_LOCAL(int16_ua, -2)) {
-    uint32_t def = DefWindowProc(hwnd, msg, wParam, lParam);
-    FRAME_LEAVE();
-    return def;
-  }
-  if (msg == WM_LBUTTONDOWN) {
-    g_info_kind_maybe = 0xe;
-    const uint16_t index[1] = {g_tech_arg_item_low_maybe};
-    uint32_t hull = rt_call_far(MK_FP(SEG_SEL(2), g_tech_arg_mask_maybe == 0x400 ? 0x0000 : 0x507c), FAR_CDECL, index, 1);
-    memcpy(LINN(DS_BROWSER_DESIGN_COPY), LIN(hull), SHIPDESIGN_COPY_BYTES);
-    struct ShipDesign *copy = (struct ShipDesign *)LINN(DS_BROWSER_DESIGN_COPY);
-    for (uint16_t k = 0; k < copy->slot_count; k++) (copy->slots + k)->count = 0;
-    g_info_arg_a_maybe = DS_BROWSER_DESIGN_COPY;
-    g_info_descriptor_plus04 = MEM_SEL_DGROUP;
-    g_info_arg_c_maybe = 0;
-    (void)CALL(show_info_popup, hwnd, BP_LOCAL(uint16_ua, -4), BP_LOCAL(uint16_ua, -2));
-  } else {
-    (void)SetCursor(g_cursor_info_panel);
-  }
-  FRAME_LEAVE();
-  return 1;
-}
+enum {
+  FIRST_FIELD_BUTTON = 1073, LAST_FIELD_BUTTON = 1078, NEXT_FIELD_COMBO = 1083, RESEARCH_HELP = 118, /* controls */
+  NEXT_SAME = 6, NEXT_LOWEST = 7 /* the field to research next, besides the fields; in the list the first comes before the fields */
+};
+/* What paint_research_dialog draws. In the low byte the left half, in the high byte the right one. */
+enum {
+  PAINT_STATUS = 3, PAINT_LATER = 4 /* only ask for a new painting of what depends on the field */, PAINT_LEFT = 15,
+  PAINT_COST = 768, PAINT_COST_NUMBERS = 512, PAINT_ALLOCATION = 1024, PAINT_INCOME = 2048, PAINT_SPENT = 4096, PAINT_PERCENT_LABEL = 8192, PAINT_PERCENT = 16384, PAINT_ALL = 0xffff
+};
+enum { CURRENT_TEXT = 440, FIELD_OF_STUDY_TEXT = 441, BUDGET_SAMPLE_TEXT = 894, YOUR_RACE_HAS_TEXT = 1275, NAME_MARGIN = 13, NO_NOTES = -1 };
 
-/* ---- 27:0x134c ---------------------------------------------------------------------------------- */
-
-/* research_dialog_click: 27:0x134c (Ghidra FUN_10d0_134c). 506 bytes. ENTER 0x2c,0; PUSH DI; PUSH SI.
- * FAR CDECL (hwnd [BP+6], x [BP+8], y [BP+0xA], modifiers [BP+0xC], the byte of wParam: bit 2 = shift).
- * AX = 1 when the click was used, 0 otherwise. RESEARCHDLG calls it for WM_LBUTTONDOWN and
- * WM_LBUTTONDBLCLK with the client position of the click.
- *  - On the up arrow (rect DS:0x29d6) or the down arrow (rect DS:0x29de) beside the research percent:
- *    while the mouse button is held (8:0x9aea starts the press, 8:0x9b74 answers "still held" and waits
- *    for the repeat) the edited percent DS:0xd0a moves by 1, or by 10 with shift, clamped to 0 to 100;
- *    when it changed, DS:0x26b2 = 27:0x492e(percent) and the panel is repainted with
- *    27:0x06ba(hwnd, dc, client rect, 0x4200). The press state (24 bytes, with the DC in its second word)
- *    is at BP-0x2a, the client rect at BP-0x12.
- *  - On a listed tech item (x 13 to the column x - 13, y inside the list that starts at DS:0x4b6e,
- *    line height DS:0x267a, DS:0x2888 lines): the item's request (dword at DS:0x4c52 + 4 * line) is copied
- *    to DS:0xbc2, 2:0x50f8 looks it up, and the info panel 24:0x091e is shown for kind 9.
- *  - On the "resources" text (x right of DS:0x5a5e, y in the band of 3 lines from DS:0xd10): the info
- *    panel shows the text of string 0x148 or 0x140 (kind 0xa, argument DS:0x2672); which one depends on
- *    the traits 4 and 0xc of the current player's race and on whether the click is in the upper half. */
+/* research_dialog_click: a click in the research dialog: on the arrows of the percentage (it repeats; with Shift in steps of 10), on a coming item, or on the notes about
+ * the race; the last two show a pop-up.
+ * Tag: 27:0x134c FUN_10d0_134c, FAR CDECL (window, x, y, keys); AX = 1 when it hit something. */
 DECOMP(27, 0x134c, research_dialog_click, FAR_CDECL)
 uint16_t research_dialog_click(uint16_t hwnd, int16_t x, int16_t y, uint16_t modifiers)
 {
-  FRAME_ENTER_REGS(0x2c, 2);
-  const uint32_t point = (uint32_t)(uint16_t)x | ((uint32_t)(uint16_t)y << 16);
-  int16_t direction;
-  uint16_t arrow_rect;
-  uint16_t frame_id;
-  if (PtInRect(MK_FP(MEM_SEL_DGROUP, DS_RESEARCH_UP_RECT), point) != 0) {
-    direction = 1;
-    arrow_rect = DS_RESEARCH_UP_RECT;
-    frame_id = 0xa0;
-  } else if (PtInRect(MK_FP(MEM_SEL_DGROUP, DS_RESEARCH_DOWN_RECT), point) != 0) {
-    direction = -1;
-    arrow_rect = DS_RESEARCH_DOWN_RECT;
-    frame_id = 0xa1;
-  } else {
-    uint16_t info_text;
-    if (!((int16_t)g_research_list_top_maybe > y ||
-          (int16_t)((int16_t)g_research_item_count_maybe * (int16_t)g_text_line_height + (int16_t)g_research_list_top_maybe) <= y ||
-          x <= 0xc || (int16_t)(g_research_column_x_maybe - 0xc) <= x)) {
-      /* a listed tech item */
-      int16_t line = idiv16_at((int16_t)(y - (int16_t)g_research_list_top_maybe), (int16_t)g_text_line_height, 0x1475);
-      g_info_request_maybe = NEAR_AT(uint32_ua, (uint16_t)((uint16_t)(line << 2) + DS_RESEARCH_ITEM_REQUESTS));
-      const uint16_t lookup[1] = {DS_INFO_ARG_A};
-      (void)rt_call_far((uint32_t)FN_check_item_usable, FAR_CDECL, lookup, 1);
-      g_info_kind_maybe = 9;
-    } else {
-      if ((int16_t)g_research_info_top_maybe == -1 || y < (int16_t)g_research_info_top_maybe ||
-          (int16_t)((int16_t)g_text_line_height * 3 + (int16_t)g_research_info_top_maybe) <= y ||
-          (int16_t)g_research_column_x_maybe >= x) {
-        FRAME_LEAVE();
-        return 0;
-      }
-      if (CALL16(race_has_trait, player_row_at(g_current_player), 4) == 0) {
-        info_text = 0x148;
-      } else {
-        int16_t half_band = three_halves((int16_t)g_text_line_height);
-        if ((int16_t)(half_band + (int16_t)g_research_info_top_maybe) > y ||
-            CALL16(race_has_trait, player_row_at(g_current_player), 0xc) == 0)
-          info_text = 0x140;
-        else
-          info_text = 0x148;
-      }
-      g_info_descriptor_plus04 = CALL16(string_by_number, info_text);
-      g_info_arg_a_maybe = g_research_label_width_maybe;
-      g_info_kind_maybe = 0xa;
+  enum { FRAME = 44, BUTTON_AT = -42, CLIENT_AT = -18, REPEAT_AFTER = 80, NOTE_LINES = 3, GENERALIZED_HELP = 320, BLEEDING_EDGE_HELP = 328 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  const uint32_t point = (uint32_t)(uint16_t)y << 16 | (uint16_t)x;
+  const bool up = PtInRect(ds_far(DS_PERCENT_UP), point) != 0;
+  if (up || PtInRect(ds_far(DS_PERCENT_DOWN), point) != 0) {
+    GetClientRect(hwnd, bp_far(CLIENT_AT));
+    CALL(init_button, bp_near(BUTTON_AT), hwnd, 0, up ? DS_PERCENT_UP : DS_PERCENT_DOWN, BUTTON_NO_SHAFT | BUTTON_FLAT | (up ? BUTTON_UP : BUTTON_DOWN), REPEAT_AFTER, 0, 0, 0);
+    const int16_t step = (int16_t)((up ? 1 : -1) * ((modifiers & MK_SHIFT) != 0 ? 10 : 1));
+    while (CALL16(track_button, bp_near(BUTTON_AT)) != 0) {
+      int16_t percent = (int16_t)(g_research_percent_edited + step);
+      if (percent < 0) percent = 0;
+      if (percent > 100) percent = 100;
+      if ((uint16_t)percent == g_research_percent_edited) continue;
+      g_research_percent_edited = (uint16_t)percent;
+      g_research_budget = CALL(research_budget_at_percent, ARG32((uint32_t)percent));
+      CALL(paint_research_dialog, hwnd, BP_LOCAL(struct PushButton, BUTTON_AT).dc, bp_near(CLIENT_AT), PAINT_PERCENT | PAINT_COST_NUMBERS);
     }
-    (void)CALL(show_info_popup, hwnd, (uint16_t)x, (uint16_t)y);
     FRAME_LEAVE();
     return 1;
   }
-  /* an arrow button: repeat while the button is held */
-  GetClientRect(hwnd, BP_FP(-0x12));
-  CALL(init_button, (uint16_t)(rt_bp - 0x2a), hwnd, 0, arrow_rect, frame_id, 0x50, 0, 0, 0);
-  const int16_t step = (modifiers & 4) == 0 ? 1 : 10;
-  while (CALL16(track_button, (uint16_t)(rt_bp - 0x2a)) != 0) {
-    int16_t percent = (int16_t)((int16_t)(step * direction) + (int16_t)g_research_percent_edit_maybe);
-    if (percent < 0) percent = 0;
-    if (percent > 100) percent = 100;
-    if ((uint16_t)percent != g_research_percent_edit_maybe) {
-      g_research_percent_edit_maybe = (uint16_t)percent;
-      g_research_budget_maybe = CALL(research_budget_at_percent, (uint16_t)percent, (uint16_t)(percent < 0 ? 0xffff : 0));
-      const uint16_t repaint[4] = {hwnd, BP_LOCAL(uint16_ua, -0x28), (uint16_t)(rt_bp - 0x12), 0x4200};
-      (void)rt_call_far((uint32_t)FN_paint_research_dialog, FAR_CDECL, repaint, 4);
+  const int16_t line = text_line(), list_top = (int16_t)g_dialog_list_y, notes_top = (int16_t)g_research_notes_top;
+  if (y >= list_top && y < (int16_t)((int16_t)g_research_item_count * line + list_top) && x >= NAME_MARGIN && x <= (int16_t)(g_research_right_x - NAME_MARGIN)) {
+    *(struct DesignSlot *)&INFO_WORD(INFO_ID) = (&NEAR_AT(struct DesignSlot, DS_COMING_ITEMS))[(int16_t)(y - list_top) / line];
+    part_state(DS_INFO + INFO_ID);
+    INFO_WORD(INFO_KIND) = INFO_KIND_TECH_ITEM;
+  } else {
+    if (notes_top == NO_NOTES || y < notes_top || y >= (int16_t)(line * NOTE_LINES + notes_top) || x <= (int16_t)g_research_right_x) {
+      FRAME_LEAVE();
+      return 0;
     }
+    uint16_t help = BLEEDING_EDGE_HELP;
+    if (i_have_trait(RACE_TRAIT_GENERALIZED_RESEARCH) && ((int16_t)(line_and_half() + notes_top) > y || !i_have_trait(RACE_TRAIT_BLEEDING_EDGE))) help = GENERALIZED_HELP;
+    INFO_WORD(INFO_ARG_4) = game_text(help);
+    INFO_WORD(INFO_ID) = g_research_right_width;
+    INFO_WORD(INFO_KIND) = INFO_KIND_TEXT;
   }
+  CALL(show_info_popup, hwnd, x, y);
   FRAME_LEAVE();
   return 1;
 }
 
-/* ---- 27:0x0000 ---------------------------------------------------------------------------------- */
+/* Stack slots of RESEARCHDLG. */
+enum { RESEARCH_PAINT_AT = -64, RESEARCH_WINDOW_AT = -32, RESEARCH_CLIENT_AT = -24, RESEARCH_ORDER_AT = -10, RESEARCH_MOUSE_AT = -4 };
 
-/* RESEARCHDLG's WM_INITDIALOG: the dialog loads the player's research percent and field, sizes the
- * six radio buttons, the close and help buttons and the dialog itself to the text, fills the "next
- * field" combo box and works out the resources the research would spend. Uses the frame of RESEARCHDLG
- * (the rectangles at BP-0x20 and BP-0x18). */
-static void research_dialog_init(uint16_t hwnd)
+/* Set up the research dialog: the size of everything depends on the font. */
+static void init_research_dialog(uint16_t window)
 {
-  g_research_percent_edit_maybe = (uint16_t)(int16_t)*player_research_percent(g_current_player);
-  uint16_t field = *player_research_field_bits(g_current_player) & 0xf;
-  g_research_field_maybe = field;
-  CheckRadioButton(hwnd, CMD_RESEARCH_FIELD_FIRST, CMD_RESEARCH_FIELD_LAST, (int16_t)(field + CMD_RESEARCH_FIELD_FIRST));
-  uint16_t hdc = GetDC(hwnd);
-  uint16_t old_font = SelectObject(hdc, g_font_arial_bold_8pt);
-  uint16_t title = (uint16_t)PENDING(1, CALL(string_by_number, 0x1b8));
-  int16_t title_width = (int16_t)(uint16_t)GetTextExtent(hdc, MK_FP(MEM_SEL_DGROUP, title), 7);
-  g_research_radio_width_maybe = 0;
-  for (int16_t id = CMD_RESEARCH_FIELD_FIRST; id <= CMD_RESEARCH_FIELD_LAST; id++) {
-    uint16_t length = (uint16_t)PENDING(3, CALL(load_string_near, (uint16_t)(id - 0x3dd), DS_TEXT_BUFFER));
-    int16_t width = (int16_t)(uint16_t)GetTextExtent(hdc, MK_FP(MEM_SEL_DGROUP, DS_TEXT_BUFFER), (int16_t)length);
-    if ((int16_t)g_research_radio_width_maybe < width) g_research_radio_width_maybe = (uint16_t)width;
-    uint16_t radio = GetDlgItem(hwnd, id);
-    SetWindowText(radio, MK_FP(MEM_SEL_DGROUP, DS_TEXT_BUFFER));
-    (void)SendMessage(radio, WM_SETFONT, g_font_arial_bold_8pt, 0);
+  enum { BUTTON_MARK = 64, LIST_ENTRIES = 8, FIRST_LABEL = 76, LAST_LABEL = 81, RIGHT_MARGIN = 48, MIDDLE_MARGIN = 40, BUTTON_WIDTH = 70, CLOSE_LEFT = 152, HELP_LEFT = 76, RIGHT_LINES = 10 };
+  g_research_percent_edited = (uint16_t)(int16_t)me()->research_percent;
+  g_dialog_choice = me()->research_fields & RESEARCH_NOW_MASK;
+  CheckRadioButton(window, FIRST_FIELD_BUTTON, LAST_FIELD_BUTTON, (int16_t)(g_dialog_choice + FIRST_FIELD_BUTTON));
+  const uint16_t dc = GetDC(window), old_font = SelectObject(dc, g_font_arial_bold_8pt);
+  const int16_t current_width = text_width(dc, game_text(CURRENT_TEXT), 7), line = text_line(), row = line_and_half();
+  g_research_radio_width = 0;
+  for (uint16_t field = 0; field < TECH_FIELD_COUNT; field++) {
+    const int16_t width = text_width(dc, DS_TEXT_BUFFER, load_value((uint16_t)(FIELD_NAMES + field)));
+    if ((int16_t)g_research_radio_width < width) g_research_radio_width = (uint16_t)width;
+    const uint16_t button = GetDlgItem(window, (int16_t)(FIRST_FIELD_BUTTON + field));
+    SetWindowText(button, ds_far(DS_TEXT_BUFFER));
+    SendMessage(button, WM_SETFONT, g_font_arial_bold_8pt, 0);
   }
-  g_research_radio_width_maybe = (uint16_t)(g_research_radio_width_maybe + 0x40);
-  int16_t y = (int16_t)((uint16_t)(g_text_line_height << 2) - (uint16_t)((int16_t)g_text_line_height >> 1) + 1);
-  for (int16_t id = CMD_RESEARCH_FIELD_FIRST; id <= CMD_RESEARCH_FIELD_LAST; id++) {
-    (void)SetWindowPos(GetDlgItem(hwnd, id), 0, 0x10, y, (int16_t)g_research_radio_width_maybe,
-                       three_halves((int16_t)g_text_line_height), SWP_NOZORDER | SWP_SHOWWINDOW);
-    y = (int16_t)(y + three_halves((int16_t)g_text_line_height));
+  g_research_radio_width = (uint16_t)(g_research_radio_width + BUTTON_MARK);
+  int16_t y = (int16_t)(line * 4 - (line >> 1) + 1);
+  for (uint16_t id = FIRST_FIELD_BUTTON; id <= LAST_FIELD_BUTTON; id++) {
+    place_control(window, id, 16, y, (int16_t)g_research_radio_width, row, SWP_SHOWWINDOW);
+    y = (int16_t)(y + row);
   }
-  uint16_t combo = GetDlgItem(hwnd, CMD_RESEARCH_NEXT_COMBO);
-  for (uint16_t k = 0; k <= 7; k++) {
-    uint16_t text = (uint16_t)PENDING(3, CALL(string_by_number, (uint16_t)(0x53 + k)));
-    (void)SendMessage(combo, CB_ADDSTRING, 0, MK_FP(MEM_SEL_DGROUP, text));
+  const uint16_t combo = GetDlgItem(window, NEXT_FIELD_COMBO);
+  for (uint16_t n = 0; n < LIST_ENTRIES; n++) SendMessage(combo, CB_ADDSTRING, 0, ds_far(game_text((uint16_t)(SAME_FIELD + n))));
+  const int16_t next = (int16_t)((int8_t)me()->research_fields >> RESEARCH_NEXT_SHIFT);
+  SendMessage(combo, CB_SETCURSEL, (uint16_t)(next == NEXT_SAME ? 0 : next < NEXT_SAME ? next + 1 : next), 0);
+  g_research_right_x = (uint16_t)(current_width + g_research_radio_width + MIDDLE_MARGIN);
+  g_research_label_width = 0;
+  for (uint16_t label = FIRST_LABEL; label <= LAST_LABEL; label++) {
+    const int16_t width = text_width(dc, DS_TEXT_BUFFER, load_value(label));
+    if ((int16_t)g_research_label_width < width) g_research_label_width = (uint16_t)width;
   }
-  int16_t next_field = (int16_t)((int8_t)*player_research_field_bits(g_current_player) >> 4);
-  if (next_field == 6) next_field = 0;
-  else if (next_field < 6) next_field++;
-  (void)SendMessage(combo, CB_SETCURSEL, (uint16_t)next_field, 0);
-  g_research_column_x_maybe = (uint16_t)(title_width + (int16_t)g_research_radio_width_maybe + 0x28);
-  g_research_label_width_maybe = 0;
-  for (int16_t id = 0x4c; id <= 0x51; id++) {
-    uint16_t length = (uint16_t)PENDING(3, CALL(load_string_near, (uint16_t)id, DS_TEXT_BUFFER));
-    int16_t width = (int16_t)(uint16_t)GetTextExtent(hdc, MK_FP(MEM_SEL_DGROUP, DS_TEXT_BUFFER), (int16_t)length);
-    if ((int16_t)g_research_label_width_maybe < width) g_research_label_width_maybe = (uint16_t)width;
+  g_research_right_width = (uint16_t)(g_research_label_width + text_width(dc, game_text(BUDGET_SAMPLE_TEXT), 7) + RIGHT_MARGIN);
+  y = (int16_t)(y + line * RIGHT_LINES);
+  const int16_t right = (int16_t)(g_research_right_width + g_research_right_x);
+  place_control(window, IDCANCEL, (int16_t)(right - CLOSE_LEFT), (int16_t)(y - row - 8), BUTTON_WIDTH, row, SWP_SHOWWINDOW);
+  place_control(window, RESEARCH_HELP, (int16_t)(right - HELP_LEFT), (int16_t)(y - row - 8), BUTTON_WIDTH, row, SWP_SHOWWINDOW);
+  GetWindowRect(window, bp_far(RESEARCH_WINDOW_AT));
+  GetClientRect(window, bp_far(RESEARCH_CLIENT_AT));
+  const RectUA *outer = &BP_LOCAL(RectUA, RESEARCH_WINDOW_AT), *client = &BP_LOCAL(RectUA, RESEARCH_CLIENT_AT);
+  SetWindowPos(window, 0, 0, 0, (int16_t)(outer->right - outer->left - client->right + right), (int16_t)(outer->bottom - outer->top - client->bottom + y), SWP_NOMOVE | SWP_NOZORDER);
+  CALL(window_place, window, DS_RESEARCH_PLACE, 1);
+  SelectObject(dc, old_font);
+  ReleaseDC(window, dc);
+  g_all_planets_resources = 0;
+  for (uint16_t n = 0; n < g_planet_count; n++) {
+    const uint32_t at = own_planet(n);
+    if (at != 0) g_all_planets_resources += (uint32_t)(int32_t)CALLS(planet_resources_per_year, ARG32(at), g_current_player);
   }
-  g_research_label_width_copy_maybe = g_research_label_width_maybe;
-  uint16_t sample = (uint16_t)PENDING(1, CALL(string_by_number, 0x37e));
-  int16_t sample_width = (int16_t)(uint16_t)GetTextExtent(hdc, MK_FP(MEM_SEL_DGROUP, sample), 7);
-  g_research_label_width_maybe = (uint16_t)(g_research_label_width_maybe + (uint16_t)(sample_width + 0x30));
-  y = (int16_t)(y + (int16_t)((uint16_t)g_text_line_height * 10));
-  const int16_t button_y = (int16_t)(y - three_halves((int16_t)g_text_line_height) - 8);
-  (void)SetWindowPos(GetDlgItem(hwnd, CMD_RESEARCH_CLOSE), 0, (int16_t)(g_research_label_width_maybe + g_research_column_x_maybe - 0x98),
-                     button_y, 0x46, three_halves((int16_t)g_text_line_height), SWP_NOZORDER | SWP_SHOWWINDOW);
-  (void)SetWindowPos(GetDlgItem(hwnd, CMD_RESEARCH_HELP), 0, (int16_t)(g_research_label_width_maybe + g_research_column_x_maybe - 0x4c),
-                     button_y, 0x46, three_halves((int16_t)g_text_line_height), SWP_NOZORDER | SWP_SHOWWINDOW);
-  GetWindowRect(hwnd, BP_FP(-0x20));
-  GetClientRect(hwnd, BP_FP(-0x18));
-  (void)SetWindowPos(hwnd, 0, 0, 0,
-                     (int16_t)(BP_LOCAL(int16_ua, -0x1c) - BP_LOCAL(int16_ua, -0x20) - BP_LOCAL(int16_ua, -0x14) + (int16_t)g_research_label_width_maybe +
-                               (int16_t)g_research_column_x_maybe),
-                     (int16_t)(y - BP_LOCAL(int16_ua, -0x1e) - BP_LOCAL(int16_ua, -0x12) + BP_LOCAL(int16_ua, -0x1a)), SWP_NOMOVE | SWP_NOZORDER);
-  CALL(window_place, hwnd, DS_RESEARCH_DLG_POS, 1);
-  (void)SelectObject(hdc, old_font);
-  (void)ReleaseDC(hwnd, hdc);
-  g_research_resources_total_maybe = 0;
-  uint16_t planet_seg = g_planet_table_segment_maybe;
-  uint16_t at = g_planet_table;
-  uint16_t end = (uint16_t)(at + (uint16_t)(g_planet_count * sizeof(struct Planet)));
-  if (end > at) {
-    for (; at < end; at = (uint16_t)(at + sizeof(struct Planet))) {
-      if (FAR_REC(struct Planet, planet_seg, at)->owner != g_current_player) continue;
-      int32_t resources = (int16_t)CALL16(planet_resources_per_year, at, planet_seg, g_current_player);
-      g_research_resources_total_maybe = (uint32_t)(g_research_resources_total_maybe + (uint32_t)resources);
-    }
-  }
-  const uint16_t budget_args[2] = {g_research_percent_edit_maybe, (uint16_t)((int16_t)g_research_percent_edit_maybe < 0 ? 0xffff : 0)};
-  g_research_budget_maybe = rt_call_far((uint32_t)FN_research_budget_at_percent, FAR_CDECL, budget_args, 2);
-  if ((g_ui_flags_b_maybe & 8) != 0) CALL(next_tutorial_step);
+  g_research_budget = CALL(research_budget_at_percent, ARG32((uint32_t)(int16_t)g_research_percent_edited));
+  tutorial_step();
 }
 
-/* RESEARCHDLG's WM_COMMAND (and, when the cursor is over nothing of interest, WM_SETCURSOR: the
- * original jumps into this code with the message's wParam and lParam). The radio buttons of the six
- * fields select the field and redraw the panel; the close button (id 2) stores a changed percent,
- * field or next field into the player's record and ends the dialog; the help button opens help topic
- * 0x42e. Returns the dialog procedure's result. Uses the frame of RESEARCHDLG. */
-static uint16_t research_dialog_command(uint16_t hwnd, uint16_t id, uint32_t lParam)
+/* Keep what the player chose; true = it is something new. */
+static bool save_research(uint16_t window)
 {
-  if ((uint16_t)(lParam >> 16) == 0 && id >= CMD_RESEARCH_FIELD_FIRST && id <= CMD_RESEARCH_FIELD_LAST) {
-    if (IsDlgButtonChecked(hwnd, (int16_t)id) == 0) return 0;
-    g_research_field_maybe = (uint16_t)(id - CMD_RESEARCH_FIELD_FIRST);
-    GetClientRect(hwnd, BP_FP(-0x18));
-    const uint16_t args[4] = {hwnd, 0, (uint16_t)(rt_bp - 0x18), 4};
-    (void)rt_call_far((uint32_t)FN_paint_research_dialog, FAR_CDECL, args, 4);
+  enum { TUTORIAL_RESEARCH = 4 };
+  struct Player *player = me();
+  int16_t next = (int16_t)SendMessage(GetDlgItem(window, NEXT_FIELD_COMBO), CB_GETCURSEL, 0, 0);
+  if (next == 0) next = NEXT_SAME;
+  else if (next <= NEXT_SAME) next--;
+  if ((player->research_fields & RESEARCH_NOW_MASK) == g_dialog_choice && (int8_t)player->research_fields >> RESEARCH_NEXT_SHIFT == next &&
+      player->research_percent == (int16_t)g_research_percent_edited)
+    return false;
+  player->research_percent = (int8_t)g_research_percent_edited;
+  player->research_fields = (uint8_t)(next << RESEARCH_NEXT_SHIFT | ((uint8_t)g_dialog_choice & RESEARCH_NOW_MASK));
+  BP_LOCAL(uint16_ua, RESEARCH_ORDER_AT) = (uint16_t)((player->research_fields << 8) + g_research_percent_edited);
+  CALL(log_order, LOG_RESEARCH, sizeof(uint16_t), bp_near(RESEARCH_ORDER_AT));
+  if ((g_ui_flags_b_maybe & TUTORIAL) != 0 && g_current_player == 0) {
+    g_tutorial_flags |= TUTORIAL_RESEARCH;
+    CALL(next_tutorial_step);
+  }
+  return true;
+}
+static uint16_t research_command(uint16_t window, uint16_t id, uint16_t notification)
+{
+  enum { HELP_CONTEXT = 1, RESEARCH_TOPIC = 1070 };
+  if (notification == 0 && id >= FIRST_FIELD_BUTTON && id <= LAST_FIELD_BUTTON) {
+    if (IsDlgButtonChecked(window, (int16_t)id) == 0) return 0;
+    g_dialog_choice = (uint16_t)(id - FIRST_FIELD_BUTTON);
+    GetClientRect(window, bp_far(RESEARCH_CLIENT_AT));
+    CALL(paint_research_dialog, window, 0, bp_near(RESEARCH_CLIENT_AT), PAINT_LATER);
     return 0;
   }
-  if (id == CMD_RESEARCH_CLOSE) {
-    uint16_t changed = 0;
-    int16_t next_field = (int16_t)(uint16_t)SendMessage(GetDlgItem(hwnd, CMD_RESEARCH_NEXT_COMBO), CB_GETCURSEL, 0, 0);
-    if (next_field == 0) next_field = 6;
-    else if (next_field <= 6) next_field--;
-    uint8_t bits = *player_research_field_bits(g_current_player);
-    if ((bits & 0xf) != g_research_field_maybe || (int16_t)((int8_t)bits >> 4) != next_field ||
-        (int16_t)*player_research_percent(g_current_player) != (int16_t)g_research_percent_edit_maybe) {
-      *player_research_percent(g_current_player) = (int8_t)g_research_percent_edit_maybe;
-      bits = (uint8_t)((bits & 0xf0) | (uint8_t)g_research_field_maybe);
-      *player_research_field_bits(g_current_player) = bits;
-      bits = (uint8_t)((bits & 0xf) | (uint8_t)(next_field << 4));
-      *player_research_field_bits(g_current_player) = bits;
-      BP_LOCAL(uint16_ua, -0xa) = (uint16_t)((uint16_t)(bits << 8) + g_research_percent_edit_maybe);
-      (void)CALL(log_order, LOG_RESEARCH, 2, (uint16_t)(rt_bp - 0xa));
-      changed = 1;
-      if ((g_ui_flags_b_maybe & 8) != 0 && g_current_player == 0) {
-        g_tutorial_flags |= 4;
-        CALL(next_tutorial_step);
-      }
-    }
-    CALL(window_place, hwnd, DS_RESEARCH_DLG_POS, 0);
-    (void)EndDialog(hwnd, (int16_t)changed);
-    g_research_percent_edit_maybe = 0xffff;
-    if ((g_ui_flags_b_maybe & 8) != 0) CALL(next_tutorial_step);
+  if (id == IDCANCEL) {
+    const bool changed = save_research(window);
+    CALL(window_place, window, DS_RESEARCH_PLACE, 0);
+    EndDialog(window, changed);
+    g_research_percent_edited = 0xffff;
+    tutorial_step();
     return 1;
   }
-  if (id == CMD_RESEARCH_HELP) {
-    (void)WinHelp(hwnd, MK_FP(MEM_SEL_DGROUP, g_help_file_name), 1, 0x42e);
-    return 1;
-  }
-  return 0;
+  if (id != RESEARCH_HELP) return 0;
+  WinHelp(window, ds_far(g_help_file_name), HELP_CONTEXT, RESEARCH_TOPIC);
+  return 1;
+}
+/* Is the mouse over something that has a pop-up? */
+static bool over_research_help(int16_t x, int16_t y)
+{
+  const int16_t right_x = (int16_t)g_research_right_x, list_top = (int16_t)g_dialog_list_y, notes_top = (int16_t)g_research_notes_top;
+  if (x >= NAME_MARGIN && x < (int16_t)(right_x - NAME_MARGIN + 1) && y >= list_top && y < (int16_t)((int16_t)g_research_item_count * text_line() + list_top)) return true;
+  return notes_top != NO_NOTES && y >= notes_top && y < (int16_t)(2 * text_line() + notes_top) && x > right_x;
 }
 
-/* RESEARCHDLG: 27:0x0000 (Ghidra and export name RESEARCHDLG). 1580 bytes. ENTER 0x42,0; PUSH DI;
- * PUSH SI. FAR PASCAL dialog procedure (hwnd [BP+0xE], msg [BP+0xC], wParam [BP+0xA], lParam [BP+6]);
- * AX only. The research dialog: the research percent (arrow buttons beside it), the field being
- * researched (six radio buttons 0x431 to 0x436) and the field researched next (combo box 0x43b), with an
- * information panel that 27:0x06ba draws. Frame: the paint structure is at BP-0x40, the client rect at
- * BP-0x18, the window rect at BP-0x20, the cursor point at BP-4.
- *   WM_PAINT (0xf)        BeginPaint, 27:0x06ba(hwnd, dc, client rect, -1), EndPaint; returns 1.
- *   WM_ERASEBKGND (0x14)  fills the client rect with the button face brush DS:0x10; returns 1.
- *   WM_CTLCOLOR (0x19)    for one of the six radio buttons, or any control of type 6 (static text), sets the
- *                         background colour DS:0x253a and returns the brush DS:0x10; otherwise 0.
- *   WM_SETCURSOR (0x20)   over the list of tech items or the text band the cursor becomes DS:0x4ac8 and
- *                         the result is 1; elsewhere the message is handled like WM_COMMAND.
- *   WM_INITDIALOG (0x110) see research_dialog_init.   WM_COMMAND (0x111) see research_dialog_command.
- *   WM_LBUTTONDOWN (0x201), WM_LBUTTONDBLCLK (0x203)  27:0x134c(hwnd, x, y, wParam); its result.
- * Every other message returns 0. */
+/* RESEARCHDLG: the dialog where the player chooses the field of research, the next one, and the share of the resources.
+ * Tag: 27:0x0000 (its export name), FAR PASCAL (window, message, wParam, lParam); AX. WM_SETCURSOR away from the pop-up places runs into the code for WM_COMMAND. */
 DECOMP(27, 0x0000, RESEARCHDLG, FAR_PASCAL)
 uint16_t RESEARCHDLG(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lParam)
 {
-  FRAME_ENTER_REGS(0x42, 2);
+  enum { FRAME = 66 };
+  FRAME_ENTER_REGS(FRAME, 2);
   uint16_t result = 0;
   switch (msg) {
-    case WM_COMMAND:
-      result = research_dialog_command(hwnd, wParam, lParam);
-      break;
     case WM_PAINT: {
-      uint16_t hdc = BeginPaint(hwnd, BP_FP(-0x40));
-      GetClientRect(hwnd, BP_FP(-0x18));
-      const uint16_t args[4] = {hwnd, hdc, (uint16_t)(rt_bp - 0x18), 0xffff};
-      (void)rt_call_far((uint32_t)FN_paint_research_dialog, FAR_CDECL, args, 4);
-      EndPaint(hwnd, BP_FP(-0x40));
+      const uint16_t dc = BeginPaint(hwnd, bp_far(RESEARCH_PAINT_AT));
+      GetClientRect(hwnd, bp_far(RESEARCH_CLIENT_AT));
+      CALL(paint_research_dialog, hwnd, dc, bp_near(RESEARCH_CLIENT_AT), PAINT_ALL);
+      EndPaint(hwnd, bp_far(RESEARCH_PAINT_AT));
       result = 1;
       break;
     }
     case WM_ERASEBKGND:
-      GetClientRect(hwnd, BP_FP(-0x18));
-      (void)FillRect(wParam, BP_FP(-0x18), g_brush_btnface);
+      GetClientRect(hwnd, bp_far(RESEARCH_CLIENT_AT));
+      FillRect(wParam, bp_far(RESEARCH_CLIENT_AT), g_brush_btnface);
       result = 1;
       break;
-    case WM_CTLCOLOR: {
-      int16_t id = CMD_RESEARCH_FIELD_FIRST;
-      do {
-        if (GetDlgItem(hwnd, id) == (uint16_t)lParam) break;
-        id++;
-      } while (id <= CMD_RESEARCH_FIELD_LAST);
-      if (id <= CMD_RESEARCH_FIELD_LAST || (uint16_t)(lParam >> 16) == 6) {
-        (void)SetBkColor(wParam, g_color_btnface);
-        result = g_brush_btnface;
-      }
+    case WM_CTLCOLOR:
+      if (!has_dialog_color(hwnd, lParam, FIRST_FIELD_BUTTON, LAST_FIELD_BUTTON)) break;
+      SetBkColor(wParam, g_color_btnface);
+      result = g_brush_btnface;
       break;
+    case WM_SETCURSOR: {
+      const PointUA *mouse = &BP_LOCAL(PointUA, RESEARCH_MOUSE_AT);
+      GetCursorPos(bp_far(RESEARCH_MOUSE_AT));
+      ScreenToClient(hwnd, bp_far(RESEARCH_MOUSE_AT));
+      if (over_research_help(mouse->x, mouse->y)) {
+        SetCursor(g_cursor_info_panel);
+        result = 1;
+        break;
+      }
     }
-    case WM_SETCURSOR:
-      GetCursorPos(BP_FP(-4));
-      ScreenToClient(hwnd, BP_FP(-4));
-      if (BP_LOCAL(int16_ua, -4) > 0xc && (int16_t)(g_research_column_x_maybe - 0xc) > BP_LOCAL(int16_ua, -4) &&
-          BP_LOCAL(int16_ua, -2) >= (int16_t)g_research_list_top_maybe &&
-          (int16_t)((int16_t)g_research_item_count_maybe * (int16_t)g_text_line_height + (int16_t)g_research_list_top_maybe) > BP_LOCAL(int16_ua, -2)) {
-        (void)SetCursor(g_cursor_info_panel);
-        result = 1;
-      } else if ((int16_t)g_research_info_top_maybe != -1 && BP_LOCAL(int16_ua, -2) >= (int16_t)g_research_info_top_maybe &&
-                 (int16_t)(g_text_line_height + g_text_line_height + g_research_info_top_maybe) > BP_LOCAL(int16_ua, -2) &&
-                 BP_LOCAL(int16_ua, -4) > (int16_t)g_research_column_x_maybe) {
-        (void)SetCursor(g_cursor_info_panel);
-        result = 1;
-      } else {
-        /* the original jumps into the WM_COMMAND code here, so this message is handled like a command */
-        result = research_dialog_command(hwnd, wParam, lParam);
-      }
-      break;
+      __attribute__((fallthrough));
+    case WM_COMMAND: result = research_command(hwnd, wParam, FP_SEG(lParam)); break;
     case WM_INITDIALOG:
-      research_dialog_init(hwnd);
+      init_research_dialog(hwnd);
       result = 1;
       break;
     case WM_LBUTTONDOWN:
-    case WM_LBUTTONDBLCLK: {
-      const uint16_t args[4] = {hwnd, (uint16_t)lParam, (uint16_t)(lParam >> 16), wParam};
-      result = (uint16_t)rt_call_far((uint32_t)FN_research_dialog_click, FAR_CDECL, args, 4);
-      break;
-    }
-    default:
-      break;
+    case WM_LBUTTONDBLCLK: result = CALL16(research_dialog_click, hwnd, ARG32(lParam), wParam); break;
+    default: break;
   }
   FRAME_LEAVE();
   return result;
 }
 
-/* ---- 27:0x06ba ---------------------------------------------------------------------------------- */
+/* ---- 27:0x06ba paint_research_dialog ---- */
 
-/* paint_research_dialog: 27:0x06ba (Ghidra FUN_10d0_06ba). 3218 bytes. ENTER 0x52,0; PUSH DI; PUSH SI.
- * FAR CDECL (hwnd [BP+6], hdc [BP+8] (0: use GetDC / ReleaseDC), clip_rect [BP+0xA] a near pointer to the
- * client rect, what [BP+0xC] see PAINT_* above). No result.
- * Draws the information panel of the research dialog in the font DS:0x2930 on the button face
- * colour: (what & 3) a box with "Tech Levels" and the six levels of the current player; the box of the
- * items still to come (the list of tech items by the level they need: categories 1 to 9 of the
- * request kinds, 2:0x50f8 answering the level + 1 for item (kind, index); the first 8 are remembered
- * as requests at DS:0x4c52 for the click handler 27:0x134c); the costs of the next level of the current
- * field (27:0x1546 less the research already spent, and the turns it takes at the research budget
- * DS:0x26b2); the resources of all planets (DS:0x27b6), the player's research resources, the research
- * percent with its two arrow buttons (rects DS:0x29d6 and DS:0x29de) and the budget; and the two extra
- * lines for the traits 4 and 0xc. A low-byte request of 4 without a box bit only asks for the region to be
- * repainted (InvalidateRect). The region the lines go to is the rect at BP-0x22 (left, top, right,
- * bottom), moved down as lines are drawn; BP-0x50 holds a field name (a string loaded by 8:0x8dc0), BP-0x32 a
- * control rect and BP-0x2a the 8-byte tech item request handed to 2:0x50f8 (kind, index word, then the
- * record pointer 2:0x50f8 stores). The text and background colours and the font are put back at the end.
- * The player's field nibble (+0x39, low half) is set to the displayed field (DS:0x51b2) while the list of
- * items is built and restored afterwards. */
+enum { NAME_AT = -80, COMBO_AT = -50, ITEM_AT = -42, BOX_AT = -34 };
+#define BOX BP_LOCAL(RectUA, BOX_AT) /* where the next line goes, and the ends of the box */
+
+static void move_down(int16_t pixels) { BOX.top = (int16_t)(BOX.top + pixels); }
+/* The edge of a box, and its title on it. */
+static void draw_titled_box(uint16_t dc, uint16_t title)
+{
+  CALL(draw_edge, dc, bp_near(BOX_AT), -1);
+  const uint16_t length = load_value(title);
+  text_out(dc, (int16_t)(BOX.left + 8), (int16_t)(BOX.top - (text_line() >> 1)), DS_TEXT_BUFFER, length);
+}
+/* Let Windows ask for a new painting of the inside of a box. */
+static void paint_box_later(uint16_t window)
+{
+  CALL(inflate_rect, bp_near(BOX_AT), -6, -(text_line() >> 1));
+  move_down((int16_t)(text_line() >> 1));
+  InvalidateRect(window, bp_far(BOX_AT), 1);
+}
+static void draw_label(uint16_t dc, int16_t x, uint16_t number) { text_before(dc, x, BOX.top, game_text(number), 0); }
+
+/* The box with the levels of the player. */
+static void draw_technology_status(uint16_t dc, int16_t current_width)
+{
+  enum { TITLE = 68 };
+  const int16_t line = text_line();
+  draw_titled_box(dc, TITLE);
+  move_down((int16_t)(line >> 1));
+  text_at(dc, (int16_t)(BOX.right - current_width - 8), BOX.top, CURRENT_TEXT, 7);
+  move_down(line);
+  text_at(dc, (int16_t)(BOX.left + 26), BOX.top, FIELD_OF_STUDY_TEXT, 14);
+  const int16_t level_x = (int16_t)(BOX.right - (current_width >> 1) - 8);
+  text_around(dc, level_x, BOX.top, DS_LEVEL, 5);
+  PatBlt(dc, (int16_t)(BOX.left + 8), (int16_t)(BOX.top + line), (int16_t)(BOX.right - BOX.left - 16), 1, BLACKNESS);
+  move_down((int16_t)((line >> 2) + line + 2));
+  for (uint16_t field = 0; field < TECH_FIELD_COUNT; field++) {
+    text_around(dc, level_x, BOX.top, DS_TEXT_BUFFER, (uint16_t)print_number((uint16_t)(int16_t)me()->tech_levels[field]));
+    move_down(line_and_half());
+  }
+}
+/* The box with the parts that the field that is shown brings: green when it takes one more level, blue up to 4. */
+static void draw_coming_items(uint16_t dc)
+{
+  enum { TITLE = 69, FAR_AWAY = 9 };
+  struct PartQuery *query = &BP_LOCAL(struct PartQuery, ITEM_AT);
+  struct Player *player = me();
+  const int16_t line = text_line();
+  draw_titled_box(dc, TITLE);
+  const uint8_t field_now = player->research_fields & RESEARCH_NOW_MASK;
+  g_research_item_count = 0;
+  g_dialog_list_y = (uint16_t)(BOX.top + line);
+  bool full = false;
+  for (int16_t levels = 1; levels <= FAR_AWAY && !full; levels++) {
+    SetTextColor(dc, levels == 1 ? DARK_GREEN : levels <= 4 ? DARK_BLUE : BLACK);
+    player->research_fields = (uint8_t)((player->research_fields & ~RESEARCH_NOW_MASK) | g_dialog_choice);
+    for (uint16_t category = PARTS_ENGINES; category != 0 && !full; category = (uint16_t)(category << 1)) {
+      query->part.category = category;
+      for (uint16_t item = 0;; item++) {
+        query->part.item = (uint8_t)item;
+        const uint16_t state = part_state(bp_near(ITEM_AT));
+        if (state == NO_SUCH_PART) break;
+        /* with total terraforming nobody needs the terraforming for one axis */
+        if (query->part.category == PARTS_TERRAFORMING && i_have_trait(RACE_TRAIT_TOTAL_TERRAFORMING) && (query->part.item == 8 || query->part.item == 12 || query->part.item == 16)) break;
+        const int16_t needs = (int16_t)(state - 1);
+        if (needs < levels || needs > (levels == FAR_AWAY ? TECH_LEVEL_MAX : levels)) continue;
+        move_down(line);
+        if ((int16_t)(BOX.top + line) > BOX.bottom) {
+          full = true;
+          break;
+        }
+        copy_value(query->record + offsetof(struct PartData, name));
+        text_out(dc, (int16_t)(BOX.left + 8), BOX.top, DS_TEXT_BUFFER, (uint16_t)strlen(LINN(DS_TEXT_BUFFER)));
+        if ((int16_t)g_research_item_count < MOST_COMING_ITEMS) (&NEAR_AT(struct DesignSlot, DS_COMING_ITEMS))[g_research_item_count++] = query->part;
+      }
+    }
+  }
+  player->research_fields = (uint8_t)((player->research_fields & ~RESEARCH_NOW_MASK) | field_now);
+  SetTextColor(dc, BLACK);
+}
+/* The box about the field that is shown: its next level, what that costs, and how long it takes. */
+static void draw_current_research(uint16_t window, uint16_t dc, bool numbers_only, int16_t value_x, int16_t sample_width)
+{
+  enum { TITLE = 70, NEEDED = 76, TIME_LEFT = 77, NEXT_FIELD = 82, MAXED_OUT = 825, NEVER = 826, YEARS = 827, COMBO_LEFT = 60, COMBO_LINES = 9 };
+  const int16_t line = text_line();
+  uint32_t cost = NO_COST;
+  if (my_level(g_dialog_choice) < TECH_LEVEL_MAX) {
+    cost = cost_of_next_level(g_dialog_choice) - spent_on_field(g_dialog_choice);
+    if ((int32_t)cost < 0) cost = 0;
+  }
+  if (numbers_only) {
+    move_down((int16_t)(2 * line_and_half() + line));
+    const uint16_t old_brush = SelectObject(dc, g_brush_btnface);
+    fill_box(dc, value_x, BOX.top, sample_width, line);
+    SelectObject(dc, old_brush);
+  } else {
+    draw_titled_box(dc, TITLE);
+    move_down(line);
+    CALL(load_string_near, g_dialog_choice + FIELD_NAMES, bp_near(NAME_AT));
+    push16((uint16_t)(my_level(g_dialog_choice) + 1));
+    push32(bp_far(NAME_AT));
+    const int16_t length = _wsprintf(ds_far(DS_TEXT_BUFFER), ds_far(DS_FIELD_AND_LEVEL), MK_FP(rt_ss, rt_sp));
+    drop_words(3);
+    text_before(dc, value_x, BOX.top, DS_TEXT_BUFFER, (uint16_t)length);
+    move_down(line_and_half());
+    draw_label(dc, value_x, NEEDED);
+    const uint16_t written = (uint16_t)print_long(ds_far(DS_TEXT_BUFFER), g_fmt_long, cost);
+    if (cost == NO_COST) text_at(dc, value_x, BOX.top, MAXED_OUT, 9);
+    else text_out(dc, value_x, BOX.top, DS_TEXT_BUFFER, written);
+    move_down(line_and_half());
+    draw_label(dc, value_x, TIME_LEFT);
+  }
+  if (cost == NO_COST) {
+    text_at(dc, value_x, BOX.top, MAXED_OUT, 9);
+  } else if (cost != 0 && g_research_budget == 0) {
+    text_at(dc, value_x, BOX.top, NEVER, 12);
+  } else {
+    uint32_t years = 1;
+    if (cost != 0) {
+      int32_t budget = (int32_t)g_research_budget; /* with generalized research half of it goes to the other fields */
+      if (i_have_trait(RACE_TRAIT_GENERALIZED_RESEARCH)) budget -= budget >> 1;
+      years = (uint32_t)idiv32((int32_t)((uint32_t)budget + cost - 1), budget);
+    }
+    const uint16_t format = game_text(YEARS);
+    push16(years == 1 ? ' ' : 's');
+    const int16_t length = print_long(ds_far(DS_TEXT_BUFFER), format, years);
+    drop_words(1);
+    text_out(dc, value_x, BOX.top, DS_TEXT_BUFFER, (uint16_t)length);
+  }
+  text_before(dc, (int16_t)(value_x - COMBO_LEFT), (int16_t)(BOX.top + line + 5), game_text(NEXT_FIELD), 0);
+  GetClientRect(GetDlgItem(window, NEXT_FIELD_COMBO), bp_far(COMBO_AT));
+  MapWindowPoints(GetDlgItem(window, NEXT_FIELD_COMBO), window, bp_far(COMBO_AT), 2);
+  if ((int16_t)(value_x - BP_LOCAL(RectUA, COMBO_AT).left) != COMBO_LEFT)
+    place_control(window, NEXT_FIELD_COMBO, (int16_t)(value_x - COMBO_LEFT), (int16_t)(BOX.top + line + 2), (int16_t)(BOX.right - value_x + 50), (int16_t)(line * COMBO_LINES), SWP_NOREDRAW);
+}
+/* A number in the box about the resources. */
+static void draw_amount(uint16_t dc, int16_t x, uint32_t amount, int16_t clear)
+{
+  const int16_t length = print_long(ds_far(DS_TEXT_BUFFER), g_fmt_long, amount);
+  CALL(draw_text_right, dc, x, BOX.top, DS_TEXT_BUFFER, length, clear);
+}
+static void draw_percent_buttons(uint16_t dc, int16_t x)
+{
+  enum { WIDTH = 15 };
+  const int16_t left = (int16_t)(text_width(dc, DS_PERCENT, 1) + x + 4);
+  text_out(dc, x, BOX.top, DS_PERCENT_DRAWN, 1);
+  RectUA *up = &NEAR_AT(RectUA, DS_PERCENT_UP);
+  *up = (RECT16){left, (int16_t)(BOX.top - 4), (int16_t)(left + WIDTH), (int16_t)((text_line() >> 1) + BOX.top + 1)};
+  NEAR_AT(RectUA, DS_PERCENT_DOWN) = *up;
+  OffsetRect(ds_far(DS_PERCENT_DOWN), 0, (int16_t)(up->bottom - up->top - 1));
+  CALL(draw_button, dc, DS_PERCENT_UP, BUTTON_NO_SHAFT | BUTTON_FLAT | BUTTON_UP, 0, 0);
+  CALL(draw_button, dc, DS_PERCENT_DOWN, BUTTON_NO_SHAFT | BUTTON_FLAT | BUTTON_DOWN, 0, 0);
+}
+/* The box about the resources: those of all planets, what research got and gets. */
+static void draw_allocation(uint16_t dc, uint16_t what, int16_t value_x, int16_t sample_width)
+{
+  enum { TITLE = 71, INCOME = 78, SPENT_LAST_YEAR = 79, BUDGETED = 80, NEXT_BUDGET = 81 };
+  const int16_t numbers_x = (int16_t)(value_x + sample_width);
+  const bool numbers_only = (what & PAINT_PERCENT) != 0 && (what & PAINT_LEFT) == 0;
+  if ((what & PAINT_ALLOCATION) != 0) draw_titled_box(dc, TITLE);
+  move_down(text_line());
+  if ((what & PAINT_INCOME) != 0) {
+    draw_label(dc, value_x, INCOME);
+    draw_amount(dc, numbers_x, g_all_planets_resources, 0);
+  }
+  move_down(line_and_half());
+  if ((what & PAINT_SPENT) != 0) {
+    draw_label(dc, value_x, SPENT_LAST_YEAR);
+    draw_amount(dc, numbers_x, me()->research_last_year_maybe, 0);
+  }
+  move_down(line_and_half());
+  int16_t clear = 0;
+  if ((what & PAINT_PERCENT_LABEL) != 0) draw_label(dc, value_x, BUDGETED);
+  else if (numbers_only) clear = text_width(dc, DS_100, 3);
+  const int16_t length = print_number(g_research_percent_edited);
+  CALL(draw_text_right, dc, numbers_x, BOX.top, DS_TEXT_BUFFER, length, clear);
+  if (!numbers_only) draw_percent_buttons(dc, numbers_x);
+  move_down(line_and_half());
+  if (!numbers_only) draw_label(dc, value_x, NEXT_BUDGET);
+  draw_amount(dc, numbers_x, g_research_budget, sample_width);
+}
+/* "Your race has ..." for the two traits that matter for research. */
+static void draw_race_notes(uint16_t dc)
+{
+  static const struct { uint16_t trait, text; } notes[] = {{RACE_TRAIT_GENERALIZED_RESEARCH, 306}, {RACE_TRAIT_BLEEDING_EDGE, 314}};
+  g_research_notes_top = (uint16_t)NO_NOTES;
+  if (!i_have_trait(RACE_TRAIT_GENERALIZED_RESEARCH) && !i_have_trait(RACE_TRAIT_BLEEDING_EDGE)) return;
+  const int16_t length = (int16_t)CALL16(load_string_near, YOUR_RACE_HAS_TEXT, bp_near(NAME_AT));
+  use_bold(dc);
+  BOX.left = (int16_t)(g_research_right_x + 8);
+  move_down((int16_t)(text_line() * 3));
+  g_research_notes_top = (uint16_t)BOX.top;
+  const int16_t width = (int16_t)GetTextExtent(dc, bp_far(NAME_AT), length);
+  for (uint16_t n = 0; n < 2; n++) {
+    if (!i_have_trait(notes[n].trait)) continue;
+    TextOut(dc, BOX.left, BOX.top, bp_far(NAME_AT), length);
+    text_out(dc, (int16_t)(BOX.left + width), BOX.top, DS_TEXT_BUFFER, load_value(notes[n].text));
+    move_down((int16_t)(text_line() + 2));
+  }
+}
+
+/* paint_research_dialog: draw the research dialog, or a part of it: on the left the levels of the player and the parts that will come, on the right the cost of the next
+ * level and the resources.
+ * Tag: 27:0x06ba FUN_10d0_06ba, FAR CDECL (window, device context or 0, near pointer to the client rectangle, PAINT_*); no result. */
 DECOMP(27, 0x06ba, paint_research_dialog, FAR_CDECL)
 void paint_research_dialog(uint16_t hwnd, uint16_t hdc, uint16_t clip_rect, uint16_t what)
 {
-  FRAME_ENTER_REGS(0x52, 2);
-#define BOX BP_LOCAL(RECT16, -0x22)
-#define LINE ((int16_t)g_text_line_height)
-  const uint8_t what_lo = (uint8_t)what, what_hi = (uint8_t)(what >> 8);
-  bool own_dc = false;
-  if (hdc == 0) {
-    own_dc = true;
-    hdc = GetDC(hwnd);
+  enum { FRAME = 82, LEFT_LINES = 13, RIGHT_LINES = 8 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  const uint16_t dc = hdc != 0 ? hdc : GetDC(hwnd);
+  const int16_t line = text_line(), right_x = (int16_t)g_research_right_x;
+  const uint16_t old_font = SelectObject(dc, g_font_arial_bold_8pt);
+  const uint32_t old_color = SetTextColor(dc, BLACK), old_background = SetBkColor(dc, g_color_btnface);
+  const bool later = (what & PAINT_LATER) != 0 && (what & PAINT_STATUS) == 0;
+  if ((uint8_t)what != 0) {
+    const int16_t current_width = text_width(dc, game_text(CURRENT_TEXT), 7);
+    SetRect(bp_far(BOX_AT), 8, line, (int16_t)(right_x - 8), (int16_t)(LEFT_LINES * line));
+    if ((what & PAINT_STATUS) != 0) draw_technology_status(dc, current_width);
+    SetRect(bp_far(BOX_AT), 8, (int16_t)(line_and_half() + BOX.bottom), (int16_t)(right_x - 8), (int16_t)(NEAR_AT(RectUA, clip_rect).bottom - 8));
+    if (later) paint_box_later(hwnd);
+    else draw_coming_items(dc);
   }
-  uint16_t old_font = SelectObject(hdc, g_font_arial_bold_8pt);
-  uint32_t old_text_color = SetTextColor(hdc, 0);
-  uint32_t old_bk_color = SetBkColor(hdc, g_color_btnface);
-  if (what_lo != 0) {
-    uint16_t title = (uint16_t)PENDING(1, CALL(string_by_number, 0x1b8));
-    int16_t title_width = text_width(hdc, title, 7);
-    (void)SetRect(BP_FP(-0x22), 8, LINE, (int16_t)(g_research_column_x_maybe - 8), (int16_t)(13 * LINE));
-    if ((what_lo & PAINT_LEVELS_BOX) != 0) {
-      /* the box with the six tech levels */
-      CALL(draw_edge, hdc, (uint16_t)(rt_bp - 0x22), 0xffff);
-      uint16_t length = CALL16(load_string_near, 0x44, DS_TEXT_BUFFER);
-      BP_LOCAL(uint16_ua, -4) = length;
-      text_out_ds(hdc, (int16_t)(BOX.left + 8), (int16_t)(BOX.top - (LINE >> 1)), DS_TEXT_BUFFER, (int16_t)length);
-      BOX.top = (int16_t)(BOX.top + (LINE >> 1));
-      uint16_t title_again = (uint16_t)PENDING(3, CALL(string_by_number, 0x1b8));
-      text_out_ds(hdc, (int16_t)(BOX.right - title_width - 8), BOX.top, title_again, 7);
-      BOX.top = (int16_t)(BOX.top + LINE);
-      uint16_t label = (uint16_t)PENDING(3, CALL(string_by_number, 0x1b9));
-      text_out_ds(hdc, (int16_t)(BOX.left + 0x1a), BOX.top, label, 0xe);
-      int16_t level_x = (int16_t)(BOX.right - (title_width >> 1) - 8);
-      BP_LOCAL(int16_ua, -6) = level_x;
-      CALL(draw_text_centred, hdc, (uint16_t)level_x, (uint16_t)BOX.top, DS_STR_LEVEL, 5);
-      (void)PatBlt(hdc, (int16_t)(BOX.left + 8), (int16_t)(BOX.top + LINE), (int16_t)(BOX.right - BOX.left - 0x10), 1, BLACKNESS);
-      BOX.top = (int16_t)(BOX.top + (LINE >> 2) + LINE + 2);
-      for (uint16_t field = 0; field < TECH_FIELD_COUNT; field++) {
-        push_word((uint16_t)(int16_t)*player_tech_level(g_current_player, field));
-        int16_t written = _wsprintf(ds_far(DS_TEXT_BUFFER), ds_far(g_fmt_int), MK_FP(rt_ss, rt_sp));
-        pop_words(1);
-        CALL(draw_text_centred, hdc, (uint16_t)level_x, (uint16_t)BOX.top, DS_TEXT_BUFFER, (uint16_t)written);
-        BOX.top = (int16_t)(BOX.top + three_halves(LINE));
-      }
-    }
-    (void)SetRect(BP_FP(-0x22), 8, (int16_t)(three_halves(LINE) + BOX.bottom), (int16_t)(g_research_column_x_maybe - 8),
-                  (int16_t)(NEAR_AT(int16_ua, (uint16_t)(clip_rect + 6)) - 8));
-    if ((what_lo & PAINT_INVALIDATE_ONLY) != 0 && (what_lo & PAINT_LEVELS_BOX) == 0) {
-      CALL(inflate_rect, (uint16_t)(rt_bp - 0x22), 0xfffa, (uint16_t)-(LINE >> 1));
-      BOX.top = (int16_t)(BOX.top + (LINE >> 1));
-      InvalidateRect(hwnd, BP_FP(-0x22), 1);
-    } else {
-      /* the box with the items still to come, by the level they need */
-      CALL(draw_edge, hdc, (uint16_t)(rt_bp - 0x22), 0xffff);
-      uint16_t length = CALL16(load_string_near, 0x45, DS_TEXT_BUFFER);
-      text_out_ds(hdc, (int16_t)(BOX.left + 8), (int16_t)(BOX.top - (LINE >> 1)), DS_TEXT_BUFFER, (int16_t)length);
-      const uint16_t displayed_field = *player_research_field_bits(g_current_player) & 0xf;
-      g_research_item_count_maybe = 0;
-      g_research_list_top_maybe = (uint16_t)(BOX.top + g_text_line_height);
-      bool list_full = false;
-      for (int16_t level = 1; level < 10 && !list_full; level++) {
-        /* the items needing this level (the last group: this level and every higher one) */
-        const int16_t first_level = level, last_level = (level == 9) ? 0x1a : level;
-        if (level == 1) (void)SetTextColor(hdc, 0x00007f00);
-        else if (level >= 2 && level <= 4) (void)SetTextColor(hdc, 0x007f0000);
-        else (void)SetTextColor(hdc, 0);
-        uint16_t bit = 1;
-        *player_research_field_bits(g_current_player) =
-            (uint8_t)((*player_research_field_bits(g_current_player) & 0xf0) | (uint8_t)g_research_field_maybe);
-        while (bit != 0 && !list_full) {
-          uint16_t index = 0;
-          BP_LOCAL(uint16_ua, -0x2a) = bit;
-          for (;;) {
-            BP_LOCAL(uint16_ua, -0x28) = (uint16_t)((index & 0xff) | (BP_LOCAL(uint8_t, -0x27) << 8));
-            const uint16_t lookup[1] = {(uint16_t)(rt_bp - 0x2a)};
-            uint16_t needs = (uint16_t)rt_call_far((uint32_t)FN_check_item_usable, FAR_CDECL, lookup, 1);
-            if (needs == 0) break;
-            if (BP_LOCAL(uint16_ua, -0x2a) == 0x2000 &&
-                CALL16(race_has_trait, player_row_at(g_current_player), 1) != 0) {
-              uint8_t item = BP_LOCAL(uint8_t, -0x28);
-              if (item == 8 || item == 0xc || item == 0x10) break;
-            }
-            int16_t needed_level = (int16_t)(needs - 1);
-            if (needed_level >= first_level && needed_level <= last_level) {
-              BOX.top = (int16_t)(BOX.top + LINE);
-              if ((int16_t)(BOX.top + LINE) > BOX.bottom) {
-                list_full = true;
-                break;
-              }
-              uint32_t record = BP_LOCAL(uint32_ua, -0x26);
-              const uint8_t *name = (const uint8_t *)LIN(MK_FP(FP_SEG(record), (uint16_t)(FP_OFF(record) + 8)));
-              uint16_t name_length = cstr_length(name);
-              memcpy(LINN(DS_TEXT_BUFFER), name, (size_t)name_length + 1);
-              text_out_ds(hdc, (int16_t)(BOX.left + 8), BOX.top, DS_TEXT_BUFFER, (int16_t)name_length);
-              if ((int16_t)g_research_item_count_maybe < 8) {
-                uint16_t at = (uint16_t)(g_research_item_count_maybe << 2);
-                NEAR_AT(uint16_ua, (uint16_t)(at + DS_RESEARCH_ITEM_REQUESTS)) = BP_LOCAL(uint16_ua, -0x2a);
-                NEAR_AT(uint16_ua, (uint16_t)(at + DS_RESEARCH_ITEM_REQUESTS + 2)) = BP_LOCAL(uint16_ua, -0x28);
-                g_research_item_count_maybe = (uint16_t)(g_research_item_count_maybe + 1);
-              }
-            }
-            index++;
-          }
-          if (list_full) break;
-          bit = (uint16_t)(bit << 1);
-        }
-      }
-      *player_research_field_bits(g_current_player) =
-          (uint8_t)((*player_research_field_bits(g_current_player) & 0xf0) | (uint8_t)displayed_field);
-      (void)SetTextColor(hdc, 0);
-    }
-  }
-  /* the box with the cost of the next level, the resources and the research percent */
-  (void)SetRect(BP_FP(-0x22), (int16_t)(g_research_column_x_maybe + 8), LINE,
-                (int16_t)(g_research_label_width_maybe + g_research_column_x_maybe - 8), (int16_t)(LINE << 3));
-  const int16_t value_x = (int16_t)(BOX.left + g_research_label_width_copy_maybe + 8);
-  const int16_t value_x2 = (int16_t)(value_x + text_width(hdc, DS_STR_999999, 6));
-  if ((what_lo & PAINT_INVALIDATE_ONLY) != 0 && (what_lo & PAINT_LEVELS_BOX) == 0) {
-    CALL(inflate_rect, (uint16_t)(rt_bp - 0x22), 0xfffa, (uint16_t)-(LINE >> 1));
-    BOX.top = (int16_t)(BOX.top + (LINE >> 1));
-    InvalidateRect(hwnd, BP_FP(-0x22), 1);
+  SetRect(bp_far(BOX_AT), (int16_t)(right_x + 8), line, (int16_t)(g_research_right_width + right_x - 8), (int16_t)(line * RIGHT_LINES));
+  const int16_t value_x = (int16_t)(BOX.left + g_research_label_width + 8), sample_width = text_width(dc, DS_999999, 6);
+  if (later) {
+    paint_box_later(hwnd);
   } else {
-    if ((what_hi & (PAINT_COST_LINES >> 8)) != 0) {
-      /* the cost of the next level of the displayed field, less the research already spent in it */
-      uint32_t cost;
-      if (*player_tech_level(g_current_player, g_research_field_maybe) >= TECH_LEVEL_MAX) {
-        cost = 0xffffffffu;
-      } else {
-        const uint16_t cost_args[3] = {g_research_field_maybe,
-                                       (uint16_t)(int16_t)(*player_tech_level(g_current_player, g_research_field_maybe) + 1),
-                                       g_current_player};
-        cost = rt_call_far((uint32_t)FN_research_level_cost, FAR_CDECL, cost_args, 3);
-        uint32_t spent = *player_research_spent(g_current_player, g_research_field_maybe);
-        if ((g_game_flags & GAME_FLAG_SLOW_TECH_MAYBE) != 0) spent = spent + spent;
-        cost = cost - spent;
-        if ((int16_t)(cost >> 16) < 0) cost = 0;
-      }
-      if ((what_hi & (PAINT_COST_NUMBERS >> 8)) != 0 && (what_lo & PAINT_BOX_ANY) == 0) {
-        BOX.top = (int16_t)(BOX.top + three_halves(LINE) * 2 + LINE);
-        uint16_t old_brush = SelectObject(hdc, g_brush_btnface);
-        (void)PatBlt(hdc, value_x, BOX.top, (int16_t)(value_x2 - value_x), LINE, PATCOPY);
-        (void)SelectObject(hdc, old_brush);
-      } else {
-        CALL(draw_edge, hdc, (uint16_t)(rt_bp - 0x22), 0xffff);
-        uint16_t length = CALL16(load_string_near, 0x46, DS_TEXT_BUFFER);
-        text_out_ds(hdc, (int16_t)(BOX.left + 8), (int16_t)(BOX.top - (LINE >> 1)), DS_TEXT_BUFFER, (int16_t)length);
-        BOX.top = (int16_t)(BOX.top + LINE);
-        (void)CALL(load_string_near, (uint16_t)(g_research_field_maybe + 0x54), (uint16_t)(rt_bp - 0x50));
-        push_word((uint16_t)(int16_t)(*player_tech_level(g_current_player, g_research_field_maybe) + 1));
-        push_word(rt_ss);
-        push_word((uint16_t)(rt_bp - 0x50));
-        {
-          int16_t written = _wsprintf(ds_far(DS_TEXT_BUFFER), ds_far(DS_FMT_TECH_LEVEL), MK_FP(rt_ss, rt_sp));
-          pop_words(3);
-          CALL(draw_text_right, hdc, (uint16_t)value_x, (uint16_t)BOX.top, DS_TEXT_BUFFER, (uint16_t)written, 0);
-        }
-        BOX.top = (int16_t)(BOX.top + three_halves(LINE));
-        push_dword(0);
-        uint16_t label_a = CALL16(string_by_number, 0x4c);
-        pop_words(2);
-        CALL(draw_text_right, hdc, (uint16_t)value_x, (uint16_t)BOX.top, label_a, 0, 0);
-        push_dword(cost);
-        int16_t written = _wsprintf(ds_far(DS_TEXT_BUFFER), ds_far(g_fmt_long), MK_FP(rt_ss, rt_sp));
-        pop_words(2);
-        if (cost == 0xffffffffu) {
-          uint16_t never = (uint16_t)PENDING(3, CALL(string_by_number, 0x339));
-          text_out_ds(hdc, value_x, BOX.top, never, 9);
-        } else {
-          BP_LOCAL(uint16_ua, -4) = (uint16_t)written;
-          text_out_ds(hdc, value_x, BOX.top, DS_TEXT_BUFFER, written);
-        }
-        BOX.top = (int16_t)(BOX.top + three_halves(LINE));
-        push_dword(0);
-        uint16_t label_b = CALL16(string_by_number, 0x4d);
-        pop_words(2);
-        CALL(draw_text_right, hdc, (uint16_t)value_x, (uint16_t)BOX.top, label_b, 0, 0);
-      }
-      /* the turns the research of the next level takes at the budget */
-      bool show_turns = false;
-      if (cost == 0xffffffffu) {
-        uint16_t never = (uint16_t)PENDING(3, CALL(string_by_number, 0x339));
-        text_out_ds(hdc, value_x, BOX.top, never, 9);
-      } else if (cost == 0) {
-        cost = 1;
-        show_turns = true;
-      } else if (g_research_budget_maybe == 0) {
-        uint16_t none = (uint16_t)PENDING(3, CALL(string_by_number, 0x33a));
-        text_out_ds(hdc, value_x, BOX.top, none, 0xc);
-      } else {
-        int32_t budget = (int32_t)g_research_budget_maybe;
-        if (CALL16(race_has_trait, player_row_at(g_current_player), 4) != 0) budget = budget - (budget >> 1);
-        cost = (uint32_t)idiv32_at((int32_t)((uint32_t)budget + cost - 1), budget, 0x0e45);
-        show_turns = true;
-      }
-      if (show_turns) {
-        push_word(cost == 1 ? 0x20 : 0x73);
-        push_dword(cost);
-        uint16_t turns_format = CALL16(string_by_number, 0x33b);
-        int16_t written = _wsprintf(ds_far(DS_TEXT_BUFFER), ds_far(turns_format), MK_FP(rt_ss, rt_sp));
-        pop_words(3);
-        text_out_ds(hdc, value_x, BOX.top, DS_TEXT_BUFFER, written);
-      }
-      /* the combo box of the next field sits under this text */
-      push_dword(0);
-      uint16_t next_label = CALL16(string_by_number, 0x52);
-      pop_words(2);
-      CALL(draw_text_right, hdc, (uint16_t)(value_x - 0x3c), (uint16_t)(BOX.top + LINE + 5), next_label, 0, 0);
-      GetClientRect(GetDlgItem(hwnd, CMD_RESEARCH_NEXT_COMBO), BP_FP(-0x32));
-      MapWindowPoints(GetDlgItem(hwnd, CMD_RESEARCH_NEXT_COMBO), hwnd, BP_FP(-0x32), 2);
-      if ((int16_t)(value_x - BP_LOCAL(int16_ua, -0x32)) != 0x3c) {
-        (void)SetWindowPos(GetDlgItem(hwnd, CMD_RESEARCH_NEXT_COMBO), 0, (int16_t)(value_x - 0x3c), (int16_t)(BOX.top + LINE + 2),
-                           (int16_t)(BOX.right - value_x + 0x32), (int16_t)(LINE * 9), SWP_NOREDRAW | SWP_NOZORDER);
-      }
-    }
-    BOX.top = (int16_t)(three_halves(LINE) + BOX.bottom);
-    BOX.bottom = (int16_t)((LINE << 3) + BOX.top);
-    if ((what_hi & (PAINT_RESOURCES_BOX >> 8)) != 0) {
-      CALL(draw_edge, hdc, (uint16_t)(rt_bp - 0x22), 0xffff);
-      uint16_t length = CALL16(load_string_near, 0x47, DS_TEXT_BUFFER);
-      text_out_ds(hdc, (int16_t)(BOX.left + 8), (int16_t)(BOX.top - (LINE >> 1)), DS_TEXT_BUFFER, (int16_t)length);
-    }
-    BOX.top = (int16_t)(BOX.top + LINE);
-    if ((what_hi & (PAINT_RESOURCES_TOTAL >> 8)) != 0) {
-      push_dword(0);
-      uint16_t label = CALL16(string_by_number, 0x4e);
-      pop_words(2);
-      CALL(draw_text_right, hdc, (uint16_t)value_x, (uint16_t)BOX.top, label, 0, 0);
-      push_dword(g_research_resources_total_maybe);
-      int16_t written = _wsprintf(ds_far(DS_TEXT_BUFFER), ds_far(g_fmt_long), MK_FP(rt_ss, rt_sp));
-      pop_words(2);
-      CALL(draw_text_right, hdc, (uint16_t)value_x2, (uint16_t)BOX.top, DS_TEXT_BUFFER, (uint16_t)written, 0);
-    }
-    BOX.top = (int16_t)(BOX.top + three_halves(LINE));
-    if ((what_hi & (PAINT_RESOURCES_SPENT >> 8)) != 0) {
-      push_dword(0);
-      uint16_t label = CALL16(string_by_number, 0x4f);
-      pop_words(2);
-      CALL(draw_text_right, hdc, (uint16_t)value_x, (uint16_t)BOX.top, label, 0, 0);
-      push_dword(*(uint32_ua *)LINN((uint16_t)(player_row_at(g_current_player) + offsetof(struct PlayerResearch, research_resources_maybe))));
-      int16_t written = _wsprintf(ds_far(DS_TEXT_BUFFER), ds_far(g_fmt_long), MK_FP(rt_ss, rt_sp));
-      pop_words(2);
-      CALL(draw_text_right, hdc, (uint16_t)value_x2, (uint16_t)BOX.top, DS_TEXT_BUFFER, (uint16_t)written, 0);
-    }
-    BOX.top = (int16_t)(BOX.top + three_halves(LINE));
-    int16_t percent_width = 0;
-    if ((what_hi & (PAINT_PERCENT_LABEL >> 8)) != 0) {
-      push_dword(0);
-      uint16_t label = CALL16(string_by_number, 0x50);
-      pop_words(2);
-      CALL(draw_text_right, hdc, (uint16_t)value_x, (uint16_t)BOX.top, label, 0, 0);
-    } else if ((what_hi & (PAINT_PERCENT_VALUE >> 8)) != 0 && (what_lo & PAINT_BOX_ANY) == 0) {
-      percent_width = text_width(hdc, DS_STR_100, 3);
-    }
-    push_word(g_research_percent_edit_maybe);
-    int16_t written = _wsprintf(ds_far(DS_TEXT_BUFFER), ds_far(g_fmt_int), MK_FP(rt_ss, rt_sp));
-    pop_words(1);
-    CALL(draw_text_right, hdc, (uint16_t)value_x2, (uint16_t)BOX.top, DS_TEXT_BUFFER, (uint16_t)written, (uint16_t)percent_width);
-    if (!((what_hi & (PAINT_PERCENT_VALUE >> 8)) != 0 && (what_lo & PAINT_BOX_ANY) == 0)) {
-      /* the percent sign and the two arrow buttons beside it */
-      int16_t sign_width = text_width(hdc, DS_STR_PERCENT_SIGN, 1);
-      text_out_ds(hdc, value_x2, BOX.top, DS_STR_PERCENT_SIGN_2, 1);
-      int16_t arrows_left = (int16_t)(sign_width + value_x2 + 4);
-      RECT16 *up = (RECT16 *)LINN(DS_RESEARCH_UP_RECT);
-      RECT16 *down = (RECT16 *)LINN(DS_RESEARCH_DOWN_RECT);
-      up->left = arrows_left;
-      up->top = (int16_t)(BOX.top - 4);
-      up->right = (int16_t)(arrows_left + 0xf);
-      up->bottom = (int16_t)((LINE >> 1) + BOX.top + 1);
-      down->left = arrows_left;
-      down->top = up->top;
-      down->right = up->right;
-      down->bottom = up->bottom;
-      OffsetRect(ds_far(DS_RESEARCH_DOWN_RECT), 0, (int16_t)(up->bottom - up->top - 1));
-      CALL(draw_button, hdc, DS_RESEARCH_UP_RECT, 0xa0, 0, 0);
-      CALL(draw_button, hdc, DS_RESEARCH_DOWN_RECT, 0xa1, 0, 0);
-    }
-    BOX.top = (int16_t)(BOX.top + three_halves(LINE));
-    if (!((what_hi & (PAINT_PERCENT_VALUE >> 8)) != 0 && (what_lo & PAINT_BOX_ANY) == 0)) {
-      push_dword(0);
-      uint16_t label = CALL16(string_by_number, 0x51);
-      pop_words(2);
-      CALL(draw_text_right, hdc, (uint16_t)value_x, (uint16_t)BOX.top, label, 0, 0);
-    }
-    push_dword(g_research_budget_maybe);
-    written = _wsprintf(ds_far(DS_TEXT_BUFFER), ds_far(g_fmt_long), MK_FP(rt_ss, rt_sp));
-    pop_words(2);
-    CALL(draw_text_right, hdc, (uint16_t)value_x2, (uint16_t)BOX.top, DS_TEXT_BUFFER, (uint16_t)written, (uint16_t)(value_x2 - value_x));
-    if (CALL16(race_has_trait, player_row_at(g_current_player), 4) == 0 &&
-        CALL16(race_has_trait, player_row_at(g_current_player), 0xc) == 0) {
-      g_research_info_top_maybe = 0xffff;
-    } else {
-      /* the extra lines of the traits 4 and 0xc */
-      uint16_t length = CALL16(load_string_near, 0x4fb, (uint16_t)(rt_bp - 0x50));
-      BP_LOCAL(uint16_ua, -2) = length;
-      (void)SelectObject(hdc, g_font_arial_bold_8pt);
-      BOX.left = (int16_t)(g_research_column_x_maybe + 8);
-      BOX.top = (int16_t)(BOX.top + LINE * 3);
-      g_research_info_top_maybe = (uint16_t)BOX.top;
-      int16_t name_width = (int16_t)(uint16_t)GetTextExtent(hdc, BP_FP(-0x50), (int16_t)BP_LOCAL(uint16_ua, -2));
-      if (CALL16(race_has_trait, player_row_at(g_current_player), 4) != 0) {
-        (void)TextOut(hdc, BOX.left, BOX.top, BP_FP(-0x50), (int16_t)BP_LOCAL(uint16_ua, -2));
-        uint16_t trait_length = CALL16(load_string_near, 0x132, DS_TEXT_BUFFER);
-        text_out_ds(hdc, (int16_t)(BOX.left + name_width), BOX.top, DS_TEXT_BUFFER, (int16_t)trait_length);
-        BOX.top = (int16_t)(BOX.top + LINE + 2);
-      }
-      if (CALL16(race_has_trait, player_row_at(g_current_player), 0xc) != 0) {
-        (void)TextOut(hdc, BOX.left, BOX.top, BP_FP(-0x50), (int16_t)BP_LOCAL(uint16_ua, -2));
-        uint16_t trait_length = CALL16(load_string_near, 0x13a, DS_TEXT_BUFFER);
-        text_out_ds(hdc, (int16_t)(name_width + BOX.left), BOX.top, DS_TEXT_BUFFER, (int16_t)trait_length);
-      }
-    }
+    if ((what & PAINT_COST) != 0) draw_current_research(hwnd, dc, (what & PAINT_COST_NUMBERS) != 0 && (what & PAINT_LEFT) == 0, value_x, sample_width);
+    BOX.top = (int16_t)(line_and_half() + BOX.bottom);
+    BOX.bottom = (int16_t)(line * RIGHT_LINES + BOX.top);
+    draw_allocation(dc, what, value_x, sample_width);
+    draw_race_notes(dc);
   }
-  (void)SetBkColor(hdc, old_bk_color);
-  (void)SetTextColor(hdc, old_text_color);
-  (void)SelectObject(hdc, old_font);
-  if (own_dc) (void)ReleaseDC(hwnd, hdc);
-#undef LINE
-#undef BOX
+  SetBkColor(dc, old_background);
+  SetTextColor(dc, old_color);
+  SelectObject(dc, old_font);
+  if (hdc == 0) ReleaseDC(hwnd, dc);
   FRAME_LEAVE();
 }
 
-/* ---- 27:0x1604 ---------------------------------------------------------------------------------- */
+/* ---- the technology browser ---- */
 
-enum { BROWSER_STEP_LIMIT = 0x15e }; /* BROWSERDLG gives up stepping through the items after this many tries */
+enum { ONLY_USABLE = 266 /* a check box */, KIND_COMBO = 267, PREVIOUS_ITEM = 1070, NEXT_ITEM = 1071 }; /* controls */
+static struct PartQuery *browser_item(void) { return &NEAR_AT(struct PartQuery, DS_BROWSER_ITEM); }
+static uint16_t kind_at(uint16_t place) { return *FAR_REC(uint16_ua, SEG_SEL(27), (uint16_t)(BROWSER_KINDS + place * sizeof(uint16_t))); }
+static void repaint_browser_panel(void) { InvalidateRect(g_browser_panel, 0, 1); }
 
-/* Forget the tech browser: save its position, clear DS:0x14e and DS:0xd3e and uncheck its entry (command
- * 0x100) in submenu 5 of the main window's menu. WM_DESTROY and the close button both do it. */
-static void browser_forget_dialog(uint16_t hwnd)
+static void forget_browser(uint16_t window)
 {
-  CALL(window_place, hwnd, DS_BROWSER_DLG_POS, 0);
+  enum { HELP_MENU = 5, BROWSER_COMMAND = 256 };
+  CALL(window_place, window, DS_BROWSER_PLACE, 0);
   g_hwnd_modeless_dialog = 0;
-  g_tech_pending_flag_maybe = 0;
-  const uint16_t menu_args[2] = {g_main_window, 5};
-  uint16_t menu = (uint16_t)rt_call_far((uint32_t)FN_get_main_submenu, FAR_CDECL, menu_args, 2);
-  (void)CheckMenuItem(menu, 0x0100, 0);
+  g_browser_shows_item = 0;
+  CheckMenuItem(CALL16(get_main_submenu, g_main_window, HELP_MENU), BROWSER_COMMAND, 0);
 }
-/* Ask 2:0x50f8 about the tech item request DS:0x252a. */
-static uint16_t check_tech_request(void)
+/* Another kind was picked from the list: show its first part, or the first one that the player can use. */
+static void show_first_of_kind(uint16_t window)
 {
-  const uint16_t request[1] = {DS_TECH_REQUEST};
-  return (uint16_t)rt_call_far((uint32_t)FN_check_item_usable, FAR_CDECL, request, 1);
-}
-/* Repaint the item panel (the whole window, erasing). */
-static void repaint_item_panel(void) { InvalidateRect(g_hwnd_modeless_list_maybe, 0, 1); }
-
-/* BROWSERDLG's WM_COMMAND (see BROWSERDLG). The browser steps through the items with the request
- * DS:0x252a: the kind word and the item byte. The kinds are the words of the table at cs:0x062c
- * (index 1 to 16); the combo box's first entry means "all kinds". 2:0x50f8 answers 0 for an item that does
- * not exist, 1 for an item the player can use, 0xffff for one that is not allowed and anything else for the
- * level it needs; 27:0x4af6 tells the special items the player lacks. Returns the dialog result. */
-static uint16_t browser_dialog_command(uint16_t hwnd, uint16_t id, uint16_t notification)
-{
-  if (id == CMD_RESEARCH_CLOSE) {
-    browser_forget_dialog(hwnd);
-    (void)EndDialog(hwnd, 1);
-    if ((g_ui_flags_b_maybe & 8) != 0) CALL(next_tutorial_step);
-    return 1;
+  const bool only_usable = IsDlgButtonChecked(window, ONLY_USABLE) != 0;
+  const int32_t chosen = (int32_t)SendMessage(GetDlgItem(window, KIND_COMBO), CB_GETCURSEL, 0, 0);
+  if (chosen < 0) return;
+  struct PartQuery *shown = browser_item();
+  shown->part.category = kind_at(chosen == 0 ? 1 : (uint16_t)chosen);
+  shown->part.item = 0;
+  for (;;) {
+    const uint16_t state = part_state(DS_BROWSER_ITEM);
+    if (state == NO_SUCH_PART) shown->record = 0;
+    if (state == NO_SUCH_PART || state == USABLE || !only_usable) break;
+    shown->part.item++;
   }
-  if (id == CMD_BROWSER_KIND_COMBO) {
-    /* another kind chosen: the first item of it that fits (the first usable one when the check box is clear) */
-    if (notification != 1) return 0;
-    const bool unchecked = IsDlgButtonChecked(hwnd, CMD_BROWSER_ONLY_AVAILABLE) == 0;
-    const uint32_t chosen = SendMessage(GetDlgItem(hwnd, CMD_BROWSER_KIND_COMBO), CB_GETCURSEL, 0, 0);
-    if ((int16_t)(chosen >> 16) < 0) return 0;
-    uint16_t entry = (uint16_t)chosen;
-    if ((chosen >> 16) == 0 && entry < 1) entry = 1;
-    g_tech_arg_mask_maybe = cs_word((uint16_t)(CS_TECH_KIND_TABLE + entry + entry));
-    g_tech_arg_item_low_maybe = 0;
-    for (;;) {
-      uint16_t answer = check_tech_request();
-      if (answer == 0) {
-        g_tech_arg_record_maybe = 0;
+  repaint_browser_panel();
+}
+/* Go to the next or the previous part that may be shown, of one kind or of all kinds. */
+static void step_browser(uint16_t window, bool forward)
+{
+  enum { MOST_TRIES = 350, FAR_BACK = 100 }; /* an item above that: it went back over the first one */
+  struct PartQuery *shown = browser_item();
+  const uint8_t first_item = shown->part.item;
+  const bool all_kinds = SendMessage(GetDlgItem(window, KIND_COMBO), CB_GETCURSEL, 0, 0) == 0;
+  uint16_t first_kind = 0;
+  while (first_kind <= LAST_KIND && kind_at(first_kind) != shown->part.category) first_kind++;
+  const bool only_usable = IsDlgButtonChecked(window, ONLY_USABLE) != 0;
+  uint16_t kind = first_kind, state = NO_SUCH_PART, tries = 0;
+  bool step = true;
+  for (;;) {
+    if (step) {
+      shown->part.item = (uint8_t)(shown->part.item + (forward ? 1 : -1));
+      if (shown->part.item == first_item && !all_kinds) break;
+    }
+    if (tries++ > MOST_TRIES) {
+      shown->record = 0;
+      repaint_browser_panel();
+      return;
+    }
+    state = part_state(DS_BROWSER_ITEM);
+    step = true;
+    if (state != NO_SUCH_PART) {
+      if (state == USABLE || (!only_usable && (state != NEVER_USABLE || CALL16(special_item_missing, DS_BROWSER_ITEM) == 0))) break;
+    } else if (forward) {
+      if (all_kinds) {
+        kind = kind >= LAST_KIND ? 1 : kind + 1;
+        shown->part.category = kind_at(kind);
+      } else if (shown->part.item == 0) {
+        shown->record = 0;
         break;
       }
-      if (answer == 1 || unchecked) break;
-      g_tech_arg_item_low_maybe = (uint8_t)(g_tech_arg_item_low_maybe + 1);
-    }
-    repaint_item_panel();
-    return 0;
-  }
-  if (id != CMD_BROWSER_NEXT && id != CMD_BROWSER_PREVIOUS) return 0;
-  /* previous / next item */
-  const uint16_t start_item = g_tech_arg_item_low_maybe;
-  const bool all_kinds = SendMessage(GetDlgItem(hwnd, CMD_BROWSER_KIND_COMBO), CB_GETCURSEL, 0, 0) == 0;
-  uint16_t start_kind = 0;
-  for (uint16_t at = CS_TECH_KIND_TABLE; at < CS_TECH_KIND_TABLE_END; at = (uint16_t)(at + 2)) {
-    if (cs_word(at) == g_tech_arg_mask_maybe) break;
-    start_kind++;
-  }
-  uint16_t kind_pos = start_kind;
-  const bool unchecked = IsDlgButtonChecked(hwnd, CMD_BROWSER_ONLY_AVAILABLE) == 0;
-  const uint8_t step = (id == CMD_BROWSER_NEXT) ? 1 : 0xff;
-  uint16_t tries = 0;
-  uint16_t answer = 0;
-  enum { STEP, RETRY, JUDGE, SETTLE, CLEAR } state = STEP;
-  for (;;) {
-    if (state == STEP) {
-      g_tech_arg_item_low_maybe = (uint8_t)(step + g_tech_arg_item_low_maybe);
-      state = (g_tech_arg_item_low_maybe == start_item && !all_kinds) ? SETTLE : RETRY;
-    }
-    if (state == RETRY) {
-      uint16_t before = tries++;
-      if ((int16_t)before > BROWSER_STEP_LIMIT) {
-        state = CLEAR;
-      } else {
-        answer = check_tech_request();
-        if (answer != 0) {
-          state = JUDGE;
-        } else if (id == CMD_BROWSER_NEXT && all_kinds) {
-          kind_pos++;
-          if ((int16_t)kind_pos >= 0x11) kind_pos = 1;
-          g_tech_arg_mask_maybe = cs_word((uint16_t)(CS_TECH_KIND_TABLE + kind_pos + kind_pos));
-          g_tech_arg_item_low_maybe = 0;
-        } else if (g_tech_arg_item_low_maybe == 0 && !all_kinds) {
-          g_tech_arg_record_maybe = 0;
-          state = SETTLE;
-        } else if (id == CMD_BROWSER_PREVIOUS && all_kinds && g_tech_arg_item_low_maybe > 0x64) {
-          kind_pos--;
-          if ((int16_t)kind_pos <= 0) kind_pos = 0x10;
-          g_tech_arg_mask_maybe = cs_word((uint16_t)(CS_TECH_KIND_TABLE + kind_pos + kind_pos));
-          g_tech_arg_item_low_maybe = (uint8_t)((g_tech_arg_item_low_maybe & 0x64) | 0x64);
-        } else if (id == CMD_BROWSER_NEXT) {
-          g_tech_arg_item_low_maybe = 0;
-        } else {
-          state = JUDGE;
-        }
-      }
-    }
-    if (state == JUDGE) {
-      if (answer == 1) {
-        state = SETTLE;
-      } else if (answer == 0 || !unchecked) {
-        state = STEP;
-        continue;
-      } else if (answer == 0xffff) {
-        const uint16_t request[1] = {DS_TECH_REQUEST};
-        state = ((uint16_t)rt_call_far((uint32_t)FN_special_item_missing_maybe, FAR_CDECL, request, 1) != 0) ? STEP : SETTLE;
-        if (state == STEP) continue;
-      } else {
-        state = SETTLE;
-      }
-    }
-    if (state == SETTLE) {
-      const bool same_place = g_tech_arg_item_low_maybe == start_item && start_kind == kind_pos;
-      if (same_place && (answer == 1 || unchecked)) return 0;
-      if (same_place && check_tech_request() == 1) return 0;
-      if (same_place) g_tech_arg_record_maybe = 0;
-      repaint_item_panel();
-      return 0;
-    }
-    if (state == CLEAR) {
-      g_tech_arg_record_maybe = 0;
-      repaint_item_panel();
-      return 0;
+      shown->part.item = 0;
+      step = false;
+    } else if (shown->part.item == 0 && !all_kinds) {
+      shown->record = 0;
+      break;
+    } else if (all_kinds && shown->part.item > FAR_BACK) {
+      kind = kind <= 1 ? LAST_KIND : kind - 1;
+      shown->part.category = kind_at(kind);
+      shown->part.item = FAR_BACK;
+      step = false;
     }
   }
+  if (shown->part.item == first_item && kind == first_kind) {
+    if (state == USABLE || !only_usable || part_state(DS_BROWSER_ITEM) == USABLE) return;
+    shown->record = 0;
+  }
+  repaint_browser_panel();
+}
+static uint16_t browser_command(uint16_t window, uint16_t id, uint16_t notification)
+{
+  if (id == IDCANCEL) {
+    forget_browser(window);
+    EndDialog(window, 1);
+    tutorial_step();
+    return 1;
+  }
+  if (id == KIND_COMBO && notification == CBN_SELCHANGE) show_first_of_kind(window);
+  if (id == NEXT_ITEM || id == PREVIOUS_ITEM) step_browser(window, id == NEXT_ITEM);
+  return 0;
+}
+static void init_browser(uint16_t window)
+{
+  enum {
+    SM_CYCAPTION = 4, SM_CXDLGFRAME = 7, SM_CYDLGFRAME = 8, HALF_WIDTH = 179, HEIGHT = 103, EXTRA_WIDTH = 40, PANEL_WIDTH = 344, PANEL_HEIGHT = 78, RIGHT_EDGE = 350, COMBO_HALF = 166, COMBO_LINES = 18, PANEL_LINES = 12,
+    ALL_KINDS = 1070, MOST_TEXT = 80, GAP = 6
+  };
+  g_hwnd_modeless_dialog = window;
+  const int16_t line = text_line(), row = line_and_half(), extra = line > SMALL_LINES ? EXTRA_WIDTH : 0, title = (int16_t)g_cell_height_10pt;
+  const int16_t width = (int16_t)(2 * (GetSystemMetrics(SM_CXDLGFRAME) + HALF_WIDTH) + extra);
+  int16_t height = (int16_t)(GetSystemMetrics(SM_CYDLGFRAME) * 2);
+  height = (int16_t)(height + GetSystemMetrics(SM_CYCAPTION) + line * 15 + title + HEIGHT);
+  SetWindowPos(window, 0, 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER);
+  CALL(window_place, window, DS_BROWSER_PLACE, 1);
+  const uint16_t dc = GetDC(window), old_font = SelectObject(dc, g_font_arial_bold_8pt), combo = GetDlgItem(window, KIND_COMBO);
+  const int16_t length = GetDlgItemText(window, PREVIOUS_ITEM, ds_far(DS_TEXT_BUFFER), MOST_TEXT);
+  const int16_t button = (int16_t)(text_width(dc, DS_TEXT_BUFFER, (uint16_t)length) + 14), right_x = (int16_t)(extra - button + RIGHT_EDGE);
+  place_control(window, PREVIOUS_ITEM, GAP, GAP, button, row, 0);
+  place_control(window, NEXT_ITEM, right_x, GAP, button, row, 0);
+  SetWindowPos(combo, 0, (int16_t)(button + 2 * GAP), GAP, (int16_t)((COMBO_HALF - button) * 2 + extra), (int16_t)(line * COMBO_LINES), SWP_NOZORDER);
+  const int16_t bottom_y = (int16_t)(row + (line + 8) * PANEL_LINES + title);
+  place_control(window, IDCANCEL, right_x, bottom_y, button, row, 0);
+  place_control(window, ONLY_USABLE, GAP, bottom_y, (int16_t)(right_x - GAP), row, 0);
+  SelectObject(dc, old_font);
+  ReleaseDC(window, dc);
+  if (g_browser_shows_item == 0) {
+    browser_item()->part.category = PARTS_ARMOR;
+    browser_item()->part.item = 0;
+  }
+  part_state(DS_BROWSER_ITEM);
+  g_browser_panel = CreateWindow(ds_far(DS_BROWSER_CLASS), 0, WS_CHILD | WS_VISIBLE, GAP, (int16_t)(row + 2 * GAP), (int16_t)(extra + PANEL_WIDTH),
+                                 (int16_t)(line * PANEL_LINES + title + PANEL_HEIGHT), window, 0, g_app_instance, 0);
+  for (uint16_t n = 0; n <= LAST_KIND; n++) SendMessage(combo, CB_ADDSTRING, 0, ds_far(game_text((uint16_t)(ALL_KINDS + n))));
+  SendMessage(combo, CB_SETCURSEL, 0, 0);
+  tutorial_step();
 }
 
-/* BROWSERDLG: 27:0x1604 (Ghidra and export name BROWSERDLG). 1636 bytes. ENTER 0x3c,0; PUSH DI;
- * PUSH SI. FAR PASCAL dialog procedure (hwnd [BP+0xE], msg [BP+0xC], wParam [BP+0xA], lParam [BP+6]);
- * AX only. The tech browser: a combo box of the tech item kinds (0x10b), a check box (0x10a), the buttons
- * 0x42e and 0x42f (previous, next) and 2 (close), and the item panel (window class "starsbrowser",
- * BROWSERWNDPROC) that shows the request DS:0x252a. Frame: the paint structure at BP-0x38, the client rect at
- * BP-0x18.
- *   WM_DESTROY (2)        browser_forget_dialog; returns 0.
- *   WM_PAINT (0xf)        BeginPaint / EndPaint only; returns 1.
- *   WM_ERASEBKGND (0x14)  fills the client rect with the button face brush DS:0x10; returns 1.
- *   WM_CTLCOLOR (0x19)    the check box and the combo box (or a control of type 6) get the background colour
- *                         DS:0x253a and the brush DS:0x10; others 0.
- *   WM_INITDIALOG (0x110) records the dialog in DS:0x14e, sizes it and its controls to the line height
- *                         DS:0x267a and the text, creates the item panel (window DS:0x5658), fills the combo box with
- *                         the 17 strings from 0x42e and selects the first; when DS:0xd3e is 0 starts at the request
- *                         (kind 8, item 0) and asks 2:0x50f8 about it; returns 1.
- *   WM_COMMAND (0x111)    see browser_dialog_command.
- * Every other message returns 0. */
+/* BROWSERDLG: the technology browser: it steps through all parts and hulls, of one kind or of all, and on request only those that the player can use.
+ * Tag: 27:0x1604 (its export name), FAR PASCAL (window, message, wParam, lParam); AX. */
 DECOMP(27, 0x1604, BROWSERDLG, FAR_PASCAL)
 uint16_t BROWSERDLG(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lParam)
 {
-  FRAME_ENTER_REGS(0x3c, 2);
+  enum { FRAME = 60, PAINT_AT = -56, CLIENT_AT = -24 };
+  FRAME_ENTER_REGS(FRAME, 2);
   uint16_t result = 0;
   switch (msg) {
-    case WM_DESTROY:
-      browser_forget_dialog(hwnd);
-      break;
+    case WM_DESTROY: forget_browser(hwnd); break;
     case WM_PAINT:
-      (void)BeginPaint(hwnd, BP_FP(-0x38));
-      EndPaint(hwnd, BP_FP(-0x38));
+      BeginPaint(hwnd, bp_far(PAINT_AT));
+      EndPaint(hwnd, bp_far(PAINT_AT));
       result = 1;
       break;
     case WM_ERASEBKGND:
-      GetClientRect(hwnd, BP_FP(-0x18));
-      (void)FillRect(wParam, BP_FP(-0x18), g_brush_btnface);
+      GetClientRect(hwnd, bp_far(CLIENT_AT));
+      FillRect(wParam, bp_far(CLIENT_AT), g_brush_btnface);
       result = 1;
       break;
-    case WM_CTLCOLOR: {
-      int16_t id = CMD_BROWSER_ONLY_AVAILABLE;
-      do {
-        if (GetDlgItem(hwnd, id) == (uint16_t)lParam) break;
-        id++;
-      } while (id <= CMD_BROWSER_KIND_COMBO);
-      if (id <= CMD_BROWSER_KIND_COMBO || (uint16_t)(lParam >> 16) == 6) {
-        (void)SetBkColor(wParam, g_color_btnface);
-        result = g_brush_btnface;
-      }
+    case WM_CTLCOLOR:
+      if (!has_dialog_color(hwnd, lParam, ONLY_USABLE, KIND_COMBO)) break;
+      SetBkColor(wParam, g_color_btnface);
+      result = g_brush_btnface;
       break;
-    }
-    case WM_INITDIALOG: {
-      g_hwnd_modeless_dialog = hwnd;
-      const int16_t line = (int16_t)g_text_line_height;
-      const int16_t wide = (line > 0xe) ? 0x28 : 0;
-      /* the dialog: twice the frame and the picture width wide, high enough for the controls and the picture */
-      int16_t width = (int16_t)(GetSystemMetrics(7) + 0xb3);
-      width = (int16_t)(width + width + wide);
-      int16_t height = (int16_t)(GetSystemMetrics(8) * 2);
-      height = (int16_t)(height + GetSystemMetrics(4));
-      height = (int16_t)(height + (int16_t)(line * 16 - line) + (int16_t)g_cell_height_10pt + 0x67);
-      (void)SetWindowPos(hwnd, 0, 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER);
-      CALL(window_place, hwnd, DS_BROWSER_DLG_POS, 1);
-      uint16_t hdc = GetDC(hwnd);
-      uint16_t old_font = SelectObject(hdc, g_font_arial_bold_8pt);
-      uint16_t combo = GetDlgItem(hwnd, CMD_BROWSER_KIND_COMBO);
-      int16_t length = GetDlgItemText(hwnd, CMD_BROWSER_PREVIOUS, ds_far(DS_TEXT_BUFFER), 0x50);
-      int16_t button_width = (int16_t)(text_width(hdc, DS_TEXT_BUFFER, length) + 0xe);
-      (void)SetWindowPos(GetDlgItem(hwnd, CMD_BROWSER_PREVIOUS), 0, 6, 6, button_width, three_halves(line), SWP_NOZORDER);
-      (void)SetWindowPos(GetDlgItem(hwnd, CMD_BROWSER_NEXT), 0, (int16_t)(wide - button_width + 0x15e), 6, button_width,
-                         three_halves(line), SWP_NOZORDER);
-      (void)SetWindowPos(combo, 0, (int16_t)(button_width + 0xc), 6, (int16_t)((0xa6 - button_width) * 2 + wide),
-                         (int16_t)(line * 0x12), SWP_NOZORDER);
-      const int16_t row_y = (int16_t)(three_halves(line) + (int16_t)((line + 8) * 12) + (int16_t)g_cell_height_10pt);
-      (void)SetWindowPos(GetDlgItem(hwnd, CMD_RESEARCH_CLOSE), 0, (int16_t)(wide - button_width + 0x15e), row_y, button_width,
-                         three_halves(line), SWP_NOZORDER);
-      (void)SetWindowPos(GetDlgItem(hwnd, CMD_BROWSER_ONLY_AVAILABLE), 0, 6, row_y, (int16_t)(wide - button_width + 0x158),
-                         three_halves(line), SWP_NOZORDER);
-      (void)SelectObject(hdc, old_font);
-      (void)ReleaseDC(hwnd, hdc);
-      if (g_tech_pending_flag_maybe == 0) {
-        g_tech_arg_mask_maybe = 8;
-        g_tech_arg_item_low_maybe = 0;
-      }
-      (void)check_tech_request();
-      g_hwnd_modeless_list_maybe =
-          CreateWindow(ds_far(DS_CLASS_STARSBROWSER), 0, 0x50000000u, 6, (int16_t)(three_halves(line) + 0xc), (int16_t)(wide + 0x158),
-                       (int16_t)(line * 12 + (int16_t)g_cell_height_10pt + 0x4e), hwnd, 0, g_app_instance, 0);
-      for (uint16_t string_id = CMD_BROWSER_PREVIOUS; string_id < 0x43f; string_id++) {
-        push_word(combo);
-        push_dword(CB_ADDSTRING << 16);
-        uint16_t text = CALL16(string_by_number, string_id);
-        pop_words(3);
-        (void)SendMessage(combo, CB_ADDSTRING, 0, ds_far(text));
-      }
-      (void)SendMessage(combo, CB_SETCURSEL, 0, 0);
-      if ((g_ui_flags_b_maybe & 8) != 0) CALL(next_tutorial_step);
+    case WM_INITDIALOG:
+      init_browser(hwnd);
       result = 1;
       break;
-    }
-    case WM_COMMAND:
-      result = browser_dialog_command(hwnd, wParam, (uint16_t)(lParam >> 16));
-      break;
-    default:
-      break;
+    case WM_COMMAND: result = browser_command(hwnd, wParam, FP_SEG(lParam)); break;
+    default: break;
   }
   FRAME_LEAVE();
   return result;
 }
 
-/* ---- 27:0x1e06 ---------------------------------------------------------------------------------- */
-
-/* The tech item kinds (the request word's bit): the items 2:0x50f8 knows, named after their first item. */
-enum {
-  TECH_KIND_ENGINE = 0x0001,
-  TECH_KIND_SCANNER = 0x0002,
-  TECH_KIND_SHIELD = 0x0004,
-  TECH_KIND_ARMOR = 0x0008,
-  TECH_KIND_BEAM_WEAPON = 0x0010,
-  TECH_KIND_TORPEDO = 0x0020,
-  TECH_KIND_BOMB = 0x0040,
-  TECH_KIND_MINING_ROBOT = 0x0080,
-  TECH_KIND_MINE_LAYER = 0x0100,
-  TECH_KIND_STARGATE_DRIVER = 0x0200, /* stargates and mass drivers */
-  TECH_KIND_STARBASE_HULL = 0x0400,
-  TECH_KIND_ELECTRICAL = 0x0800,      /* cloaks, jammers, computers, capacitors */
-  TECH_KIND_MECHANICAL = 0x1000,      /* modules, cargo pods, fuel tanks, thrusters */
-  TECH_KIND_TERRAFORMER = 0x2000,
-  TECH_KIND_SHIP_HULL = 0x4000,
-  TECH_KIND_PLANETARY = 0x8000,       /* planetary scanners and defences, the Genesis Device */
-  DT_WORDBREAK_NOPREFIX = 0x0810,     /* DrawText: DT_WORDBREAK | DT_NOPREFIX */
-  NO_DESCRIPTION = 0xffff
-};
-/* More DGROUP data of the panel. */
-#define g_color_btntext_rgb (*(uint32_ua *)&g_color_btntext)           /* COLOR_BTNTEXT as a COLORREF (globals.h types its low word only) */
-#define g_brush_chart_line_maybe g_brush_gray                 /* brush selected for the chart's horizontal 100% line */
-#define g_brush_yellow_maybe g_minefield_brushes[0]                     /* brush that highlights the warp 10 column of the engine chart (the colour set with it is yellow) */
-#define g_pen_chart_maybe g_pen_dark_blue                        /* the pen of the engine and planetary charts' curves */
-#define g_pen_default_maybe g_pen_dark_red                      /* the pen selected back after a curve of the planetary chart */
-#define g_font_note_small_maybe g_font_arial_7pt                 /* note text under the stats, line height 14 or less */
-#define g_font_note_large_maybe g_font_arial_6pt                 /* ... and above 14 (DS:0x293a) */
-#define g_palette_bitmaps_maybe g_part_bitmaps                  /* DS:0x2808: the picture bitmaps of the items, a word per sheet */
-enum {
-  DS_COST_COLORS = 0x0418, /* six COLORREF dwords: blue, green, yellow, white, red, black: the colours of the cost rows */
-  DS_COST_LABELS = 0x0464  /* six near pointers to the cost labels: Ironium Boranium Germanium Colonists Fuel Resources */
-};
-
-/* The record of a tech item request: the request is a near pointer to {kind word, item byte, ..., record
- * far pointer at +4}; the record starts with the item's name at +8 and has its numbers from +0x32 on. */
-static inline uint16_t request_kind(uint16_t req) { return NEAR_AT(uint16_ua, req); }
-static inline uint8_t request_item(uint16_t req) { return NEAR_AT(uint8_t, (uint16_t)(req + 2)); }
-static inline uint32_t request_record(uint16_t req) { return NEAR_AT(uint32_ua, (uint16_t)(req + 4)); }
-static inline uint16_t record_word(uint16_t req, uint16_t disp) {
-  uint32_t record = request_record(req);
-  return *(uint16_ua *)LIN(MK_FP(FP_SEG(record), (uint16_t)(FP_OFF(record) + disp)));
-}
-static inline uint32_t record_far(uint16_t req, uint16_t disp) {
-  uint32_t record = request_record(req);
-  return MK_FP(FP_SEG(record), (uint16_t)(FP_OFF(record) + disp));
-}
-/* The string of the string table (a near pointer to it, 8:0x8df4) and the length of the string put at DS:buffer (8:0x8dc0). */
-static inline uint16_t string_near(uint16_t id) { return CALL16(string_by_number, id); }
-static inline uint16_t string_load(uint16_t id, uint16_t buffer) { return CALL16(load_string_near, id, buffer); }
-/* The text drawing helpers of segment 8 (their names are provisional: read from their uses here).
- *   8:0x9072 text centred on x       8:0x9398 text at (x, y), a length of 0 means the whole string
- *   8:0x90b0 text at *x, y, advancing *x   8:0x90fe wrapped text in a column   8:0x96e6 shrink a rect
- *   8:0x9482 text centred in a rect   8:0x9958 / 8:0x9cbe draw a box / a button frame */
-static inline void draw_text_centered(uint16_t hdc, int16_t x, int16_t y, uint16_t text, uint16_t length) {
-  CALL(draw_text_centred, hdc, (uint16_t)x, (uint16_t)y, text, length);
-}
-static inline void draw_text_at(uint16_t hdc, int16_t x, int16_t y, uint16_t text, uint16_t length, uint16_t flag) {
-  CALL(draw_text_right, hdc, (uint16_t)x, (uint16_t)y, text, length, flag);
-}
-static inline void draw_text_run(uint16_t hdc, uint16_t x_ptr, int16_t y, uint16_t text, uint16_t length, uint16_t flag) {
-  CALL(draw_text_and_advance, hdc, x_ptr, (uint16_t)y, text, length, flag);
-}
-static inline void draw_text_flow(uint16_t hdc, uint16_t x_ptr, uint16_t y_ptr, uint16_t text, uint16_t length, int16_t left, int16_t width,
-                                  uint16_t flag_lo, uint16_t flag_hi) {
-  CALL(draw_text_wrapped, hdc, x_ptr, y_ptr, text, length, (uint16_t)left, (uint16_t)width, 0, flag_lo, flag_hi);
-}
-static inline void shrink_rect(uint16_t rect_ptr, int16_t dx, int16_t dy) {
-  CALL(inflate_rect, rect_ptr, (uint16_t)dx, (uint16_t)dy);
-}
-
-#define PANEL BP_LOCAL(RECT16, -0x34)             /* the text box the lines of the item go in (left, top, right, bottom) */
-#define DESCRIPTION BP_LOCAL(uint16_ua, -0x20)     /* string id of the note under the stats (NO_DESCRIPTION: none) */
-#define LINE ((int16_t)g_text_line_height)
-
-/* The text of a string put in the text buffer with one formatted number: _wsprintf(DS:0x5866, DS:fmt, value). */
-static inline uint16_t format_number(uint16_t format, uint16_t value)
+enum { PICTURE_SIZE = 64, PICTURE_LEFT = 5, PICTURE_GAP = 5 /* below the name */ };
+/* Show the slots of the hull in the browser, without parts. */
+static void show_hull_popup(uint16_t window, uint32_t point)
 {
-  push_word(value);
-  int16_t length = _wsprintf(ds_far(DS_TEXT_BUFFER), ds_far(format), MK_FP(rt_ss, rt_sp));
-  pop_words(1);
-  return (uint16_t)length;
+  const struct DesignSlot *part = &browser_item()->part;
+  struct ShipDesign *copy = &NEAR_AT(struct ShipDesign, DS_BROWSER_HULL);
+  INFO_WORD(INFO_KIND) = INFO_KIND_DESIGN_B;
+  const uint32_t hull = part->category == PARTS_STARBASE_HULLS ? CALL(starbase_hull_by_number, part->item) : CALL(hull_by_number, part->item);
+  memcpy(copy, LIN(hull), offsetof(struct ShipDesign, version));
+  for (uint16_t n = 0; n < copy->slot_count; n++) copy->slots[n].count = 0;
+  INFO_DWORD(INFO_ID) = ds_far(DS_BROWSER_HULL);
+  INFO_WORD(INFO_ARG_6) = 0;
+  CALL(show_info_popup, window, ARG32(point));
 }
 
-/* Engines: a chart of the fuel usage at each warp speed (the words from record+0x36, one per warp). */
-static void paint_engine_item(uint16_t hdc, uint16_t req)
+/* BROWSERWNDPROC: the window with the item in the technology browser. The picture of a hull has a pop-up with its slots.
+ * Tag: 27:0x1c68 (its export name), FAR PASCAL (window, message, wParam, lParam); DX:AX. */
+DECOMP(27, 0x1c68, BROWSERWNDPROC, FAR_PASCAL)
+uint32_t BROWSERWNDPROC(uint16_t hwnd, uint16_t msg, uint16_t wParam, uint32_t lParam)
 {
-  (void)SelectObject(hdc, g_font_arial_bold_8pt);
-  PANEL.right = (int16_t)(PANEL.right - 2);
-  uint16_t length = string_load(0x27, DS_TEXT_BUFFER);
-  draw_text_centered(hdc, (int16_t)(((int16_t)(PANEL.right - PANEL.left) >> 1) + PANEL.left), PANEL.top, DS_TEXT_BUFFER, length);
-  PANEL.top = (int16_t)(PANEL.top + LINE);
-  uint16_t warp_text = (uint16_t)PENDING(1, string_near(0x344));
-  const int16_t warp_width = text_width(hdc, warp_text, 4);
-  const int16_t column_width = (int16_t)((int16_t)(PANEL.right - PANEL.left - warp_width - 8) / 10);
-  const int16_t plot_height = (int16_t)(PANEL.bottom - PANEL.top - LINE);
-  const int16_t row_height = (int16_t)((int16_t)(plot_height - 8) / 6);
-  (void)PatBlt(hdc, (int16_t)(PANEL.left + warp_width + 6), PANEL.top, 1, (int16_t)(plot_height - 4), BLACKNESS);
-  (void)PatBlt(hdc, (int16_t)(PANEL.left + warp_width + 6), (int16_t)(PANEL.bottom - LINE - 4),
-               (int16_t)(PANEL.right - PANEL.left - warp_width - 6), 1, BLACKNESS);
-  int16_t origin_x = (int16_t)(PANEL.left + warp_width);
-  int16_t line_y = (int16_t)(PANEL.bottom - 6 * row_height - LINE - 4);
-  (void)SetTextColor(hdc, 0x7f);
-  /* the percent scale on the left: 800, 400, 200, 100 (a line across), 50 and 25 */
-  int16_t y = line_y;
-  int16_t percent = 0x320;
-  do {
-    if (percent == 0x64) {
-      (void)SetTextColor(hdc, 0);
-      (void)SelectObject(hdc, g_brush_chart_line_maybe);
-      (void)PatBlt(hdc, (int16_t)(origin_x + 4), y, (int16_t)(PANEL.right - warp_width - PANEL.left - 4), 1, PATCOPY);
+  enum { FRAME = 44, PAINT_AT = -44, CLIENT_AT = -12, MOUSE_AT = -4 };
+  FRAME_ENTER_REGS(FRAME, 2);
+  const RectUA *client = &BP_LOCAL(RectUA, CLIENT_AT);
+  const PointUA *mouse = &BP_LOCAL(PointUA, MOUSE_AT);
+  uint32_t result = 1;
+
+  switch (msg) {
+    case WM_CREATE: result = 0; break;
+    case WM_PAINT: {
+      const uint16_t dc = BeginPaint(hwnd, bp_far(PAINT_AT));
+      GetClientRect(hwnd, bp_far(CLIENT_AT));
+      CALL(paint_tech_item_panel, dc, client->right, client->bottom, DS_BROWSER_ITEM);
+      EndPaint(hwnd, bp_far(PAINT_AT));
+      result = 0;
+      break;
     }
-    uint16_t written = format_number(g_fmt_percent, (uint16_t)percent);
-    draw_text_at(hdc, origin_x, (int16_t)(y - (LINE >> 1)), DS_TEXT_BUFFER, written, 0);
-    (void)PatBlt(hdc, (int16_t)(origin_x + 4), y, 5, 1, BLACKNESS);
-    y = (int16_t)(y + row_height);
-    percent = (int16_t)(percent >> 1);
-  } while (percent >= 0x19);
-  /* the warp numbers under the chart */
-  const int16_t label_y = (int16_t)(PANEL.bottom - LINE);
-  uint16_t warp_label = (uint16_t)PENDING(2, string_near(0x344));
-  draw_text_at(hdc, origin_x, label_y, warp_label, 4, 0);
-  origin_x = (int16_t)(origin_x + 6);
-  const int16_t axis_y = (int16_t)(PANEL.bottom - LINE - 4);
-  const uint16_t half_digit = (uint16_t)text_width(hdc, DS_STR_0, 1) >> 1;
-  int16_t digit_count = 1;
-  BP_LOCAL(uint8_t, -0x28) = 0x30;
-  const uint32_t saved_color = SetTextColor(hdc, g_color_btntext_rgb);
-  const uint8_t item = request_item(req);
-  /* the engines that are safe at warp 10 (items 7, 8, 9, 14 and 15) */
-  const bool safe_at_warp_10 = item == 7 || item == 9 || item == 0xe || item == 0xf || item == 8;
-  for (int16_t step = 0; step <= 0x14; step = (int16_t)(step + 2)) {
-    if (step == 0x14) {
-      digit_count = 2;
-      BP_LOCAL(uint8_t, -0x28) = 0x31;
-      BP_LOCAL(uint8_t, -0x27) = 0x30;
-      if (!safe_at_warp_10) {
-        /* an unsafe warp 10 is marked on a yellow band */
-        uint16_t old_brush = SelectObject(hdc, g_brush_yellow_maybe);
-        (void)SetTextColor(hdc, 0xffff);
-        uint32_t old_background = SetBkColor(hdc, g_color_btnface);
-        (void)PatBlt(hdc, (int16_t)(origin_x - column_width + 1), PANEL.top, column_width, (int16_t)(axis_y - PANEL.top), PATCOPY);
-        (void)SetBkColor(hdc, old_background);
-        (void)SelectObject(hdc, old_brush);
-      }
-    }
-    const int16_t usage = (int16_t)record_word(req, (uint16_t)(0x36 + step));
-    const int16_t usage_next = (int16_t)record_word(req, (uint16_t)(0x38 + step));
-    uint32_t colour = g_color_btntext_rgb;
-    if (usage <= 0x78) {
-      if ((step == 0x14 && safe_at_warp_10) || usage_next > 0x78 || (step == 0x12 && !safe_at_warp_10)) colour = 0x007f0000;
-    }
-    (void)SetTextColor(hdc, colour);
-    (void)TextOut(hdc, (int16_t)(origin_x - digit_count * (int16_t)half_digit), label_y, BP_FP(-0x28), digit_count);
-    if (step > 0) (void)PatBlt(hdc, origin_x, (int16_t)(label_y - 6), 1, 5, BLACKNESS);
-    BP_LOCAL(uint8_t, -0x28) = (uint8_t)(BP_LOCAL(uint8_t, -0x28) + 1);
-    origin_x = (int16_t)(origin_x + column_width);
-  }
-  (void)SetTextColor(hdc, saved_color);
-  const uint16_t old_pen = SelectObject(hdc, g_pen_chart_maybe);
-  /* the curve: one point per warp */
-  origin_x = (int16_t)(warp_width + PANEL.left + 6);
-  for (int16_t step = 0; step <= 0x14; step = (int16_t)(step + 2)) {
-    int16_t scale = 0x19;
-    int16_t curve_y = axis_y;
-    const int16_t usage = (int16_t)record_word(req, (uint16_t)(0x36 + step));
-    if (usage >= 0x19) {
-      do {
-        curve_y = (int16_t)(curve_y - row_height);
-        scale = (int16_t)(scale + scale);
-      } while (scale <= usage);
-    }
-    if (scale == 0x19) {
-      if (usage == 0) {
-        curve_y = (int16_t)(curve_y - 1);
+    case WM_ERASEBKGND:
+      GetClientRect(hwnd, bp_far(CLIENT_AT));
+      FillRect(wParam, bp_far(CLIENT_AT), g_brush_btnface);
+      break;
+    case WM_SETCURSOR:
+    case WM_LBUTTONDOWN: {
+      if (msg == WM_SETCURSOR) {
+        GetCursorPos(bp_far(MOUSE_AT));
+        ScreenToClient(hwnd, bp_far(MOUSE_AT));
       } else {
-        int16_t rise = (int16_t)((int16_t)((uint16_t)(usage * row_height) << 2) / 100);
-        if (rise < 1) rise = 1;
-        curve_y = (int16_t)(curve_y - rise);
+        BP_LOCAL(uint32_ua, MOUSE_AT) = lParam;
       }
+      const uint16_t category = browser_item()->part.category;
+      const int16_t top = (int16_t)(g_cell_height_10pt + PICTURE_GAP);
+      const bool in_picture = (category == PARTS_SHIP_HULLS || category == PARTS_STARBASE_HULLS) && g_designer_window == 0 && mouse->x >= PICTURE_LEFT && mouse->x < PICTURE_LEFT + PICTURE_SIZE &&
+                   mouse->y >= top && mouse->y < (int16_t)(top + PICTURE_SIZE);
+      if (in_picture && msg == WM_LBUTTONDOWN) show_hull_popup(hwnd, lParam);
+      else if (in_picture) SetCursor(g_cursor_info_panel);
+      else result = DefWindowProc(hwnd, msg, wParam, lParam);
+      break;
+    }
+    default: result = DefWindowProc(hwnd, msg, wParam, lParam); break;
+  }
+  FRAME_LEAVE();
+  return result;
+}
+
+/* ---- 27:0x1e06 paint_tech_item_panel: what is special about each kind of part ---- */
+
+/* Stack slots whose addresses the text functions get. */
+enum {
+  LONG_FORMAT_AT = -310, FORMAT_AT = -260, COSTS_AT = -60 /* three minerals and the resources */, PANEL_AT = -52, X_AT = -42, DIGITS_AT = -40, Y_AT = -38, REMARK_AT = -8
+};
+#define PANEL BP_LOCAL(RectUA, PANEL_AT) /* the box for what is special; its top moves down with the lines */
+#define PEN_X BP_LOCAL(int16_ua, X_AT)   /* where draw_text_wrapped and draw_text_and_advance go on */
+#define PEN_Y BP_LOCAL(int16_ua, Y_AT)
+
+/* Each paint function draws in the box and answers the number of the remark for the bottom of the window: who can use the part. */
+enum { NO_REMARK = 0xffff, ORIGIN_UNKNOWN = 913, UNLIMITED = 732, ANY_AMOUNT = 0xffff /* in a record */, WARP_LABEL = 836, RANGE_TEXT = 49, PENETRATING_TEXT = 52 };
+
+static int16_t panel_width(void) { return (int16_t)(PANEL.right - PANEL.left); }
+static void next_panel_line(void) { PANEL.top = (int16_t)(PANEL.top + text_line()); }
+static void begin_panel(void)
+{
+  CALL(inflate_rect, bp_near(PANEL_AT), -4, -4);
+  PEN_X = PANEL.left;
+  PEN_Y = PANEL.top;
+}
+static void begin_text(uint16_t dc)
+{
+  begin_panel();
+  use_bold(dc);
+  use_plain(dc);
+}
+/* The text in the buffer, wrapped at the right end of the box, from the pen on or on a new line. */
+static void wrap_text(uint16_t dc, uint16_t length, bool new_line)
+{
+  CALL(draw_text_wrapped, dc, bp_near(X_AT), bp_near(Y_AT), DS_TEXT_BUFFER, length, PANEL.left, panel_width(), 0, new_line, 1);
+}
+/* The same with Windows, from the top of the box on; the result is the height. */
+static int16_t fill_panel(uint16_t dc, uint16_t length) { return DrawText(dc, ds_far(DS_TEXT_BUFFER), (int16_t)length, bp_far(PANEL_AT), DT_WORDBREAK | DT_NOPREFIX); }
+/* A format is loaded into the frame, and the result goes to the text buffer. */
+static uint16_t print_long_format(uint16_t number, uint16_t value)
+{
+  CALL(load_string_near, number, bp_near(LONG_FORMAT_AT));
+  return (uint16_t)print_int(ds_far(DS_TEXT_BUFFER), bp_near(LONG_FORMAT_AT), value);
+}
+/* A label that ends at x and a number after it. */
+static void draw_figure(uint16_t dc, int16_t x, int16_t y, uint16_t label, uint16_t format, uint16_t value)
+{
+  const uint16_t length = load_value(label);
+  use_bold(dc);
+  text_before(dc, x, y, DS_TEXT_BUFFER, length);
+  use_plain(dc);
+  text_out(dc, x, y, DS_TEXT_BUFFER, (uint16_t)print_int(ds_far(DS_TEXT_BUFFER), format, value));
+}
+/* A bold label at the pen; the pen is then behind it. */
+static void label_at_pen(uint16_t dc, uint16_t label)
+{
+  use_bold(dc);
+  CALL(draw_text_and_advance, dc, bp_near(X_AT), PEN_Y, game_text(label), 0, 1);
+  use_plain(dc);
+}
+
+/* The percentages at the left of a chart, with a mark at each; every value is the one before less `step`, or half of it when step is 0. */
+static void draw_axis_value(uint16_t dc, int16_t x, int16_t y, uint16_t percent)
+{
+  const int16_t length = print_int(ds_far(DS_TEXT_BUFFER), g_fmt_percent, percent);
+  text_before(dc, x, (int16_t)(y - (text_line() >> 1)), DS_TEXT_BUFFER, (uint16_t)length);
+  PatBlt(dc, (int16_t)(x + 4), y, 5, 1, BLACKNESS);
+}
+static void draw_chart_title(uint16_t dc, uint16_t title)
+{
+  use_bold(dc);
+  PANEL.right = (int16_t)(PANEL.right - 2);
+  text_around(dc, (int16_t)((panel_width() >> 1) + PANEL.left), PANEL.top, DS_TEXT_BUFFER, load_value(title));
+  next_panel_line();
+}
+/* The two axes of a chart. */
+struct Chart {
+  int16_t axis_x, axis_y;   /* the zero point */
+  int16_t column, row;      /* the size of a step */
+};
+static struct Chart begin_chart(uint16_t dc, int16_t label_width, int16_t columns, int16_t rows, int16_t margin)
+{
+  const int16_t height = (int16_t)(PANEL.bottom - PANEL.top - text_line());
+  const struct Chart chart = {(int16_t)(PANEL.left + label_width + 6), (int16_t)(PANEL.bottom - text_line() - 4), (int16_t)((int16_t)(panel_width() - label_width - margin) / columns),
+                              (int16_t)((int16_t)(height - 8) / rows)};
+  PatBlt(dc, chart.axis_x, PANEL.top, 1, (int16_t)(height - 4), BLACKNESS);
+  PatBlt(dc, chart.axis_x, chart.axis_y, (int16_t)(panel_width() - label_width - 6), 1, BLACKNESS);
+  return chart;
+}
+
+/* Engines: a chart of the fuel at each warp; its scale doubles from line to line. */
+static uint16_t paint_engine(uint16_t dc, const struct PartQuery *query, const struct PartData *part)
+{
+  enum { CHART_TITLE = 39, HIGHEST = 800, FULL = 100, LOWEST = 25, SCALE_ROWS = 6, WARPS = 10, GOOD_FUEL = 120, ITEM_INTERSPACE_10 = 7, ITEM_TRANS_STAR_10 = 9, ITEM_MIZER_SCOOP = 14 };
+  enum { FIRST_NO_SCOOPS = 11, LAST_NO_SCOOPS = 14, NOT_WITHOUT_SCOOPS = 392 };
+  static const uint16_t remarks[] = {41, 42, 43, 44, 45, 916};
+  const uint8_t item = query->part.item;
+  const int16_ua *fuel = (const int16_ua *)&part->power; /* percent, for warp 0 to 10 */
+  draw_chart_title(dc, CHART_TITLE);
+  const int16_t label_width = text_width(dc, game_text(WARP_LABEL), 4);
+  const struct Chart chart = begin_chart(dc, label_width, WARPS, SCALE_ROWS, 8);
+  const int16_t label_x = (int16_t)(PANEL.left + label_width), label_y = (int16_t)(PANEL.bottom - text_line());
+  SetTextColor(dc, DARK_RED);
+  int16_t y = (int16_t)(chart.axis_y - SCALE_ROWS * chart.row);
+  for (int16_t percent = HIGHEST; percent >= LOWEST; percent = (int16_t)(percent / 2)) {
+    if (percent == FULL) {
+      SetTextColor(dc, BLACK);
+      SelectObject(dc, g_brush_gray);
+      fill_box(dc, (int16_t)(label_x + 4), y, (int16_t)(panel_width() - label_width - 4), 1);
+    }
+    draw_axis_value(dc, label_x, y, (uint16_t)percent);
+    y = (int16_t)(y + chart.row);
+  }
+  text_before(dc, label_x, label_y, game_text(WARP_LABEL), 4);
+  const int16_t half_digit = (int16_t)(text_width(dc, DS_0, 1) >> 1);
+  const uint32_t old_color = SetTextColor(dc, g_color_btntext);
+  const bool safe_at_10 = item == ITEM_INTERSPACE_10 || item == ITEM_ENIGMA_PULSAR || item == ITEM_TRANS_STAR_10 || item == ITEM_MIZER_SCOOP || item == ITEM_GALAXY_SCOOP;
+  uint8_t *digits = &BP_LOCAL(uint8_t, DIGITS_AT);
+  int16_t x = chart.axis_x;
+  for (int16_t warp = 0; warp <= WARPS; warp++) {
+    digits[0] = (uint8_t)(warp == WARPS ? '1' : '0' + warp);
+    if (warp == WARPS) digits[1] = '0';
+    if (warp == WARPS && !safe_at_10) { /* a yellow column */
+      const uint16_t old_brush = SelectObject(dc, g_minefield_brushes[0]);
+      SetTextColor(dc, YELLOW);
+      const uint32_t old_background = SetBkColor(dc, g_color_btnface);
+      fill_box(dc, (int16_t)(x - chart.column + 1), PANEL.top, chart.column, (int16_t)(chart.axis_y - PANEL.top));
+      SetBkColor(dc, old_background);
+      SelectObject(dc, old_brush);
+    }
+    /* blue: the last warp that is good for the fuel */
+    const bool best = fuel[warp] <= GOOD_FUEL && ((warp == WARPS && safe_at_10) || fuel[warp + 1] > GOOD_FUEL || (warp == WARPS - 1 && !safe_at_10));
+    SetTextColor(dc, best ? DARK_BLUE : g_color_btntext);
+    const int16_t count = warp == WARPS ? 2 : 1;
+    TextOut(dc, (int16_t)(x - count * half_digit), label_y, bp_far(DIGITS_AT), count);
+    if (warp > 0) PatBlt(dc, x, (int16_t)(label_y - 6), 1, 5, BLACKNESS);
+    x = (int16_t)(x + chart.column);
+  }
+  SetTextColor(dc, old_color);
+  const uint16_t old_pen = SelectObject(dc, g_pen_dark_blue);
+  x = chart.axis_x;
+  for (int16_t warp = 0; warp <= WARPS; warp++) {
+    int16_t scale = LOWEST;
+    y = chart.axis_y;
+    for (; scale <= fuel[warp]; scale = (int16_t)(scale * 2)) y = (int16_t)(y - chart.row);
+    if (scale > LOWEST) {
+      const int16_t half = (int16_t)(scale / 2);
+      y = (int16_t)(y - (int16_t)(MulDiv((int16_t)(fuel[warp] - half), 100, half) * chart.row) / 100);
+    } else if (fuel[warp] == 0) {
+      y--;
     } else {
-      const int16_t half = (int16_t)(scale >> 1);
-      int16_t ratio = MulDiv((int16_t)(usage - half), 100, half);
-      curve_y = (int16_t)(curve_y + (int16_t)((int16_t)(ratio * row_height) / -100));
+      const int16_t rise = (int16_t)((int16_t)(fuel[warp] * chart.row * 4) / 100);
+      y = (int16_t)(y - (rise < 1 ? 1 : rise));
     }
-    if (step == 0) (void)MoveTo(hdc, origin_x, curve_y);
-    else (void)LineTo(hdc, origin_x, curve_y);
-    origin_x = (int16_t)(origin_x + column_width);
+    if (warp == 0) MoveTo(dc, x, y);
+    else LineTo(dc, x, y);
+    x = (int16_t)(x + chart.column);
   }
-  (void)SelectObject(hdc, old_pen);
-  const uint16_t kind_of_engine = record_word(req, 0x34);
-  const uint16_t which = (uint16_t)(kind_of_engine - 1);
-  if (which <= 5) {
-    static const uint16_t notes[6] = {0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x394};
-    DESCRIPTION = notes[which];
-  } else {
-    uint8_t unknown_item = request_item(req);
-    if (unknown_item >= 0xb && unknown_item <= 0xe) DESCRIPTION = 0x188;
-  }
+  SelectObject(dc, old_pen);
+  const uint16_t kind = (uint16_t)(part->value - 1);
+  if (kind < sizeof remarks / sizeof remarks[0]) return remarks[kind];
+  return item >= FIRST_NO_SCOOPS && item <= LAST_NO_SCOOPS ? NOT_WITHOUT_SCOOPS : NO_REMARK;
 }
 
-/* Scanners: the text of the detection range and of the planet / cargo abilities. */
-static void paint_scanner_item(uint16_t hdc, uint16_t req)
+/* Scanners: how far they see fleets, and planets (here power is a class). */
+static uint16_t paint_scanner(uint16_t dc, const struct PartQuery *query, const struct PartData *part)
 {
-  shrink_rect((uint16_t)(rt_bp - 0x34), -4, -4);
-  (void)SelectObject(hdc, g_font_arial_8pt);
-  const uint16_t range = record_word(req, 0x34);
+  enum { NO_RANGE = 50, NO_PLANETS = 51, STEALS_ALL = 53, STEALS_FLEETS = 54, STEALS_BOTH = 55, STEALING = 4, ITEM_PICK_POCKET = 5, ITEM_ROBBER_BARON = 14, SUPER_STEALTH_ONLY = 56, NOT_WITH_TRAIT = 352 };
+  begin_panel();
+  use_plain(dc);
+  const int16_t height = fill_panel(dc, part->value == 0 ? load_value(NO_RANGE) : print_long_format(RANGE_TEXT, (uint16_t)part->value));
+  PANEL.top = (int16_t)(PANEL.top + (text_line() >> 1) + height);
+  if (part->power == 0) {
+    fill_panel(dc, load_value(NO_PLANETS));
+    return NO_REMARK;
+  }
+  if (part->power == STEALING) {
+    fill_panel(dc, load_value(query->part.item == ITEM_PICK_POCKET ? STEALS_FLEETS : query->part.item == ITEM_ROBBER_BARON ? STEALS_BOTH : STEALS_ALL));
+    return SUPER_STEALTH_ONLY;
+  }
+  fill_panel(dc, print_long_format(PENETRATING_TEXT, part->power == 1 ? 50 : part->power == 2 ? 100 : 200));
+  return NOT_WITH_TRAIT;
+}
+
+/* Shields and armor: the strength, and what else some of them do. */
+static uint16_t paint_protection(uint16_t dc, const struct PartQuery *query, const struct PartData *part)
+{
+  enum { SHIELD_STRENGTH = 837, ARMOR_STRENGTH = 838 };
+  static const struct { uint16_t category, item, text, remark; } extras[] = {
+      {PARTS_SHIELDS, 3 /* croby sharmor */, 63, 59},   {PARTS_SHIELDS, ITEM_SHADOW_SHIELD, 60, 58},      {PARTS_SHIELDS, ITEM_LANGSTON_SHELL, 64, ORIGIN_UNKNOWN},
+      {PARTS_ARMOR, 6 /* fielded kelarium */, 62, 1221}, {PARTS_ARMOR, ITEM_DEPLETED_NEUTRONIUM, 61, 58}, {PARTS_ARMOR, ITEM_MEGA_POLY_SHELL, 917, ORIGIN_UNKNOWN},
+  };
+  begin_panel();
+  label_at_pen(dc, query->part.category == PARTS_SHIELDS ? SHIELD_STRENGTH : ARMOR_STRENGTH);
+  CALL(draw_text_and_advance, dc, bp_near(X_AT), PEN_Y, DS_TEXT_BUFFER, print_number((uint16_t)part->value), 1);
+  for (uint16_t n = 0; n < sizeof extras / sizeof extras[0]; n++) {
+    if (extras[n].category != query->part.category || extras[n].item != query->part.item) continue;
+    PANEL.top = (int16_t)(PANEL.top + text_line() + 4);
+    const uint16_t length = load_value(extras[n].text);
+    if (extras[n].item == ITEM_MEGA_POLY_SHELL) use_plain(dc);
+    fill_panel(dc, length);
+    return extras[n].remark;
+  }
+  return NO_REMARK;
+}
+
+/* The power, the range and the initiative of a weapon. The result is the y below them. */
+enum { POWER_LABEL = 839, WEAPON_RANGE_LABEL = 840, INITIATIVE_LABEL = 75, ACCURACY_LABEL = 841 };
+static int16_t weapon_x(void) { return (int16_t)(panel_width() / 4 + PANEL.left); }
+static int16_t draw_weapon(uint16_t dc, const struct PartData *part)
+{
+  CALL(inflate_rect, bp_near(PANEL_AT), -4, -4);
+  const int16_t x = weapon_x(), y = PANEL.top, line = text_line();
+  draw_figure(dc, x, y, POWER_LABEL, g_fmt_int, (uint16_t)part->power);
+  draw_figure(dc, x, (int16_t)(y + line), WEAPON_RANGE_LABEL, g_fmt_int, (uint16_t)part->value);
+  draw_figure(dc, x, (int16_t)(y + 2 * line), INITIATIVE_LABEL, g_fmt_int, (uint16_t)part->initiative);
+  return (int16_t)(y + 2 * line);
+}
+static void add_to_panel(uint16_t dc, uint16_t length) { PANEL.top = (int16_t)(PANEL.top + fill_panel(dc, length)); }
+static uint16_t paint_beam(uint16_t dc, const struct PartQuery *query, const struct PartData *part)
+{
+  enum { ONLY_SHIELDS = 1253, HITS_ALL = 1254, SWEEPS_MINES = 1255, MUNITION_TEXT = 918, MUNITION_TEXT_2 = 919, MINI_GUN = 2, BLUNDERBUSS = 14, BIG_MUTHA_CANNON = 16 };
+  PANEL.top = (int16_t)(draw_weapon(dc, part) + line_and_half());
+  const uint8_t item = query->part.item;
+  if (part->kind != 0) {
+    SelectObject(dc, g_font_arial_7pt);
+    if ((part->kind & BEAM_KIND_SAPPER) != 0) add_to_panel(dc, load_value(ONLY_SHIELDS));
+    if ((part->kind & BEAM_KIND_GATLING) != 0) {
+      add_to_panel(dc, load_value(HITS_ALL));
+      fill_panel(dc, print_value(SWEEPS_MINES, (uint16_t)(part->power * 16)));
+    }
+    use_plain(dc);
+  } else if (item == ITEM_MULTI_CONTAINED_MUNITION) {
+    SelectObject(dc, g_font_arial_7pt);
+    add_to_panel(dc, load_value(MUNITION_TEXT));
+    fill_panel(dc, load_value(MUNITION_TEXT_2));
+    return ORIGIN_UNKNOWN;
+  }
+  return item == MINI_GUN ? 337 : item == BLUNDERBUSS || item == BIG_MUTHA_CANNON ? 338 : NO_REMARK;
+}
+static uint16_t paint_torpedo(uint16_t dc, const struct PartQuery *query, const struct PartData *part)
+{
+  enum { FIRST_CAPITAL_MISSILE = 8, LAST_CAPITAL_MISSILE = 11, DOUBLE_DAMAGE = 1306 };
+  const int16_t y = draw_weapon(dc, part);
+  draw_figure(dc, weapon_x(), (int16_t)(y + text_line()), ACCURACY_LABEL, g_fmt_int, part->kind); /* of a torpedo it is the accuracy */
+  if (query->part.item == ITEM_ANTI_MATTER_TORPEDO) return ORIGIN_UNKNOWN;
+  return query->part.item >= FIRST_CAPITAL_MISSILE && query->part.item <= LAST_CAPITAL_MISSILE ? DOUBLE_DAMAGE : NO_REMARK;
+}
+
+/* Bombs: what they do to the colonists (power: tenths of a percent) and to the installations. */
+static uint16_t paint_bomb(uint16_t dc, const struct PartQuery *query, const struct PartData *part)
+{
+  enum { LAST_NORMAL = 4, RETRO_BOMB = 9, FIRST_SMART = 10, LAST_SMART = 14, LEAST_KILLED = 300 };
+  enum { RETRO_TEXT = 349, NO_KILLS = 443, KILLS = 444, AT_LEAST = 445, SMART_TEXT = 1284, NO_INSTALLATIONS = 446, INSTALLATIONS = 447, RETRO_REMARK = 347, SMART_REMARK = 65 };
+  const uint8_t item = query->part.item;
+  const bool smart = item >= FIRST_SMART && item <= LAST_SMART;
+  begin_text(dc);
   uint16_t length;
-  if (range == 0) {
-    length = string_load(0x32, DS_TEXT_BUFFER);
+  if (item == RETRO_BOMB) {
+    length = load_value(RETRO_TEXT);
+  } else if (part->power == 0) {
+    length = load_value(NO_KILLS);
   } else {
-    (void)string_load(0x31, (uint16_t)(rt_bp - 0x136));
-    push_word(range);
-    length = (uint16_t)_wsprintf(ds_far(DS_TEXT_BUFFER), BP_FP(-0x136), MK_FP(rt_ss, rt_sp));
-    pop_words(1);
-  }
-  int16_t height = DrawText(hdc, ds_far(DS_TEXT_BUFFER), (int16_t)length, BP_FP(-0x34), DT_WORDBREAK_NOPREFIX);
-  PANEL.top = (int16_t)(PANEL.top + (LINE >> 1) + height);
-  const uint16_t penetration = record_word(req, 0x36);
-  uint16_t description = DESCRIPTION;
-  if (penetration == 0) {
-    length = string_load(0x33, DS_TEXT_BUFFER);
-  } else if (penetration == 4) {
-    const uint8_t item = request_item(req);
-    length = string_load(item == 5 ? 0x36 : item == 0xe ? 0x37 : 0x35, DS_TEXT_BUFFER);
-    description = 0x38;
-  } else {
-    (void)string_load(0x34, (uint16_t)(rt_bp - 0x136));
-    push_word(penetration == 1 ? 0x32 : penetration == 2 ? 0x64 : 0xc8);
-    length = (uint16_t)_wsprintf(ds_far(DS_TEXT_BUFFER), BP_FP(-0x136), MK_FP(rt_ss, rt_sp));
-    pop_words(1);
-    description = 0x160;
-  }
-  (void)DrawText(hdc, ds_far(DS_TEXT_BUFFER), (int16_t)length, BP_FP(-0x34), DT_WORDBREAK_NOPREFIX);
-  DESCRIPTION = description;
-}
-
-/* Shields and armor: "<label> <strength>" on one line (label_id: string 0x345 or 0x346), then a note for some
- * items. The three notes: item (string note, description id). */
-static void paint_shield_armor_item(uint16_t hdc, uint16_t req, uint16_t label_id, bool shield)
-{
-  shrink_rect((uint16_t)(rt_bp - 0x34), -4, -4);
-  (void)SelectObject(hdc, g_font_arial_bold_8pt);
-  BP_LOCAL(int16_ua, -4) = PANEL.left;
-  uint16_t label = (uint16_t)PENDING(2, string_near(label_id));
-  draw_text_run(hdc, (uint16_t)(rt_bp - 4), PANEL.top, label, 0, 1);
-  (void)SelectObject(hdc, g_font_arial_8pt);
-  uint16_t length = format_number(g_fmt_int, record_word(req, 0x34));
-  draw_text_run(hdc, (uint16_t)(rt_bp - 4), PANEL.top, DS_TEXT_BUFFER, length, 1);
-  const uint8_t item = request_item(req);
-  uint16_t note_id;
-  uint16_t note_text;
-  if (shield) {
-    if (item == 4) { DESCRIPTION = 0x3a; note_text = 0x3c; }
-    else if (item == 3) { DESCRIPTION = 0x3b; note_text = 0x3f; }
-    else if (item == 6) { DESCRIPTION = 0x391; note_text = 0x40; }
-    else return;
-    note_id = note_text;
-    length = string_load(note_id, DS_TEXT_BUFFER);
-  } else {
-    if (item == 7) {
-      DESCRIPTION = 0x3a;
-      length = string_load(0x3d, DS_TEXT_BUFFER);
-    } else if (item == 6) {
-      DESCRIPTION = 0x4c5;
-      length = string_load(0x3e, DS_TEXT_BUFFER);
-    } else if (item == 9) {
-      DESCRIPTION = 0x391;
-      length = string_load(0x395, DS_TEXT_BUFFER);
-      PANEL.top = (int16_t)(PANEL.top + LINE + 4);
-      (void)SelectObject(hdc, g_font_arial_8pt);
-      (void)DrawText(hdc, ds_far(DS_TEXT_BUFFER), (int16_t)length, BP_FP(-0x34), DT_WORDBREAK_NOPREFIX);
-      return;
-    } else {
-      return;
+    load_value(KILLS);
+    push16((uint16_t)(part->power % 10));
+    length = (uint16_t)print_int(bp_far(FORMAT_AT), DS_TEXT_BUFFER, (uint16_t)(part->power / 10));
+    drop_words(1);
+    if (item <= LAST_NORMAL || smart) {
+      load_value(smart ? SMART_TEXT : AT_LEAST);
+      length = (uint16_t)(length + print_int(bp_far((int16_t)(FORMAT_AT + length)), DS_TEXT_BUFFER, LEAST_KILLED));
     }
+    copy_value(bp_far(FORMAT_AT));
   }
-  PANEL.top = (int16_t)(PANEL.top + LINE + 4);
-  (void)DrawText(hdc, ds_far(DS_TEXT_BUFFER), (int16_t)length, BP_FP(-0x34), DT_WORDBREAK_NOPREFIX);
-}
-
-/* One "label: number" line of the weapon stats (beam weapons and torpedoes): the bold label (string
- * `label_id`) at (x, y), the value from record word `disp` after it. */
-static void paint_stat_line(uint16_t hdc, uint16_t req, int16_t x, int16_t y, uint16_t label_id, uint16_t disp)
-{
-  uint16_t length = string_load(label_id, DS_TEXT_BUFFER);
-  (void)SelectObject(hdc, g_font_arial_bold_8pt);
-  draw_text_at(hdc, x, y, DS_TEXT_BUFFER, length, 0);
-  (void)SelectObject(hdc, g_font_arial_8pt);
-  uint16_t written = format_number(g_fmt_int, record_word(req, disp));
-  (void)TextOut(hdc, x, y, ds_far(DS_TEXT_BUFFER), (int16_t)written);
-}
-
-/* Beam weapons: power, range and initiative, then the notes of the weapon (bits of the flags word at +0x3a). */
-static void paint_beam_item(uint16_t hdc, uint16_t req)
-{
-  shrink_rect((uint16_t)(rt_bp - 0x34), -4, -4);
-  const int16_t width = (int16_t)(PANEL.right - PANEL.left);
-  const int16_t x = (int16_t)(((int16_t)(width + (width < 0 ? 3 : 0)) >> 2) + PANEL.left);
-  int16_t y = PANEL.top;
-  paint_stat_line(hdc, req, x, y, 0x347, 0x36);
-  y = (int16_t)(y + LINE);
-  paint_stat_line(hdc, req, x, y, 0x348, 0x34);
-  y = (int16_t)(y + LINE);
-  paint_stat_line(hdc, req, x, y, 0x4b, 0x38);
-  y = (int16_t)(y + three_halves(LINE));
-  PANEL.top = y;
-  const uint16_t flags = record_word(req, 0x3a);
-  if (flags != 0) {
-    (void)SelectObject(hdc, g_font_note_small_maybe);
-    if ((flags & 1) != 0) {
-      uint16_t length = (uint16_t)PENDING(3, string_load(0x4e5, DS_TEXT_BUFFER));
-      PANEL.top = (int16_t)(PANEL.top + DrawText(hdc, ds_far(DS_TEXT_BUFFER), (int16_t)length, BP_FP(-0x34), DT_WORDBREAK_NOPREFIX));
-    }
-    if ((flags & 2) != 0) {
-      uint16_t length = (uint16_t)PENDING(3, string_load(0x4e6, DS_TEXT_BUFFER));
-      PANEL.top = (int16_t)(PANEL.top + DrawText(hdc, ds_far(DS_TEXT_BUFFER), (int16_t)length, BP_FP(-0x34), DT_WORDBREAK_NOPREFIX));
-      /* "sweeps N mines per year": three words are pending (the DrawText arguments) when the format is looked up */
-      push_word(hdc);
-      push_word(MEM_SEL_DGROUP);
-      push_word(DS_TEXT_BUFFER);
-      push_word((uint16_t)(record_word(req, 0x36) << 4));
-      uint16_t format = string_near(0x4e7);
-      int16_t written = _wsprintf(ds_far(DS_TEXT_BUFFER), ds_far(format), MK_FP(rt_ss, rt_sp));
-      pop_words(4);
-      (void)DrawText(hdc, ds_far(DS_TEXT_BUFFER), written, BP_FP(-0x34), DT_WORDBREAK_NOPREFIX);
-    }
-    (void)SelectObject(hdc, g_font_arial_8pt);
-  } else if (request_item(req) == 0x12) {
-    DESCRIPTION = 0x391;
-    uint16_t length = string_load(0x396, DS_TEXT_BUFFER);
-    (void)SelectObject(hdc, g_font_note_small_maybe);
-    PANEL.top = (int16_t)(PANEL.top + DrawText(hdc, ds_far(DS_TEXT_BUFFER), (int16_t)length, BP_FP(-0x34), DT_WORDBREAK_NOPREFIX));
-    length = (uint16_t)PENDING(3, string_load(0x397, DS_TEXT_BUFFER));
-    (void)DrawText(hdc, ds_far(DS_TEXT_BUFFER), (int16_t)length, BP_FP(-0x34), DT_WORDBREAK_NOPREFIX);
-  }
-  const uint8_t item = request_item(req);
-  if (item == 2) DESCRIPTION = 0x151;
-  else if (item == 0xe || item == 0x10) DESCRIPTION = 0x152;
-}
-
-/* Torpedoes: power, range, initiative and accuracy. */
-static void paint_torpedo_item(uint16_t hdc, uint16_t req)
-{
-  shrink_rect((uint16_t)(rt_bp - 0x34), -4, -4);
-  const int16_t width = (int16_t)(PANEL.right - PANEL.left);
-  const int16_t x = (int16_t)(((int16_t)(width + (width < 0 ? 3 : 0)) >> 2) + PANEL.left);
-  int16_t y = PANEL.top;
-  paint_stat_line(hdc, req, x, y, 0x347, 0x36);
-  y = (int16_t)(y + LINE);
-  paint_stat_line(hdc, req, x, y, 0x348, 0x34);
-  y = (int16_t)(y + LINE);
-  paint_stat_line(hdc, req, x, y, 0x4b, 0x38);
-  y = (int16_t)(y + LINE);
-  paint_stat_line(hdc, req, x, y, 0x349, 0x3a);
-  const uint8_t item = request_item(req);
-  if (item == 7) DESCRIPTION = 0x391;
-  else if (item >= 8 && item <= 0xb) DESCRIPTION = 0x51a;
-}
-
-/* The note of a part, set in the column of the panel by 8:0x90fe and the cursor moved two lines down (the
- * tail several kinds share). `length` is the length of the text in the text buffer. */
-static void paint_flow_note(uint16_t hdc, uint16_t length)
-{
-  BP_LOCAL(uint16_ua, -0x14) = length;
-  draw_text_flow(hdc, (uint16_t)(rt_bp - 0x2a), (uint16_t)(rt_bp - 0x26), DS_TEXT_BUFFER, length, PANEL.left, (int16_t)(PANEL.right - PANEL.left), 0, 1);
-  BP_LOCAL(int16_ua, -0x2a) = PANEL.left;
-  BP_LOCAL(int16_ua, -0x26) = (int16_t)(BP_LOCAL(int16_ua, -0x26) + LINE + LINE);
-}
-
-/* Bombs: how many colonists and installations a bomb destroys a year. */
-static void paint_bomb_item(uint16_t hdc, uint16_t req)
-{
-  shrink_rect((uint16_t)(rt_bp - 0x34), -4, -4);
-  (void)SelectObject(hdc, g_font_arial_bold_8pt);
-  BP_LOCAL(int16_ua, -2) = PANEL.left;
-  BP_LOCAL(int16_ua, -4) = PANEL.top;
-  (void)SelectObject(hdc, g_font_arial_8pt);
-  const uint8_t item = request_item(req);
-  uint16_t length;
-  if (item == 9) {
-    length = string_load(0x15d, DS_TEXT_BUFFER);
-  } else if (record_word(req, 0x36) == 0) {
-    length = string_load(0x1bb, DS_TEXT_BUFFER);
+  wrap_text(dc, length, false);
+  PEN_X = PANEL.left;
+  PEN_Y = (int16_t)(PEN_Y + (text_line() >> 1));
+  if (item == RETRO_BOMB) return RETRO_REMARK;
+  if (part->initiative == 0) {
+    length = load_value(NO_INSTALLATIONS);
   } else {
-    /* "kills about <n>.<m>% of the colonists a year", then the minimum kill of the bomb class */
-    (void)string_load(0x1bc, DS_TEXT_BUFFER);
-    const int16_t kill_tenths = (int16_t)record_word(req, 0x36);
-    push_word((uint16_t)(kill_tenths % 10));
-    push_word((uint16_t)(kill_tenths / 10));
-    length = (uint16_t)_wsprintf(BP_FP(-0x104), ds_far(DS_TEXT_BUFFER), MK_FP(rt_ss, rt_sp));
-    pop_words(2);
-    int16_t minimum = 0;
-    if (item <= 4) minimum = 3;
-    else if (item >= 0xa && item <= 0xe) minimum = 0x3e7;
-    if (minimum > 0) {
-      (void)string_load(minimum == 0x3e7 ? 0x504 : 0x1bd, DS_TEXT_BUFFER);
-      push_word((uint16_t)(minimum * 100));
-      length = (uint16_t)(length + (uint16_t)_wsprintf(MK_FP(rt_ss, (uint16_t)(rt_bp - 0x104 + length)), ds_far(DS_TEXT_BUFFER), MK_FP(rt_ss, rt_sp)));
-      pop_words(1);
-    }
-    memcpy(LINN(DS_TEXT_BUFFER), LIN(BP_FP(-0x104)), (size_t)cstr_length((const uint8_t *)LIN(BP_FP(-0x104))) + 1);
+    CALL(load_string_near, INSTALLATIONS, bp_near(FORMAT_AT));
+    length = (uint16_t)print_int(ds_far(DS_TEXT_BUFFER), bp_near(FORMAT_AT), (uint16_t)part->initiative);
   }
-  BP_LOCAL(uint16_ua, -0x14) = length;
-  draw_text_flow(hdc, (uint16_t)(rt_bp - 2), (uint16_t)(rt_bp - 4), DS_TEXT_BUFFER, length, PANEL.left, (int16_t)(PANEL.right - PANEL.left), 0, 1);
-  BP_LOCAL(int16_ua, -2) = PANEL.left;
-  BP_LOCAL(int16_ua, -4) = (int16_t)(BP_LOCAL(int16_ua, -4) + (LINE >> 1));
-  if (request_item(req) == 9) {
-    DESCRIPTION = 0x15b;
-    return;
-  }
-  /* what the bomb destroys: installations a year */
-  const uint16_t installations = record_word(req, 0x38);
-  if (installations == 0) {
-    length = string_load(0x1be, DS_TEXT_BUFFER);
-  } else {
-    (void)string_load(0x1bf, (uint16_t)(rt_bp - 0x104));
-    push_word(installations);
-    length = (uint16_t)_wsprintf(ds_far(DS_TEXT_BUFFER), BP_FP(-0x104), MK_FP(rt_ss, rt_sp));
-    pop_words(1);
-  }
-  BP_LOCAL(uint16_ua, -0x14) = length;
-  draw_text_flow(hdc, (uint16_t)(rt_bp - 2), (uint16_t)(rt_bp - 4), DS_TEXT_BUFFER, length, PANEL.left, (int16_t)(PANEL.right - PANEL.left), 1, 1);
-  const uint8_t item2 = request_item(req);
-  if (item2 >= 0xa && item2 <= 0xe) DESCRIPTION = 0x41;
-  else if (item2 == 8) DESCRIPTION = 0x391;
+  wrap_text(dc, length, true);
+  return smart ? SMART_REMARK : item == ITEM_HUSH_A_BOOM ? ORIGIN_UNKNOWN : NO_REMARK;
 }
 
-/* Mining robots: the module description ("mines up to <n> kT of each mineral ...") built from three strings. */
-static void paint_mining_robot_item(uint16_t hdc, uint16_t req)
+static uint16_t paint_robot(uint16_t dc, const struct PartQuery *query, const struct PartData *part)
 {
-  shrink_rect((uint16_t)(rt_bp - 0x34), -4, -4);
-  (void)SelectObject(hdc, g_font_arial_bold_8pt);
-  BP_LOCAL(int16_ua, -0x2a) = PANEL.left;
-  BP_LOCAL(int16_ua, -0x26) = PANEL.top;
-  (void)SelectObject(hdc, g_font_arial_8pt);
-  const uint8_t item = request_item(req);
-  if (item > 7) return;
-  if (item == 7) {
-    DESCRIPTION = 0x15b;
-    paint_flow_note(hdc, string_load(0x15c, DS_TEXT_BUFFER));
-    return;
+  enum { MIDGET_MINER = 0, MINI_MINER = 1, ULTRA_MINER = 5, ADJUSTER_TEXT = 348, ADJUSTER_REMARK = 347, MINES = 219, OF_EACH = 220, ALSO_CLOAKS = 221, WITH_TRAIT = 330, NOT_WITH_TRAIT = 332 };
+  const uint8_t item = query->part.item;
+  begin_text(dc);
+  if (item > ITEM_ORBITAL_ADJUSTER) return NO_REMARK;
+  if (item == ITEM_ORBITAL_ADJUSTER) {
+    wrap_text(dc, load_value(ADJUSTER_TEXT), false);
+    return ADJUSTER_REMARK;
   }
-  if (item == 0 || item == 5) DESCRIPTION = 0x14a;
-  if (item != 1 && item != 6 && DESCRIPTION == NO_DESCRIPTION) DESCRIPTION = 0x14c;
-  uint16_t length = string_load(0xdb, DS_TEXT_BUFFER);
-  push_word(record_word(req, 0x34));
-  length = (uint16_t)(length + (uint16_t)_wsprintf(ds_far((uint16_t)(DS_TEXT_BUFFER + length)), ds_far(g_fmt_int), MK_FP(rt_ss, rt_sp)));
-  pop_words(1);
-  length = (uint16_t)(length + string_load(0xdc, (uint16_t)(DS_TEXT_BUFFER + length)));
-  BP_LOCAL(uint16_ua, -0x14) = length;
-  if (request_item(req) == 6) {
-    DESCRIPTION = 0x391;
-    length = (uint16_t)(length + string_load(0xdd, (uint16_t)(DS_TEXT_BUFFER + length)));
-    BP_LOCAL(uint16_ua, -0x14) = length;
-  }
-  paint_flow_note(hdc, length);
+  uint16_t length = load_value(MINES);
+  length = (uint16_t)(length + print_int(ds_far((uint16_t)(DS_TEXT_BUFFER + length)), g_fmt_int, (uint16_t)part->value));
+  length = (uint16_t)(length + CALL16(load_string_near, OF_EACH, DS_TEXT_BUFFER + length));
+  if (item == ITEM_ALIEN_MINER) length = (uint16_t)(length + CALL16(load_string_near, ALSO_CLOAKS, DS_TEXT_BUFFER + length));
+  wrap_text(dc, length, false);
+  if (item == ITEM_ALIEN_MINER) return ORIGIN_UNKNOWN;
+  return item == MIDGET_MINER || item == ULTRA_MINER ? WITH_TRAIT : item == MINI_MINER ? NO_REMARK : NOT_WITH_TRAIT;
 }
 
-/* Mine layers: five lines (mines laid a year, safe speed, chance of a hit, damage, minimum damage), the
- * labels bold on the left (the widest one sets the column) and the numbers after them. */
-static void paint_mine_layer_item(uint16_t hdc, uint16_t req)
+struct MineNumbers {
+  uint16_t safe_warp, hit_chance /* thousandths */, ship, ship_with_scoop, fleet, fleet_with_scoops;
+};
+/* Mine layers: how many mines, and what the mines of that type do (the numbers of 22:0x0e6e). In parentheses: to fleets with ram scoops. */
+static uint16_t paint_mine_layer(uint16_t dc, const struct PartQuery *query, const struct PartData *part)
 {
+  enum { FIRST_LABEL = 710, LABELS = 5, SCOOPS_TEXT = 715, WARP = 857, TENTHS = 895, FLEET_DAMAGE = 896, SHIP_DAMAGE = 897, ITEMS_OF_TYPE = 3, MINES_PER_UNIT = 10 };
+  enum { MINE_DISPENSER_50 = 1, SPEED_TRAP_20 = 7, NOT_FOR_WAR_MONGER = 1285, ONLY_WITH_TRAIT = 333, ONLY_SPACE_DEMOLITION = 334 };
+  static const struct MineNumbers types[] = {
+      {4, 3, 100, 125, 500, 600}, {6, 10, 500, 600, 2000, 2500}, {5, 35, 0, 0, 0, 0}}; /* standard, heavy, speed trap */
+  const uint8_t item = query->part.item;
   int16_t label_width = -1;
-  shrink_rect((uint16_t)(rt_bp - 0x34), -4, -4);
-  (void)SelectObject(hdc, g_font_arial_bold_8pt);
-  PANEL.top = (int16_t)(PANEL.top + LINE * 5);
-  for (int16_t k = 4; k >= 0; k--) {
-    PANEL.top = (int16_t)(PANEL.top - LINE);
-    uint16_t length = string_load((uint16_t)(0x2c6 + k), DS_TEXT_BUFFER);
-    BP_LOCAL(uint16_ua, -0x14) = length;
-    if (label_width == -1) label_width = text_width(hdc, DS_TEXT_BUFFER, (int16_t)length);
-    draw_text_at(hdc, (int16_t)(PANEL.left + label_width), PANEL.top, DS_TEXT_BUFFER, length, 0);
+  CALL(inflate_rect, bp_near(PANEL_AT), -4, -4);
+  use_bold(dc);
+  for (int16_t n = LABELS - 1; n >= 0; n--) { /* the last label is the longest */
+    const uint16_t length = load_value((uint16_t)(FIRST_LABEL + n));
+    if (label_width == -1) label_width = text_width(dc, DS_TEXT_BUFFER, length);
+    text_before(dc, (int16_t)(PANEL.left + label_width), (int16_t)(PANEL.top + n * text_line()), DS_TEXT_BUFFER, length);
   }
-  (void)SelectObject(hdc, g_font_arial_8pt);
-  /* the values of the mine class: BP-6 safe warp, BP-4 hit chance in tenths of a percent, BP-8 and BP-0xa damage to a ship
-   * (without and with ram scoops), BP-0xc and BP-0x12 the minimum damage to a fleet */
-  const uint8_t item = request_item(req);
-  if (item <= 3) {
-    BP_LOCAL(int16_ua, -6) = 4;
-    BP_LOCAL(int16_ua, -4) = 3;
-    BP_LOCAL(int16_ua, -8) = 0x64;
-    BP_LOCAL(int16_ua, -0xa) = 0x7d;
-    BP_LOCAL(int16_ua, -0xc) = 0x1f4;
-    BP_LOCAL(int16_ua, -0x12) = 0x258;
-    DESCRIPTION = (item == 1) ? 0x505 : 0x14d;
-  } else if (item <= 6) {
-    BP_LOCAL(int16_ua, -6) = 6;
-    BP_LOCAL(int16_ua, -4) = 10;
-    BP_LOCAL(int16_ua, -8) = 0x1f4;
-    BP_LOCAL(int16_ua, -0xa) = 0x258;
-    BP_LOCAL(int16_ua, -0xc) = 0x7d0;
-    BP_LOCAL(int16_ua, -0x12) = 0x9c4;
-    DESCRIPTION = 0x14d;
-  } else if (item <= 9) {
-    BP_LOCAL(int16_ua, -6) = 5;
-    BP_LOCAL(int16_ua, -4) = 0x23;
-    BP_LOCAL(int16_ua, -0xa) = 0;
-    BP_LOCAL(int16_ua, -8) = 0;
-    BP_LOCAL(int16_ua, -0xc) = 0;
-    BP_LOCAL(int16_ua, -0x12) = 0;
-    DESCRIPTION = (item == 7) ? 0x14e : 0x14d;
+  use_plain(dc);
+  const uint16_t type = item == 0 ? 0 : (uint16_t)((item - 1) / ITEMS_OF_TYPE);
+  /* a mine layer after the last one (there is none) shows what the stack holds */
+  const struct MineNumbers mines = type < sizeof types / sizeof types[0] ? types[type] :
+      (struct MineNumbers){BP_LOCAL(uint16_ua, -6), BP_LOCAL(uint16_ua, -4), BP_LOCAL(uint16_ua, -8), BP_LOCAL(uint16_ua, -10), BP_LOCAL(uint16_ua, -12), BP_LOCAL(uint16_ua, -18)};
+  const int16_t x = (int16_t)(label_width + PANEL.left + 4);
+  for (uint16_t n = 0; n < LABELS; n++) {
+    uint16_t length;
+    switch (n) {
+      case 0: length = (uint16_t)print_number((uint16_t)(part->value * MINES_PER_UNIT)); break;
+      case 1: length = print_value(WARP, mines.safe_warp); break;
+      case 2: length = print_two(game_text(TENTHS), mines.hit_chance / 10, mines.hit_chance % 10); break;
+      case 3: length = print_two(game_text(SHIP_DAMAGE), mines.ship, mines.ship_with_scoop); break;
+      default: length = print_two(game_text(FLEET_DAMAGE), mines.fleet, mines.fleet_with_scoops); break;
+    }
+    text_out(dc, x, PANEL.top, DS_TEXT_BUFFER, length);
+    next_panel_line();
   }
-  const int16_t column = (int16_t)(label_width + PANEL.left + 4);
-  const int16_t mines = (int16_t)(record_word(req, 0x34) * 10);
-  uint16_t written = format_number(g_fmt_int, (uint16_t)mines);
-  (void)TextOut(hdc, column, PANEL.top, ds_far(DS_TEXT_BUFFER), (int16_t)written);
-  PANEL.top = (int16_t)(PANEL.top + LINE);
-  push_word(BP_LOCAL(uint16_ua, -6));
-  uint16_t format = string_near(0x359);
-  written = (uint16_t)_wsprintf(ds_far(DS_TEXT_BUFFER), ds_far(format), MK_FP(rt_ss, rt_sp));
-  pop_words(1);
-  (void)TextOut(hdc, column, PANEL.top, ds_far(DS_TEXT_BUFFER), (int16_t)written);
-  PANEL.top = (int16_t)(PANEL.top + LINE);
-  push_word((uint16_t)(BP_LOCAL(int16_ua, -4) % 10));
-  push_word((uint16_t)(BP_LOCAL(int16_ua, -4) / 10));
-  format = string_near(0x37f);
-  written = (uint16_t)_wsprintf(ds_far(DS_TEXT_BUFFER), ds_far(format), MK_FP(rt_ss, rt_sp));
-  pop_words(2);
-  (void)TextOut(hdc, column, PANEL.top, ds_far(DS_TEXT_BUFFER), (int16_t)written);
-  PANEL.top = (int16_t)(PANEL.top + LINE);
-  push_word(BP_LOCAL(uint16_ua, -0xa));
-  push_word(BP_LOCAL(uint16_ua, -8));
-  format = string_near(0x381);
-  written = (uint16_t)_wsprintf(ds_far(DS_TEXT_BUFFER), ds_far(format), MK_FP(rt_ss, rt_sp));
-  pop_words(2);
-  (void)TextOut(hdc, column, PANEL.top, ds_far(DS_TEXT_BUFFER), (int16_t)written);
-  PANEL.top = (int16_t)(PANEL.top + LINE);
-  push_word(BP_LOCAL(uint16_ua, -0x12));
-  push_word(BP_LOCAL(uint16_ua, -0xc));
-  format = string_near(0x380);
-  written = (uint16_t)_wsprintf(ds_far(DS_TEXT_BUFFER), ds_far(format), MK_FP(rt_ss, rt_sp));
-  pop_words(2);
-  (void)TextOut(hdc, column, PANEL.top, ds_far(DS_TEXT_BUFFER), (int16_t)written);
-  PANEL.top = (int16_t)(PANEL.top + LINE);
-  (void)SelectObject(hdc, g_font_note_small_maybe);
-  uint16_t note = (uint16_t)PENDING(3, string_load(0x2cb, DS_TEXT_BUFFER));
-  (void)DrawText(hdc, ds_far(DS_TEXT_BUFFER), (int16_t)note, BP_FP(-0x34), DT_WORDBREAK_NOPREFIX);
+  SelectObject(dc, g_font_arial_7pt);
+  fill_panel(dc, load_value(SCOOPS_TEXT));
+  if (type >= sizeof types / sizeof types[0]) return NO_REMARK;
+  return item == MINE_DISPENSER_50 ? NOT_FOR_WAR_MONGER : item == SPEED_TRAP_20 ? ONLY_SPACE_DEMOLITION : ONLY_WITH_TRAIT;
 }
 
-/* Stargates and mass drivers: what the device does, its safe hull mass and range (stargates) or speed
- * (drivers), and the warning about the receiving planet or exceeding the limits. */
-static void paint_stargate_item(uint16_t hdc, uint16_t req)
+/* A stargate: the greatest mass (value) and distance (power) that are safe; the result is the warning text about more than that, 0 = there is no limit. */
+static uint16_t draw_stargate_limits(uint16_t dc, const struct PartData *part)
 {
-  shrink_rect((uint16_t)(rt_bp - 0x34), -4, -4);
-  (void)SelectObject(hdc, g_font_arial_bold_8pt);
-  BP_LOCAL(int16_ua, -0x2a) = PANEL.left;
-  BP_LOCAL(int16_ua, -0x26) = PANEL.top;
-  (void)SelectObject(hdc, g_font_arial_8pt);
-  /* the string of what the part does (BP-2), by item: stargates 0, 2, 3 are barred to Hyper-Expansion races, ... */
-  const uint8_t item = request_item(req);
-  int16_t blurb;
-  if (item > 0xf) {
-    blurb = -1;
-  } else if (item == 0 || item == 2 || item == 3) {
-    DESCRIPTION = 0x42;
-    blurb = 0x2d0;
-  } else if (item == 1 || item == 4 || item == 5 || item == 6) {
-    DESCRIPTION = 0x2e;
-    blurb = 0x2d0;
-  } else if (item == 9 || item == 12) {
-    blurb = 0x2d1;
-  } else {
-    DESCRIPTION = 0x2f;
-    blurb = 0x2d1;
-  }
-  uint16_t length = string_load((uint16_t)blurb, DS_TEXT_BUFFER);
-  BP_LOCAL(uint16_ua, -0x14) = length;
-  draw_text_flow(hdc, (uint16_t)(rt_bp - 0x2a), (uint16_t)(rt_bp - 0x26), DS_TEXT_BUFFER, length, PANEL.left, (int16_t)(PANEL.right - PANEL.left), 0, 1);
-  BP_LOCAL(int16_ua, -0x2a) = PANEL.left;
-  BP_LOCAL(int16_ua, -0x26) = (int16_t)(BP_LOCAL(int16_ua, -0x26) + three_halves(LINE));
-  if (blurb == 0x2d0) {
-    /* a stargate: safe hull mass and safe range, then the warning about exceeding them */
-    (void)SelectObject(hdc, g_font_arial_bold_8pt);
-    uint16_t label = (uint16_t)PENDING(2, string_near(0x441));
-    draw_text_run(hdc, (uint16_t)(rt_bp - 0x2a), BP_LOCAL(int16_ua, -0x26), label, 0, 1);
-    (void)SelectObject(hdc, g_font_arial_8pt);
-    if (record_word(req, 0x34) == 0xffff) {
-      length = string_load(0x2dc, DS_TEXT_BUFFER);
-    } else {
-      length = format_number(g_fmt_ptr_word_maybe, record_word(req, 0x34));
-    }
-    BP_LOCAL(uint16_ua, -0x14) = length;
-    draw_text_run(hdc, (uint16_t)(rt_bp - 0x2a), BP_LOCAL(int16_ua, -0x26), DS_TEXT_BUFFER, length, 1);
-    BP_LOCAL(int16_ua, -0x2a) = PANEL.left;
-    BP_LOCAL(int16_ua, -0x26) = (int16_t)(BP_LOCAL(int16_ua, -0x26) + LINE);
-    (void)SelectObject(hdc, g_font_arial_bold_8pt);
-    label = (uint16_t)PENDING(2, string_near(0x442));
-    draw_text_run(hdc, (uint16_t)(rt_bp - 0x2a), BP_LOCAL(int16_ua, -0x26), label, 0, 1);
-    (void)SelectObject(hdc, g_font_arial_8pt);
-    if (record_word(req, 0x36) == 0xffff) {
-      length = string_load(0x2dc, DS_TEXT_BUFFER);
-    } else {
-      push_word(record_word(req, 0x36));
-      uint16_t format = string_near(0x318);
-      length = (uint16_t)_wsprintf(ds_far(DS_TEXT_BUFFER), ds_far(format), MK_FP(rt_ss, rt_sp));
-      pop_words(1);
-    }
-    BP_LOCAL(uint16_ua, -0x14) = length;
-    draw_text_run(hdc, (uint16_t)(rt_bp - 0x2a), BP_LOCAL(int16_ua, -0x26), DS_TEXT_BUFFER, length, 1);
-    if (record_word(req, 0x34) == 0xffff) {
-      if (record_word(req, 0x36) == 0xffff) return;
-      push_word((uint16_t)(record_word(req, 0x36) * 5));
-      uint16_t format = string_near(0x444);
-      length = (uint16_t)_wsprintf(ds_far(DS_TEXT_BUFFER), ds_far(format), MK_FP(rt_ss, rt_sp));
-      pop_words(1);
-    } else if (record_word(req, 0x36) == 0xffff) {
-      push_word((uint16_t)(record_word(req, 0x34) * 5));
-      uint16_t format = string_near(0x445);
-      length = (uint16_t)_wsprintf(ds_far(DS_TEXT_BUFFER), ds_far(format), MK_FP(rt_ss, rt_sp));
-      pop_words(1);
-    } else {
-      push_word((uint16_t)(record_word(req, 0x36) * 5));
-      push_word((uint16_t)(record_word(req, 0x34) * 5));
-      uint16_t format = string_near(0x443);
-      length = (uint16_t)_wsprintf(ds_far(DS_TEXT_BUFFER), ds_far(format), MK_FP(rt_ss, rt_sp));
-      pop_words(2);
-    }
-    BP_LOCAL(uint16_ua, -0x14) = length;
-  } else if (blurb == 0x2d1) {
-    /* a mass driver: its warp speed and the warning about the receiving planet */
-    (void)SelectObject(hdc, g_font_arial_bold_8pt);
-    uint16_t label = (uint16_t)PENDING(2, string_near(0x344));
-    draw_text_run(hdc, (uint16_t)(rt_bp - 0x2a), BP_LOCAL(int16_ua, -0x26), label, 0, 1);
-    (void)SelectObject(hdc, g_font_arial_8pt);
-    length = format_number(g_fmt_int, record_word(req, 0x34));
-    draw_text_run(hdc, (uint16_t)(rt_bp - 0x2a), BP_LOCAL(int16_ua, -0x26), DS_TEXT_BUFFER, length, 1);
-    BP_LOCAL(int16_ua, -0x2a) = PANEL.left;
-    BP_LOCAL(int16_ua, -0x26) = (int16_t)(BP_LOCAL(int16_ua, -0x26) + LINE);
-    blurb = 0x446;
-    if (request_item(req) > 7) blurb = 0x447;
-    length = string_load((uint16_t)blurb, DS_TEXT_BUFFER);
-    BP_LOCAL(uint16_ua, -0x14) = length;
-  }
-  if (blurb == -1) return;
-  /* the warning, in the small note font and red */
-  BP_LOCAL(int16_ua, -0x2a) = PANEL.left;
-  BP_LOCAL(int16_ua, -0x26) = (int16_t)(BP_LOCAL(int16_ua, -0x26) + (LINE > 0xe ? 0 : 4) + LINE);
-  (void)SelectObject(hdc, g_font_note_small_maybe);
-  (void)SetTextColor(hdc, 0x7f);
-  draw_text_flow(hdc, (uint16_t)(rt_bp - 0x2a), (uint16_t)(rt_bp - 0x26), DS_TEXT_BUFFER, BP_LOCAL(uint16_ua, -0x14), PANEL.left,
-                 (int16_t)(PANEL.right - PANEL.left), 0, 1);
-  (void)SelectObject(hdc, g_font_arial_8pt);
-  (void)SetTextColor(hdc, 0);
+  enum { MASS_LABEL = 1089, DISTANCE_LABEL = 1090, LIGHT_YEARS = 792, BOTH_LIMITS = 1091, DISTANCE_LIMIT, MASS_LIMIT, AT_MOST = 5 /* times the limit */ };
+  const uint16_t mass = (uint16_t)part->value, distance = (uint16_t)part->power;
+  label_at_pen(dc, MASS_LABEL);
+  uint16_t length = mass == ANY_AMOUNT ? load_value(UNLIMITED) : (uint16_t)print_int(ds_far(DS_TEXT_BUFFER), g_fmt_ptr_word_maybe, mass);
+  CALL(draw_text_and_advance, dc, bp_near(X_AT), PEN_Y, DS_TEXT_BUFFER, length, 1);
+  PEN_X = PANEL.left;
+  PEN_Y = (int16_t)(PEN_Y + text_line());
+  label_at_pen(dc, DISTANCE_LABEL);
+  length = distance == ANY_AMOUNT ? load_value(UNLIMITED) : print_value(LIGHT_YEARS, distance);
+  CALL(draw_text_and_advance, dc, bp_near(X_AT), PEN_Y, DS_TEXT_BUFFER, length, 1);
+  if (mass == ANY_AMOUNT) return distance == ANY_AMOUNT ? 0 : print_value(DISTANCE_LIMIT, (uint16_t)(distance * AT_MOST));
+  if (distance == ANY_AMOUNT) return print_value(MASS_LIMIT, (uint16_t)(mass * AT_MOST));
+  return print_two(game_text(BOTH_LIMITS), (uint16_t)(mass * AT_MOST), (uint16_t)(distance * AT_MOST));
 }
-
-/* Starbase hulls: whether the hull has a space dock, then the dock capacity, armor and initiative. */
-static void paint_starbase_hull_item(uint16_t hdc, uint16_t req)
+/* Stargates and mass drivers. */
+static uint16_t paint_orbital(uint16_t dc, const struct PartQuery *query, const struct PartData *part)
 {
-  shrink_rect((uint16_t)(rt_bp - 0x34), -4, -4);
-  BP_LOCAL(uint16_ua, -2) = 0x4a;
-  BP_LOCAL(int16_ua, -6) = PANEL.left;
-  BP_LOCAL(int16_ua, -4) = PANEL.top;
-  const uint8_t item = request_item(req);
-  if (item == 1 || item == 3) DESCRIPTION = 0x2cd;
-  else if (item == 4) DESCRIPTION = 0x156;
-  (void)SelectObject(hdc, g_font_arial_8pt);
+  enum { NO_STRING = 0xffff, STARGATE_TEXT = 720, DRIVER_TEXT = 721, DRIVER_WARNING = 1094, FAST_DRIVER_WARNING, FIRST_FAST_DRIVER = 8, SPEED_5_DRIVER = 7 };
+  enum { NOT_WITH_TRAIT = 66, ONLY_TRAVELER = 46, ONLY_PACKET_PHYSICS = 47 };
+  static const uint16_t remarks[] = {NOT_WITH_TRAIT, ONLY_TRAVELER, NOT_WITH_TRAIT, NOT_WITH_TRAIT, ONLY_TRAVELER, ONLY_TRAVELER, ONLY_TRAVELER, ONLY_PACKET_PHYSICS, ONLY_PACKET_PHYSICS,
+                                     NO_REMARK, ONLY_PACKET_PHYSICS, ONLY_PACKET_PHYSICS, NO_REMARK, ONLY_PACKET_PHYSICS, ONLY_PACKET_PHYSICS, ONLY_PACKET_PHYSICS};
+  const uint8_t item = query->part.item;
+  begin_text(dc);
+  if (item >= sizeof remarks / sizeof remarks[0]) {
+    wrap_text(dc, load_value(NO_STRING), false);
+    return NO_REMARK;
+  }
+  wrap_text(dc, load_value(item <= ITEM_LAST_STARGATE ? STARGATE_TEXT : DRIVER_TEXT), false);
+  PEN_X = PANEL.left;
+  PEN_Y = (int16_t)(PEN_Y + line_and_half());
   uint16_t length;
-  if (record_word(req, 0x34) != 0) {
-    length = string_load(0x2ce, DS_TEXT_BUFFER);
-    draw_text_flow(hdc, (uint16_t)(rt_bp - 6), (uint16_t)(rt_bp - 4), DS_TEXT_BUFFER, length, PANEL.left, (int16_t)(PANEL.right - PANEL.left), 0, 1);
-    (void)SelectObject(hdc, g_font_arial_bold_8pt);
-    BP_LOCAL(int16_ua, -4) = (int16_t)(PANEL.top + LINE * 3);
-    const int16_t width = (int16_t)(PANEL.right - PANEL.left);
-    BP_LOCAL(int16_ua, -6) = (int16_t)(((int16_t)(width - (width < 0 ? -1 : 0)) >> 1) + PANEL.left);
-    length = string_load(0x4e2, DS_TEXT_BUFFER);
-    draw_text_at(hdc, BP_LOCAL(int16_ua, -6), BP_LOCAL(int16_ua, -4), DS_TEXT_BUFFER, length, 0);
-    (void)SelectObject(hdc, g_font_arial_8pt);
-    if (record_word(req, 0x34) == 0xffff) length = string_load(0x2dc, DS_TEXT_BUFFER);
-    else length = format_number(g_fmt_ptr_word_maybe, record_word(req, 0x34));
-    (void)TextOut(hdc, BP_LOCAL(int16_ua, -6), BP_LOCAL(int16_ua, -4), ds_far(DS_TEXT_BUFFER), (int16_t)length);
+  if (item <= ITEM_LAST_STARGATE) {
+    length = draw_stargate_limits(dc, part);
+    if (length == 0) return remarks[item];
   } else {
-    length = string_load(0x2cf, DS_TEXT_BUFFER);
-    draw_text_flow(hdc, (uint16_t)(rt_bp - 6), (uint16_t)(rt_bp - 4), DS_TEXT_BUFFER, length, PANEL.left, (int16_t)(PANEL.right - PANEL.left), 0, 1);
-    BP_LOCAL(int16_ua, -4) = (int16_t)(PANEL.top + LINE * 3);
+    label_at_pen(dc, WARP_LABEL);
+    CALL(draw_text_and_advance, dc, bp_near(X_AT), PEN_Y, DS_TEXT_BUFFER, print_number((uint16_t)part->value), 1);
+    PEN_Y = (int16_t)(PEN_Y + text_line());
+    length = load_value(item >= FIRST_FAST_DRIVER ? FAST_DRIVER_WARNING : DRIVER_WARNING);
   }
-  BP_LOCAL(int16_ua, -4) = (int16_t)(BP_LOCAL(int16_ua, -4) + three_halves(LINE));
-  const int16_t width = (int16_t)(PANEL.right - PANEL.left);
-  BP_LOCAL(int16_ua, -6) = (int16_t)(((int16_t)(width - (width < 0 ? -1 : 0)) >> 1) + PANEL.left);
-  uint16_t label = BP_LOCAL(uint16_ua, -2);
-  for (uint16_t row = 0; row < 2; row++) {
-    length = string_load(label, DS_TEXT_BUFFER);
-    BP_LOCAL(uint16_ua, -0x14) = length;
-    (void)SelectObject(hdc, g_font_arial_bold_8pt);
-    draw_text_at(hdc, BP_LOCAL(int16_ua, -6), BP_LOCAL(int16_ua, -4), DS_TEXT_BUFFER, length, 0);
-    (void)SelectObject(hdc, g_font_arial_8pt);
-    if (row == 0) {
-      length = format_number(g_fmt_int, record_word(req, 0x38));
-      BP_LOCAL(uint16_ua, -0x14) = length;
-    } else {
-      const uint16_t index[1] = {record_word(req, 0)};
-      uint32_t hull = rt_call_far((uint32_t)FN_hull_by_number, FAR_CDECL, index, 1);
-      length = format_number(g_fmt_int, (uint16_t)(*(uint8_t *)LIN(MK_FP(FP_SEG(hull), (uint16_t)(FP_OFF(hull) + 0x7b))) & 0x3f));
-      BP_LOCAL(uint16_ua, -0x14) = length;
-    }
-    (void)TextOut(hdc, BP_LOCAL(int16_ua, -6), BP_LOCAL(int16_ua, -4), ds_far(DS_TEXT_BUFFER), (int16_t)BP_LOCAL(uint16_ua, -0x14));
-    label++;
-    BP_LOCAL(int16_ua, -4) = (int16_t)(BP_LOCAL(int16_ua, -4) + three_halves(LINE));
-  }
+  PEN_X = PANEL.left;
+  PEN_Y = (int16_t)(PEN_Y + (text_line() > SMALL_LINES ? 0 : 4) + text_line());
+  SelectObject(dc, g_font_arial_7pt);
+  SetTextColor(dc, DARK_RED);
+  wrap_text(dc, length, false);
+  use_plain(dc);
+  SetTextColor(dc, BLACK);
+  return remarks[item];
 }
 
-/* The note with one formatted number several electrical and mechanical items use: the format is string
- * `format_id`, `value` the number, the text goes to the buffer and is flowed into the panel. */
-static void paint_formatted_note(uint16_t hdc, uint16_t format_id, uint16_t value)
+enum { FUEL_LABEL = 72, CARGO_LABEL, ARMOR_LABEL };
+static uint16_t hull_initiative(const struct HullRecord *hull)
 {
-  push_word(value);
-  uint16_t format = string_near(format_id);
-  int16_t length = _wsprintf(ds_far(DS_TEXT_BUFFER), ds_far(format), MK_FP(rt_ss, rt_sp));
-  pop_words(1);
-  paint_flow_note(hdc, (uint16_t)length);
+  return FAR_AT(struct HullRecord, CALL(hull_by_number, hull->number))->traits & HULL_INITIATIVE_MASK;
 }
-/* Shared tail of the electrical and mechanical kinds: a note string by id (NO_DESCRIPTION: none). */
-static void paint_note_string(uint16_t hdc, uint16_t string_id)
+static uint16_t paint_starbase_hull(uint16_t dc, const struct PartQuery *query, const struct HullRecord *hull)
 {
-  if (string_id == NO_DESCRIPTION) return;
-  paint_flow_note(hdc, string_load(string_id, DS_TEXT_BUFFER));
-}
-
-/* Electrical parts (cloaks, jammers, computers, capacitors, dampeners): a note describing the part. */
-static void paint_electrical_item(uint16_t hdc, uint16_t req)
-{
-  shrink_rect((uint16_t)(rt_bp - 0x34), -4, -4);
-  (void)SelectObject(hdc, g_font_arial_bold_8pt);
-  BP_LOCAL(int16_ua, -0x2a) = PANEL.left;
-  BP_LOCAL(int16_ua, -0x26) = PANEL.top;
-  (void)SelectObject(hdc, g_font_arial_8pt);
-  const uint8_t item = request_item(req);
-  uint16_t note = NO_DESCRIPTION;         /* BP-2: the string of the note */
-  uint16_t description = DESCRIPTION;     /* SI: the string of the line under the stats */
-  switch (item > 0x10 ? 0x11 : item) {
-    case 0: note = 0xd7; description = 0x39; break;
-    case 1:
-    case 2:
-    case 3: {
-      uint16_t percent;
-      if (item == 3) { DESCRIPTION = 0x39; percent = 0x55; }
-      else if (item == 1) percent = 0x23;
-      else percent = 0x37;
-      paint_formatted_note(hdc, 0xd8, percent);
-      return;
-    }
-    case 4: note = 0xd9; description = 0x391; break;
-    case 5:
-    case 6:
-    case 7: {
-      push_word((uint16_t)(request_item(req) - 4));
-      push_word(record_word(req, 0x34));
-      uint16_t format = string_near(0x390);
-      int16_t length = _wsprintf(ds_far(DS_TEXT_BUFFER), ds_far(format), MK_FP(rt_ss, rt_sp));
-      pop_words(2);
-      paint_flow_note(hdc, (uint16_t)length);
-      return;
-    }
-    case 8:
-    case 11: DESCRIPTION = 0x38e; /* fall through */
-    case 9:
-    case 10: paint_formatted_note(hdc, 0x38f, record_word(req, 0x34)); return;
-    case 12:
-    case 13:
-      if (item == 13) DESCRIPTION = 0x389;
-      paint_formatted_note(hdc, 0x38d, request_item(req) == 0xc ? 10 : 0x14);
-      return;
-    case 14: description = 0x387; note = 0x38a; break;
-    case 15: description = 0x386; note = 0x38b; break;
-    case 16: description = 0x388; note = 0x38c; break;
-    default: break;
+  enum { HAS_DOCK = 718, NO_DOCK = 719, DOCK_LABEL = 1250, SPACE_DOCK = 1, ULTRA_STATION = 3, DEATH_STAR = 4, WITH_LESSER_TRAIT = 717, ONLY_ALTERNATE_REALITY = 342 };
+  begin_panel();
+  use_plain(dc);
+  wrap_text(dc, load_value(hull->hold != 0 ? HAS_DOCK : NO_DOCK), false);
+  const int16_t x = (int16_t)(panel_width() / 2 + PANEL.left);
+  int16_t y = (int16_t)(PANEL.top + text_line() * 3);
+  if (hull->hold != 0) {
+    const uint16_t length = load_value(DOCK_LABEL);
+    use_bold(dc);
+    text_before(dc, x, y, DS_TEXT_BUFFER, length);
+    use_plain(dc);
+    text_out(dc, x, y, DS_TEXT_BUFFER, hull->hold == ANY_AMOUNT ? load_value(UNLIMITED) : (uint16_t)print_int(ds_far(DS_TEXT_BUFFER), g_fmt_ptr_word_maybe, hull->hold));
   }
-  DESCRIPTION = description;
-  paint_note_string(hdc, note);
+  y = (int16_t)(y + line_and_half());
+  draw_figure(dc, x, y, ARMOR_LABEL, g_fmt_int, hull->strength);
+  draw_figure(dc, x, (int16_t)(y + line_and_half()), INITIATIVE_LABEL, g_fmt_int, hull_initiative(hull));
+  const uint8_t item = query->part.item;
+  return item == SPACE_DOCK || item == ULTRA_STATION ? WITH_LESSER_TRAIT : item == DEATH_STAR ? ONLY_ALTERNATE_REALITY : NO_REMARK;
 }
 
-/* Mechanical parts (modules, cargo and fuel pods, thrusters, the jump gate, the beam deflector). */
-static void paint_mechanical_item(uint16_t hdc, uint16_t req)
+/* Electrical and mechanical parts have a text, which can hold a number. */
+struct PartText {
+  uint16_t text, value /* 0: no number, OF_PART: that of the part */, remark;
+};
+enum { OF_PART = 0xffff };
+static uint16_t paint_part_text(uint16_t dc, const struct PartText *text, const struct PartData *part)
 {
-  shrink_rect((uint16_t)(rt_bp - 0x34), -4, -4);
-  (void)SelectObject(hdc, g_font_arial_bold_8pt);
-  BP_LOCAL(int16_ua, -0x2a) = PANEL.left;
-  BP_LOCAL(int16_ua, -0x26) = PANEL.top;
-  (void)SelectObject(hdc, g_font_arial_8pt);
-  const uint8_t item = request_item(req);
-  switch (item > 0xa ? 0xb : item) {
-    case 0: DESCRIPTION = 0x159; paint_note_string(hdc, 0xd3); return;
-    case 1: DESCRIPTION = 0x15a; paint_note_string(hdc, 0xd4); return;
-    case 2:
-    case 3: paint_formatted_note(hdc, 0xd1, request_item(req) == 2 ? 0x32 : 0x64); return;
-    case 4: DESCRIPTION = 0x391; paint_note_string(hdc, 0xd2); return;
-    case 5:
-    case 6: paint_formatted_note(hdc, 0xd0, request_item(req) == 5 ? 0xfa : 0x1f4); return;
-    case 7:
-    case 8: paint_formatted_note(hdc, 0x186, request_item(req) == 7 ? 4 : 2); return;
-    case 9: DESCRIPTION = 0x391; paint_note_string(hdc, 0xd5); return;
-    case 10: paint_note_string(hdc, 0xd6); return;
-    default: return;
-  }
+  begin_text(dc);
+  if (text == NULL) return NO_REMARK;
+  wrap_text(dc, text->value == 0 ? load_value(text->text) : print_value(text->text, text->value == OF_PART ? (uint16_t)part->value : text->value), false);
+  return text->remark;
+}
+static uint16_t paint_electrical(uint16_t dc, const struct PartQuery *query, const struct PartData *part)
+{
+  enum { FIRST_COMPUTER = 5, LAST_COMPUTER = 7, COMPUTER_TEXT = 912, CLOAK = 216, JAMMER = 911, CAPACITOR = 909, SUPER_STEALTH_ONLY = 57, JAMMER_REMARK = 910 };
+  static const struct PartText texts[] = {
+      {215, 0, SUPER_STEALTH_ONLY}, {CLOAK, 35, NO_REMARK}, {CLOAK, 55, NO_REMARK}, {CLOAK, 85, SUPER_STEALTH_ONLY}, {217, 0, ORIGIN_UNKNOWN}, {0}, {0}, {0} /* the computers */,
+      {JAMMER, OF_PART, JAMMER_REMARK}, {JAMMER, OF_PART, NO_REMARK}, {JAMMER, OF_PART, NO_REMARK}, {JAMMER, OF_PART, JAMMER_REMARK},
+      {CAPACITOR, 10, NO_REMARK}, {CAPACITOR, 20, 905}, {906, 0, 903} /* energy dampener */, {907, 0, 902} /* tachyon detector */, {908, 0, 904} /* anti-matter generator */};
+  const uint8_t item = query->part.item;
+  if (item < FIRST_COMPUTER || item > LAST_COMPUTER) return paint_part_text(dc, item < sizeof texts / sizeof texts[0] ? &texts[item] : NULL, part);
+  begin_text(dc);
+  wrap_text(dc, print_two(game_text(COMPUTER_TEXT), (uint16_t)part->value, (uint16_t)(item - FIRST_COMPUTER + 1)), false); /* accuracy, initiative */
+  return NO_REMARK;
+}
+static uint16_t paint_mechanical(uint16_t dc, const struct PartQuery *query, const struct PartData *part)
+{
+  enum { CARGO_POD = 209, FUEL_TANK = 208, THRUSTER = 390 };
+  static const struct PartText texts[] = {{211, 0, 345}, {212, 0, 346}, {CARGO_POD, 50, NO_REMARK}, {CARGO_POD, 100, NO_REMARK}, {210, 0, ORIGIN_UNKNOWN}, {FUEL_TANK, 250, NO_REMARK},
+                                          {FUEL_TANK, 500, NO_REMARK}, {THRUSTER, 4, NO_REMARK}, {THRUSTER, 2, NO_REMARK}, {213, 0, ORIGIN_UNKNOWN}, {214, 0, NO_REMARK}};
+  return paint_part_text(dc, query->part.item < sizeof texts / sizeof texts[0] ? &texts[query->part.item] : NULL, part);
 }
 
-/* Terraformers: what environment variables they change and by how much. */
-static void paint_terraformer_item(uint16_t hdc, uint16_t req)
+static uint16_t paint_terraforming(uint16_t dc, const struct PartQuery *query, const struct PartData *part)
 {
-  shrink_rect((uint16_t)(rt_bp - 0x34), -4, -4);
-  (void)SelectObject(hdc, g_font_arial_bold_8pt);
-  BP_LOCAL(int16_ua, -2) = PANEL.left;
-  BP_LOCAL(int16_ua, -4) = PANEL.top;
-  (void)SelectObject(hdc, g_font_arial_8pt);
-  int16_t length;
-  if (request_item(req) <= 7) {
-    DESCRIPTION = 0x158;
-    (void)string_load(0x15e, (uint16_t)(rt_bp - 0x136));
-    push_word(record_word(req, 0x34));
-    length = _wsprintf(ds_far(DS_TEXT_BUFFER), BP_FP(-0x136), MK_FP(rt_ss, rt_sp));
-    pop_words(1);
+  enum { LAST_TOTAL = 7, TOTAL_TEXT = 350, ONE_AXIS_TEXT = 351, ITEMS_OF_AXIS = 4, TOTAL_REMARK = 344 };
+  const uint8_t item = query->part.item;
+  begin_text(dc);
+  uint16_t length;
+  if (item <= LAST_TOTAL) {
+    length = print_long_format(TOTAL_TEXT, (uint16_t)part->value);
   } else {
-    (void)string_load(0x15f, (uint16_t)(rt_bp - 0x136));
-    push_word(record_word(req, 0x34));
-    const int16_t which = (int16_t)request_item(req) - 8;
-    const uint16_t name = NEAR_AT(uint16_ua, (uint16_t)(0x48e + 2 * (uint16_t)((which + (which < 0 ? 3 : 0)) >> 2)));
-    push_word(MEM_SEL_DGROUP);
-    push_word(name);
-    length = _wsprintf(ds_far(DS_TEXT_BUFFER), BP_FP(-0x136), MK_FP(rt_ss, rt_sp));
-    pop_words(3);
+    CALL(load_string_near, ONE_AXIS_TEXT, bp_near(LONG_FORMAT_AT));
+    push16((uint16_t)part->value);
+    push32(ds_far(g_environment_names[(item - LAST_TOTAL - 1) / ITEMS_OF_AXIS]));
+    length = (uint16_t)_wsprintf(ds_far(DS_TEXT_BUFFER), bp_far(LONG_FORMAT_AT), MK_FP(rt_ss, rt_sp));
+    drop_words(3);
   }
-  BP_LOCAL(uint16_ua, -0x14) = (uint16_t)length;
-  if (length <= 0) return;
-  draw_text_flow(hdc, (uint16_t)(rt_bp - 2), (uint16_t)(rt_bp - 4), DS_TEXT_BUFFER, (uint16_t)length, PANEL.left, (int16_t)(PANEL.right - PANEL.left), 0, 1);
+  if ((int16_t)length > 0) wrap_text(dc, length, false);
+  return item <= LAST_TOTAL ? TOTAL_REMARK : NO_REMARK;
 }
 
-/* Ship hulls: fuel capacity, cargo capacity, armor strength and initiative, then a note for some hulls. */
-static void paint_ship_hull_item(uint16_t hdc, uint16_t req)
+static uint16_t ship_hull_remark(uint16_t hull)
 {
-  shrink_rect((uint16_t)(rt_bp - 0x34), -4, -4);
-  const int16_t width = (int16_t)(PANEL.right - PANEL.left);
-  BP_LOCAL(int16_ua, -4) = (int16_t)(((int16_t)(width - (width < 0 ? -1 : 0)) >> 1) + PANEL.left);
-  BP_LOCAL(uint16_ua, -2) = 0x48;
-  const uint8_t item = request_item(req);
-  uint16_t description = DESCRIPTION;
-  switch (item) {
-    case 0xe:
-    case 0x1f: description = 0x14f; break;
-    case 3:
-    case 0x19: description = 0x155; break;
-    case 0x17: description = 0x150; break;
-    case 0x14:
-    case 0x16:
-    case 0x18: description = 0x14b; break;
-    case 0xa:
-    case 8: description = 0x153; break;
-    case 0xc:
-    case 0x12: description = 0x154; break;
-    case 0x1b:
-    case 0x1c: description = 0x161; break;
-    case 4:
-    case 5:
-    case 6: description = 0x30; break;
-    case 0x1e: description = 0x392; break;
-    default: break;
-  }
-  DESCRIPTION = description;
-  for (uint16_t row = 0; row < 4; row++) {
-    uint16_t length = string_load(BP_LOCAL(uint16_ua, -2), DS_TEXT_BUFFER);
-    BP_LOCAL(uint16_ua, -0x14) = length;
-    (void)SelectObject(hdc, g_font_arial_bold_8pt);
-    draw_text_at(hdc, BP_LOCAL(int16_ua, -4), PANEL.top, DS_TEXT_BUFFER, length, 0);
-    (void)SelectObject(hdc, g_font_arial_8pt);
-    if (row == 0) {
-      length = format_number(DS_STR_MG_FORMAT, record_word(req, 0x36));
-    } else if (row == 1) {
-      length = format_number(g_fmt_ptr_word_maybe, record_word(req, 0x34));
-    } else if (row == 2) {
-      length = format_number(g_fmt_int, record_word(req, 0x38));
-    } else {
-      const uint16_t index[1] = {record_word(req, 0)};
-      uint32_t hull = rt_call_far((uint32_t)FN_hull_by_number, FAR_CDECL, index, 1);
-      length = format_number(g_fmt_int, (uint16_t)(*(uint8_t *)LIN(MK_FP(FP_SEG(hull), (uint16_t)(FP_OFF(hull) + 0x7b))) & 0x3f));
-    }
-    BP_LOCAL(uint16_ua, -0x14) = length;
-    (void)TextOut(hdc, BP_LOCAL(int16_ua, -4), PANEL.top, ds_far(DS_TEXT_BUFFER), (int16_t)length);
-    BP_LOCAL(uint16_ua, -2) = (uint16_t)(BP_LOCAL(uint16_ua, -2) + 1);
-    PANEL.top = (int16_t)(PANEL.top + three_halves(LINE));
-  }
-  const uint8_t item2 = request_item(req);
-  if (item2 == 0x19 || item2 == 0x1a) {
-    /* a hull that makes fuel (and heals the fleet) */
-    uint16_t format = string_near(0x4a6);
-    BP_LOCAL(uint16_ua, -2) = (request_item(req) == 0x19) ? 5 : 10;
-    push_word(BP_LOCAL(uint16_ua, -2));
-    int16_t length = _wsprintf(ds_far(DS_TEXT_BUFFER), ds_far(format), MK_FP(rt_ss, rt_sp));
-    pop_words(1);
-    BP_LOCAL(uint16_ua, -0x14) = (uint16_t)length;
-    (void)SelectObject(hdc, g_font_arial_8pt);
-    BP_LOCAL(int16_ua, -0x26) = PANEL.top;
-    BP_LOCAL(int16_ua, -4) = PANEL.left;
-    draw_text_flow(hdc, (uint16_t)(rt_bp - 4), (uint16_t)(rt_bp - 0x26), DS_TEXT_BUFFER, (uint16_t)length, PANEL.left, (int16_t)(PANEL.right - PANEL.left), 0, 1);
-  } else if (item2 == 0x1b || item2 == 0x1c) {
-    /* a hull that doubles the efficiency of the mine laying pods */
-    uint16_t length = string_load(0x4a7, DS_TEXT_BUFFER);
-    (void)SelectObject(hdc, g_font_arial_8pt);
-    BP_LOCAL(int16_ua, -0x26) = PANEL.top;
-    BP_LOCAL(int16_ua, -4) = PANEL.left;
-    draw_text_flow(hdc, (uint16_t)(rt_bp - 4), (uint16_t)(rt_bp - 0x26), DS_TEXT_BUFFER, length, PANEL.left, (int16_t)(PANEL.right - PANEL.left), 0, 1);
-  }
+  static const struct { uint16_t hull, remark; } remarks[] = {
+      {3, 341},  {4, 48},   {5, 48},   {6, 48},   {8, 339},  {10, 339}, {12, 340}, {14, 335}, {18, 340}, {20, 331}, {22, 331},
+      {23, 336}, {24, 331}, {25, 341}, {27, 353}, {28, 353}, {ITEM_MINI_MORPH, 914}, {31, 335}};
+  for (uint16_t n = 0; n < sizeof remarks / sizeof remarks[0]; n++)
+    if (remarks[n].hull == hull) return remarks[n].remark;
+  return NO_REMARK;
 }
-
-/* Planetary scanners and defences: scanners show their range (a negative range is a stealth scanner),
- * defences a chart of the damage they do against the quantity (standard and smart), the Genesis Device a note. */
-static void paint_planetary_item(uint16_t hdc, uint16_t req)
+static uint16_t paint_ship_hull(uint16_t dc, const struct PartQuery *query, const struct HullRecord *hull)
 {
-  shrink_rect((uint16_t)(rt_bp - 0x34), -4, -4);
-  (void)SelectObject(hdc, g_font_arial_bold_8pt);
-  BP_LOCAL(int16_ua, -0x1a) = PANEL.left;
-  BP_LOCAL(int16_ua, -0x1e) = PANEL.top;
-  (void)SelectObject(hdc, g_font_arial_8pt);
-  BP_LOCAL(uint16_ua, -0x14) = 0;
-  const uint8_t item = request_item(req);
-  if (item >= 9 && item <= 0xd) {
-    (void)SelectObject(hdc, g_font_arial_bold_8pt);
-    PANEL.right = (int16_t)(PANEL.right - 2);
-    uint16_t length = string_load(0x28, DS_TEXT_BUFFER);
-    BP_LOCAL(uint16_ua, -0x14) = length;
-    draw_text_centered(hdc, (int16_t)(((int16_t)(PANEL.right - PANEL.left) >> 1) + PANEL.left), PANEL.top, DS_TEXT_BUFFER, length);
-    PANEL.top = (int16_t)(PANEL.top + LINE);
-    const int16_t number_width = text_width(hdc, DS_STR_NUM_SAMPLE, 3);
-    const int16_t column_width = (int16_t)((int16_t)(PANEL.right - PANEL.left - number_width - 10) / 5);
-    const int16_t plot_height = (int16_t)(PANEL.bottom - PANEL.top - LINE);
-    const int16_t row_height = (int16_t)((int16_t)(plot_height - 8) / 5);
-    (void)PatBlt(hdc, (int16_t)(PANEL.left + number_width + 6), PANEL.top, 1, (int16_t)(plot_height - 4), BLACKNESS);
-    (void)PatBlt(hdc, (int16_t)(PANEL.left + number_width + 6), (int16_t)(PANEL.bottom - LINE - 4),
-                 (int16_t)(PANEL.right - PANEL.left - number_width - 6), 1, BLACKNESS);
-    int16_t origin_x = (int16_t)(PANEL.left + number_width);
-    int16_t line_y = (int16_t)(PANEL.bottom - 5 * row_height - LINE - 4);
-    (void)SetTextColor(hdc, 0x007f0000);
-    draw_text_at(hdc, PANEL.right, (int16_t)(PANEL.bottom + 3 * (int16_t)(0xffff - LINE)), DS_STR_STANDARD, 8, 0);
-    (void)SetTextColor(hdc, 0x7f);
-    draw_text_at(hdc, PANEL.right, (int16_t)(PANEL.bottom + 2 * (int16_t)(0xfffe - LINE)), DS_STR_SMART, 5, 0);
-    (void)SetTextColor(hdc, 0);
-    /* the percent scale: 100, 80, 60, 40, 20 */
-    int16_t y = line_y;
-    for (int16_t percent = 100; percent != 0; percent = (int16_t)(percent - 0x14)) {
-      length = format_number(g_fmt_percent, (uint16_t)percent);
-      draw_text_at(hdc, origin_x, (int16_t)(y - (LINE >> 1)), DS_TEXT_BUFFER, length, 0);
-      (void)PatBlt(hdc, (int16_t)(origin_x + 4), y, 5, 1, BLACKNESS);
-      y = (int16_t)(y + row_height);
-    }
-    int16_t axis_label_y = (int16_t)(PANEL.bottom - LINE);
-    draw_text_at(hdc, origin_x, axis_label_y, DS_STR_NUM, 3, 0);
-    origin_x = (int16_t)(origin_x + 6);
-    const int16_t zero_width = text_width(hdc, DS_STR_0_AXIS, 1);
-    /* the quantity axis: 0, 20, ..., 100 */
-    for (int16_t quantity = 0; quantity <= 100; quantity = (int16_t)(quantity + 0x14)) {
-      length = format_number(g_fmt_int, (uint16_t)quantity);
-      int16_t shift;
-      if (quantity == 0) shift = (int16_t)(zero_width >> 1);
-      else if (quantity == 100) shift = (int16_t)((int16_t)(zero_width * 3 - (zero_width * 3 < 0 ? -1 : 0)) >> 1);
-      else shift = zero_width;
-      (void)TextOut(hdc, (int16_t)(origin_x - shift), axis_label_y, ds_far(DS_TEXT_BUFFER), (int8_t)length);
-      if (quantity > 0) (void)PatBlt(hdc, origin_x, (int16_t)(axis_label_y - 6), 1, 5, BLACKNESS);
-      origin_x = (int16_t)(origin_x + column_width);
-    }
-    /* the two damage curves */
-    const uint16_t old_pen = SelectObject(hdc, g_pen_chart_maybe);
-    const int16_t curve_x0 = (int16_t)(number_width + PANEL.left + 6);
-    const int16_t curve_y0 = (int16_t)(PANEL.bottom - LINE - 4);
-    int32_t falloff = (int32_t)(int16_t)(0x3e8 - (int16_t)record_word(req, 0x34));
-    for (int16_t pass = 2; pass != 0; pass--) {
-      int32_t damage = 1000000;
-      for (int16_t quantity = 0; quantity <= 100; quantity++) {
-        const int16_t x = (int16_t)(MulDiv(quantity, column_width, 0x14) + curve_x0);
-        const int32_t scaled = (int32_t)((uint32_t)(damage - 1000000) * (uint32_t)(int32_t)row_height);
-        const int16_t y_curve = (int16_t)((int16_t)(scaled / 200000) + curve_y0);
-        damage = (int32_t)((uint32_t)falloff * (uint32_t)damage) / 1000;
-        if (quantity == 0) (void)MoveTo(hdc, x, y_curve);
-        else (void)LineTo(hdc, x, y_curve);
-      }
-      const int16_t half = (int16_t)record_word(req, 0x34);
-      falloff = (int32_t)(int16_t)(0x3e8 - (int16_t)((int16_t)(half - (half < 0 ? -1 : 0)) >> 1));
-      (void)SelectObject(hdc, g_pen_default_maybe);
-    }
-    (void)SelectObject(hdc, old_pen);
-    BP_LOCAL(uint16_ua, -0x14) = 0;
-    DESCRIPTION = (request_item(req) > 0xa) ? 0x157 : 0x4e0;
-  } else if (item <= 8) {
-    const int16_t range = (int16_t)record_word(req, 0x34);
-    (void)string_load(0x31, (uint16_t)(rt_bp - 0x136));
-    push_word((uint16_t)(range < 0 ? -range : range));
-    int16_t length = _wsprintf(ds_far(DS_TEXT_BUFFER), BP_FP(-0x136), MK_FP(rt_ss, rt_sp));
-    pop_words(1);
-    if (range >= 0) {
-      BP_LOCAL(uint16_ua, -0x14) = (uint16_t)length;
-      DESCRIPTION = 0x4e0;
-    } else {
-      draw_text_flow(hdc, (uint16_t)(rt_bp - 0x1a), (uint16_t)(rt_bp - 0x1e), DS_TEXT_BUFFER, (uint16_t)length, PANEL.left,
-                     (int16_t)(PANEL.right - PANEL.left), 0, 1);
-      BP_LOCAL(int16_ua, -0x1a) = PANEL.left;
-      BP_LOCAL(int16_ua, -0x1e) = (int16_t)(BP_LOCAL(int16_ua, -0x1e) + three_halves(LINE));
-      (void)string_load(0x34, (uint16_t)(rt_bp - 0x136));
-      push_word((uint16_t)((int16_t)(-range) >> 1));
-      length = _wsprintf(ds_far(DS_TEXT_BUFFER), BP_FP(-0x136), MK_FP(rt_ss, rt_sp));
-      pop_words(1);
-      DESCRIPTION = 0x160;
-      BP_LOCAL(uint16_ua, -0x14) = (uint16_t)length;
-    }
-  } else if (item == 0xe) {
-    DESCRIPTION = 0x393;
-    BP_LOCAL(uint16_ua, -0x14) = string_load(0x398, DS_TEXT_BUFFER);
+  enum { FUEL_TRANSPORT = 25, SUPER_FUEL_XPORT = 26, MINI_MINE_LAYER = 27, SUPER_MINE_LAYER = 28, MAKES_FUEL = 1190, LAYS_DOUBLE = 1191 };
+  const uint8_t item = query->part.item;
+  begin_panel();
+  const int16_t x = (int16_t)(panel_width() / 2 + PANEL.left), row = line_and_half();
+  draw_figure(dc, x, PANEL.top, FUEL_LABEL, DS_MG, hull->fuel);
+  draw_figure(dc, x, (int16_t)(PANEL.top + row), CARGO_LABEL, g_fmt_ptr_word_maybe, hull->hold);
+  draw_figure(dc, x, (int16_t)(PANEL.top + 2 * row), ARMOR_LABEL, g_fmt_int, hull->strength);
+  draw_figure(dc, x, (int16_t)(PANEL.top + 3 * row), INITIATIVE_LABEL, g_fmt_int, hull_initiative(hull));
+  PEN_Y = (int16_t)(PANEL.top + 4 * row);
+  uint16_t length = 0;
+  if (item == FUEL_TRANSPORT || item == SUPER_FUEL_XPORT) length = print_value(MAKES_FUEL, item == FUEL_TRANSPORT ? 5 : 10 /* percent of repair */);
+  else if (item == MINI_MINE_LAYER || item == SUPER_MINE_LAYER) length = load_value(LAYS_DOUBLE);
+  if (length != 0) {
+    use_plain(dc);
+    wrap_text(dc, length, false);
   }
-  if ((int16_t)BP_LOCAL(uint16_ua, -0x14) > 0) {
-    draw_text_flow(hdc, (uint16_t)(rt_bp - 0x1a), (uint16_t)(rt_bp - 0x1e), DS_TEXT_BUFFER, BP_LOCAL(uint16_ua, -0x14), PANEL.left,
-                   (int16_t)(PANEL.right - PANEL.left), 0, 1);
+  return ship_hull_remark(item);
+}
+
+/* Planetary defenses: a chart of how much a number of them covers, against normal bombs and (half as good) against smart bombs. */
+static void draw_defense_chart(uint16_t dc, const struct PartData *defense)
+{
+  enum { CHART_TITLE = 40, STEPS = 5, STEP = 20, ALL = 1000, ALL_SQUARED = 1000000 };
+  draw_chart_title(dc, CHART_TITLE);
+  const int16_t line = text_line(), label_width = text_width(dc, DS_NUM_SAMPLE, 3);
+  const struct Chart chart = begin_chart(dc, label_width, STEPS, STEPS, 10);
+  const int16_t label_x = (int16_t)(PANEL.left + label_width), label_y = (int16_t)(PANEL.bottom - line);
+  SetTextColor(dc, DARK_BLUE);
+  text_before(dc, PANEL.right, (int16_t)(PANEL.bottom - 3 * (line + 1)), DS_STANDARD, 8);
+  SetTextColor(dc, DARK_RED);
+  text_before(dc, PANEL.right, (int16_t)(PANEL.bottom - 2 * (line + 2)), DS_SMART, 5);
+  SetTextColor(dc, BLACK);
+  int16_t y = (int16_t)(chart.axis_y - STEPS * chart.row);
+  for (int16_t percent = 100; percent > 0; percent = (int16_t)(percent - STEP)) {
+    draw_axis_value(dc, label_x, y, (uint16_t)percent);
+    y = (int16_t)(y + chart.row);
+  }
+  text_before(dc, label_x, label_y, DS_NUM, 3);
+  const int16_t digit = text_width(dc, DS_0_OF_AXIS, 1);
+  int16_t x = chart.axis_x;
+  for (int16_t number = 0; number <= 100; number = (int16_t)(number + STEP)) {
+    const int16_t length = print_number((uint16_t)number), half_width = (int16_t)(number == 0 ? digit >> 1 : number == 100 ? digit * 3 / 2 : digit);
+    text_out(dc, (int16_t)(x - half_width), label_y, DS_TEXT_BUFFER, (uint16_t)length);
+    if (number > 0) PatBlt(dc, x, (int16_t)(label_y - 6), 1, 5, BLACKNESS);
+    x = (int16_t)(x + chart.column);
+  }
+  const uint16_t old_pen = SelectObject(dc, g_pen_dark_blue);
+  for (int16_t smart = 0; smart <= 1; smart++) {
+    const int32_t leaks = (int16_t)(ALL - (smart ? defense->value / 2 : defense->value)); /* one defense, in thousandths */
+    int32_t through = ALL_SQUARED;
+    for (int16_t number = 0; number <= 100; number++) {
+      x = (int16_t)(MulDiv(number, chart.column, STEP) + chart.axis_x);
+      y = (int16_t)((int16_t)(mul32(through - ALL_SQUARED, chart.row) / (ALL_SQUARED / STEPS)) + chart.axis_y);
+      through = mul32(leaks, through) / ALL;
+      if (number == 0) MoveTo(dc, x, y);
+      else LineTo(dc, x, y);
+    }
+    SelectObject(dc, g_pen_dark_red);
+  }
+  SelectObject(dc, old_pen);
+}
+/* Planetary scanners (a negative range: it sees through planets for half of that), defenses, and the genesis device. */
+static uint16_t paint_planetary(uint16_t dc, const struct PartQuery *query, const struct PartData *part)
+{
+  enum { LAST_SCANNER = 8, LAST_FREE_DEFENSE = 10, NOT_FOR_ALTERNATE_REALITY = 1248, NOT_WITH_TRAIT = 343, NOT_WITH_SCANNER_TRAIT = 352, GENESIS_TEXT = 920, PROCESS_UNKNOWN = 915 };
+  const uint8_t item = query->part.item;
+  begin_text(dc);
+  if (item > ITEM_GENESIS_DEVICE) return NO_REMARK;
+  if (item == ITEM_GENESIS_DEVICE) {
+    wrap_text(dc, load_value(GENESIS_TEXT), false);
+    return PROCESS_UNKNOWN;
+  }
+  if (item > LAST_SCANNER) {
+    draw_defense_chart(dc, part);
+    return item > LAST_FREE_DEFENSE ? NOT_WITH_TRAIT : NOT_FOR_ALTERNATE_REALITY;
+  }
+  const int16_t range = part->value;
+  wrap_text(dc, print_long_format(RANGE_TEXT, (uint16_t)(range < 0 ? -range : range)), false);
+  if (range >= 0) return NOT_FOR_ALTERNATE_REALITY;
+  PEN_X = PANEL.left;
+  PEN_Y = (int16_t)(PEN_Y + line_and_half());
+  wrap_text(dc, print_long_format(PENETRATING_TEXT, (uint16_t)(-range >> 1)), false);
+  return NOT_WITH_SCANNER_TRAIT;
+}
+
+static uint16_t paint_special(uint16_t dc, const struct PartQuery *query)
+{
+  const struct PartData *part = FAR_AT(struct PartData, query->record);
+  const struct HullRecord *hull = FAR_AT(struct HullRecord, query->record);
+  switch (query->part.category) {
+    case PARTS_ENGINES: return paint_engine(dc, query, part);
+    case PARTS_SCANNERS: return paint_scanner(dc, query, part);
+    case PARTS_SHIELDS:
+    case PARTS_ARMOR: return paint_protection(dc, query, part);
+    case PARTS_BEAMS: return paint_beam(dc, query, part);
+    case PARTS_TORPEDOES: return paint_torpedo(dc, query, part);
+    case PARTS_BOMBS: return paint_bomb(dc, query, part);
+    case PARTS_ROBOTS: return paint_robot(dc, query, part);
+    case PARTS_MINE_LAYERS: return paint_mine_layer(dc, query, part);
+    case PARTS_ORBITAL: return paint_orbital(dc, query, part);
+    case PARTS_STARBASE_HULLS: return paint_starbase_hull(dc, query, hull);
+    case PARTS_ELECTRICAL: return paint_electrical(dc, query, part);
+    case PARTS_MECHANICAL: return paint_mechanical(dc, query, part);
+    case PARTS_TERRAFORMING: return paint_terraforming(dc, query, part);
+    case PARTS_SHIP_HULLS: return paint_ship_hull(dc, query, hull);
+    case PARTS_PLANETARY: return paint_planetary(dc, query, part);
+    default: return NO_REMARK;
   }
 }
 
-/* paint_tech_item_panel: 27:0x1e06 (Ghidra FUN_10d0_1e06). 11048 bytes (to 0x492d); the 7983 bytes
- * after 0x29ff (the code of the kinds) are listed in docs/code-segment-data.md. ENTER 0x138,0; PUSH DI; PUSH SI. FAR CDECL (hdc [BP+6], width [BP+8],
- * height [BP+0xA], request [BP+0xC] a near pointer to the tech item request); no result.
- * Draws the item panel of the tech browser into a window of width by height pixels: a bevelled frame, the
- * name of the item in the 10 point bold font, its picture (a 64 by 64 bitmap from the sheet words
- * DS:0x2808, or the hull drawing 10:0x2d28 for hulls), the tech levels it requires ("Tech Req:", red when the
- * player lacks the level), the research cost (27:0x49ee, "Cost: ..k", "UnAvail" or "Available"), the
- * cost rows (10:0x7a92: iron, boranium, germanium and resources of the item for the current player), the
- * mass, and then the stats that depend on the kind (one function per kind above, chosen by the
- * request's kind word); the note under the stats is the string DESCRIPTION, drawn at the bottom in red
- * when the item cannot be researched. Without a record (request +4 is 0) only "None Available" is drawn.
- * Frame: the text box RECT at BP-0x34, the id of the note at BP-0x20, the research cost dword at BP-0x10,
- * the cost buffer of 10:0x7a92 at BP-0x3c, a string buffer at BP-0x136 and BP-0x104. */
+/* ---- what every item has ---- */
+
+enum { LEFT_MIDDLE = 37 /* the middle of the column under the picture */, BELOW_PICTURE = 71, NO_TECH_NEEDED = 830 };
+
+static void draw_item_picture(uint16_t dc, const struct PartQuery *query, const struct PartData *part)
+{
+  enum { PER_ROW = 8, ROWS = 4, PER_BITMAP_LOG2 = 5 };
+  const uint16_t y = (uint16_t)(g_cell_height_10pt + PICTURE_GAP), picture = part->picture;
+  if (query->part.category == PARTS_SHIP_HULLS || query->part.category == PARTS_STARBASE_HULLS) {
+    CALL(draw_fleet_picture, 0, 0, dc, PICTURE_LEFT, y, 0, picture, 0, 0, 0xffff, 0);
+    return;
+  }
+  SelectPalette(dc, g_palette, 0);
+  RealizePalette(dc);
+  const uint16_t row_from_bottom = ROWS - 1 - picture / PER_ROW % ROWS;
+  CALL(draw_bitmap, dc, PICTURE_LEFT, y, PICTURE_SIZE, PICTURE_SIZE, (&g_part_bitmaps)[(int16_t)picture >> PER_BITMAP_LOG2], picture % PER_ROW * PICTURE_SIZE, row_from_bottom * PICTURE_SIZE, PICTURE_SIZE,
+       PICTURE_SIZE, ARG32(SRCCOPY));
+}
+/* The levels that an item needs, red when the player is below. *column becomes the right end of the numbers; the result is the y of the last line. */
+static int16_t draw_tech_needed(uint16_t dc, const struct PartData *part, int16_t *column)
+{
+  enum { TITLE = 829 };
+  int16_t y = (int16_t)(g_cell_height_10pt + BELOW_PICTURE), label_width = 0;
+  use_bold(dc);
+  text_at(dc, 5, y, TITLE, 9);
+  for (uint16_t field = 0; field < TECH_FIELD_COUNT; field++) {
+    const int16_t width = text_width(dc, DS_TEXT_BUFFER, load_value((uint16_t)(SHORT_FIELD_NAMES + field)));
+    if (width > label_width) label_width = width;
+  }
+  label_width = (int16_t)(label_width + 5);
+  *column = (int16_t)(text_width(dc, DS_99, 2) + label_width);
+  bool any = false;
+  for (uint16_t field = 0; field < TECH_FIELD_COUNT; field++) {
+    if (part->tech[field] <= 0) continue;
+    any = true;
+    y = (int16_t)(y + text_line());
+    SetTextColor(dc, part->tech[field] <= me()->tech_levels[field] ? BLACK : DARK_RED);
+    text_before(dc, label_width, y, DS_TEXT_BUFFER, load_value((uint16_t)(SHORT_FIELD_NAMES + field)));
+    SetTextColor(dc, BLACK);
+    text_before(dc, *column, y, DS_TEXT_BUFFER, (uint16_t)print_number((uint16_t)(int16_t)part->tech[field]));
+  }
+  if (any) return y;
+  y = (int16_t)(y + text_line());
+  text_around(dc, LEFT_MIDDLE, y, game_text(NO_TECH_NEEDED), 12);
+  return y;
+}
+/* What the player still has to research for it. */
+static void draw_research_cost(uint16_t dc, int16_t y, int32_t cost)
+{
+  enum { COST_IN_THOUSANDS = 831, COST = 832, UNAVAILABLE = 833, AVAILABLE = 834, BIG = 99999 };
+  if (cost > 0) {
+    const uint16_t length = cost > BIG ? print_long_value(COST_IN_THOUSANDS, (uint32_t)((cost + 500) / 1000)) : print_long_value(COST, (uint32_t)cost);
+    text_out(dc, 5, y, DS_TEXT_BUFFER, length);
+  } else if ((uint32_t)cost != NO_COST) { /* nothing to pay; a cost beyond 31 bits also ends here */
+    text_around(dc, LEFT_MIDDLE, y, game_text(AVAILABLE), 9);
+  } else {
+    SetTextColor(dc, DARK_RED);
+    text_around(dc, LEFT_MIDDLE, y, game_text(UNAVAILABLE), 7);
+    SetTextColor(dc, BLACK);
+  }
+}
+/* What it costs to build, and its mass. */
+static void draw_build_cost(uint16_t dc, uint16_t query_at, const struct PartData *part)
+{
+  enum { KINDS = 6, RESOURCES = 5 /* in the lists of names and colors; 3 and 4 are the colonists and the fuel */, LEFT = 77, ROWS = 4, MASS_TEXT = 835 };
+  const int16_t line = text_line(), top = (int16_t)(g_cell_height_10pt + PICTURE_GAP + (line * ROWS < PICTURE_SIZE ? (16 - line) * ROWS / 2 : 0));
+  const uint16_t category = NEAR_AT(struct PartQuery, query_at).part.category;
+  int16_t name_x = 0, y = top;
+  for (uint16_t n = 0; n < KINDS; n++) {
+    const uint32_t name = ds_far(g_cargo_names[n]);
+    const int16_t width = (int16_t)GetTextExtent(dc, name, (int16_t)lstrlen(name));
+    if (width > name_x) name_x = width;
+  }
+  name_x = (int16_t)(name_x + LEFT);
+  const int16_t amount_x = (int16_t)(name_x + g_text_width_8_chars);
+  CALL(part_cost, g_current_player, query_at, bp_near(COSTS_AT));
+  const int16_ua *costs = &BP_LOCAL(int16_ua, COSTS_AT);
+  for (uint16_t n = 0; n <= MINERAL_COUNT; n++) {
+    const uint16_t kind = n < MINERAL_COUNT ? n : RESOURCES;
+    use_bold(dc);
+    SetTextColor(dc, g_cargo_colors[kind]);
+    text_before(dc, name_x, y, g_cargo_names[kind], 0);
+    use_plain(dc);
+    SetTextColor(dc, g_color_windowtext);
+    const bool half_price = category == PARTS_STARBASE_HULLS || category == PARTS_ORBITAL;
+    text_before(dc, amount_x, y, DS_TEXT_BUFFER, (uint16_t)print_number((uint16_t)(costs[n] - (half_price ? costs[n] / 2 : 0))));
+    if (kind != RESOURCES) text_out(dc, amount_x, y, DS_KT, 2);
+    y = (int16_t)(y + line);
+  }
+  BP_LOCAL(int16_ua, -10) = top; /* for paint_mine_layer */
+  BP_LOCAL(int16_ua, -6) = y;
+  BP_LOCAL(int16_ua, -4) = 2 * KINDS;
+  use_bold(dc);
+  if (part->mass != 0) text_out(dc, (int16_t)(amount_x + 32), top, DS_TEXT_BUFFER, print_value(MASS_TEXT, part->mass));
+}
+/* A box of one pixel with one brush at the top and left, and another at the bottom and right. */
+static void draw_frame(uint16_t dc, int16_t left, int16_t top, int16_t right, int16_t bottom, uint16_t first_brush, uint16_t second_brush)
+{
+  SelectObject(dc, first_brush);
+  fill_box(dc, left, top, (int16_t)(right - left), 1);
+  fill_box(dc, left, top, 1, (int16_t)(bottom - top));
+  SelectObject(dc, second_brush);
+  fill_box(dc, left, (int16_t)(bottom - 1), (int16_t)(right - left), 1);
+  fill_box(dc, (int16_t)(right - 1), top, 1, (int16_t)(bottom - top));
+}
+
+/* paint_tech_item_panel: draw a part or a hull in the technology browser and in the pop-up: its name and picture, the levels it needs, what it costs, and what is special
+ * about it.
+ * Tag: 27:0x1e06 FUN_10d0_1e06, FAR CDECL (device context, width, height, near pointer to a struct PartQuery); no result. */
 DECOMP(27, 0x1e06, paint_tech_item_panel, FAR_CDECL)
 void paint_tech_item_panel(uint16_t hdc, int16_t width, int16_t height, uint16_t req)
 {
-  FRAME_ENTER_REGS(0x138, 2);
-  (void)SelectObject(hdc, g_brush_btnshadow);
-  (void)PatBlt(hdc, 0, (int16_t)(height - 1), width, 1, PATCOPY);
-  (void)PatBlt(hdc, (int16_t)(width - 1), 0, 1, height, PATCOPY);
-  (void)SelectObject(hdc, g_brush_btnhighlight);
-  (void)PatBlt(hdc, 0, 0, width, 1, PATCOPY);
-  (void)PatBlt(hdc, 0, 0, 1, height, PATCOPY);
-  (void)PatBlt(hdc, 4, (int16_t)((int16_t)(0xffff - LINE) * 2 + height), (int16_t)(width - 8), 1, PATCOPY);
-  (void)SetBkMode(hdc, 1);
-  if (request_record(req) == 0) {
-    /* no item: "None Available" in the middle */
-    (void)SetRect(BP_FP(-0x34), 5, 5, (int16_t)(width - 5), (int16_t)(height - 5));
-    uint16_t text = (uint16_t)PENDING(1, string_near(0x33c));
-    CALL(draw_text_diagonal, hdc, (uint16_t)(rt_bp - 0x34), text, 0x000e);
+  enum { FRAME = 312, NO_ITEM = 828, LEAST_LEFT = 73, BLEEDING_EDGE_PRICE = 64 /* g_ui_flags_d_maybe, from part_cost */ };
+  FRAME_ENTER_REGS(FRAME, 2);
+  const struct PartQuery *query = &NEAR_AT(struct PartQuery, req);
+  const int16_t line = text_line(), remark_top = (int16_t)(height - 2 * line);
+  SelectObject(hdc, g_brush_btnshadow);
+  fill_box(hdc, 0, (int16_t)(height - 1), width, 1);
+  fill_box(hdc, (int16_t)(width - 1), 0, 1, height);
+  SelectObject(hdc, g_brush_btnhighlight);
+  fill_box(hdc, 0, 0, width, 1);
+  fill_box(hdc, 0, 0, 1, height);
+  fill_box(hdc, 4, (int16_t)(remark_top - 2), (int16_t)(width - 8), 1);
+  SetBkMode(hdc, TRANSPARENT);
+  if (query->record == 0) {
+    SetRect(bp_far(PANEL_AT), 5, 5, (int16_t)(width - 5), (int16_t)(height - 5));
+    CALL(draw_text_diagonal, hdc, bp_near(PANEL_AT), game_text(NO_ITEM), 14);
     FRAME_LEAVE();
     return;
   }
-  (void)SelectObject(hdc, g_font_arial_bold_10pt);
-  {
-    const uint8_t *name = (const uint8_t *)LIN(record_far(req, 8));
-    memcpy(LINN(DS_TEXT_BUFFER), name, (size_t)cstr_length(name) + 1);
+  const struct PartData *part = FAR_AT(struct PartData, query->record);
+  SelectObject(hdc, g_font_arial_bold_10pt);
+  copy_value(query->record + offsetof(struct PartData, name));
+  text_around(hdc, (int16_t)(width >> 1), 3, DS_TEXT_BUFFER, 0);
+  draw_item_picture(hdc, query, part);
+  int16_t tech_right;
+  const int16_t tech_bottom = draw_tech_needed(hdc, part, &tech_right);
+  BP_LOCAL(int16_ua, -8) = tech_right; /* for paint_mine_layer */
+  uint32_t cost = NO_COST;
+  if ((int16_t)part_state(req) > 0) cost = CALL(research_cost_to_reach, ARG32(query->record + offsetof(struct PartData, tech)));
+  draw_research_cost(hdc, (int16_t)(line + tech_bottom + 4), (int32_t)cost);
+  draw_build_cost(hdc, req, part);
+  SetRect(bp_far(PANEL_AT), (int16_t)(tech_right + 4 < LEAST_LEFT ? LEAST_LEFT : tech_right + 4), (int16_t)(g_cell_height_10pt + BELOW_PICTURE), (int16_t)(width - 5), (int16_t)(remark_top - 9));
+  if (line > SMALL_LINES) PANEL.left = (int16_t)(PANEL.left + 4);
+  draw_frame(hdc, PANEL.left, PANEL.top, PANEL.right, PANEL.bottom, g_brush_btnshadow, g_brush_btnhighlight);
+  CALL(inflate_rect, bp_near(PANEL_AT), -3, -3);
+  if ((g_ui_flags_d_maybe & BLEEDING_EDGE_PRICE) != 0 && cost == 0) {
+    SetTextColor(hdc, g_color_btnhighlight);
+    CALL(draw_text_diagonal, hdc, bp_near(PANEL_AT), DS_BLEEDING_EDGE, 13);
+    SetTextColor(hdc, g_color_windowtext);
   }
-  draw_text_centered(hdc, (int16_t)(width >> 1), 3, DS_TEXT_BUFFER, 0);
-  const uint16_t kind = request_kind(req);
-  if (kind != TECH_KIND_SHIP_HULL && kind != TECH_KIND_STARBASE_HULL) {
-    /* a 64 by 64 picture cut from a bitmap sheet */
-    (void)SelectPalette(hdc, g_palette, 0);
-    (void)RealizePalette(hdc);
-    const uint16_t picture = record_word(req, 0x32);
-    const uint16_t source_x = (uint16_t)((picture & 7) << 6);
-    const uint8_t shifted = (uint8_t)((uint8_t)(picture & 0xf8) << 3);
-    const uint16_t source_y = (uint16_t)((uint8_t)(0xc7 - shifted) & 0xc0);
-    const uint16_t sheet = NEAR_AT(uint16_ua, (uint16_t)(0x2808 + ((int16_t)(picture & 0xffef) >> 4)));
-    CALL(draw_bitmap, hdc, 5, (uint16_t)(g_cell_height_10pt + 5), 0x40, 0x40, sheet, source_x, source_y, 0x40, 0x40, (uint16_t)SRCCOPY, (uint16_t)(SRCCOPY >> 16));
-  } else {
-    CALL(draw_fleet_picture, 0, 0, hdc, 5, (uint16_t)(g_cell_height_10pt + 5), 0, record_word(req, 0x32), 0, 0, 0xffff, 0);
-  }
-  /* "Tech Req:" and the levels the item requires */
-  (void)SelectObject(hdc, g_font_arial_bold_8pt);
-  int16_t line_y = (int16_t)(g_cell_height_10pt + 0x47);
-  uint16_t tech_req_text = (uint16_t)PENDING(3, string_near(0x33d));
-  (void)TextOut(hdc, 5, line_y, ds_far(tech_req_text), 9);
-  int16_t label_width = 0;
-  for (int16_t field = 0; field < TECH_FIELD_COUNT; field++) {
-    uint16_t length = (uint16_t)PENDING(3, string_load((uint16_t)(0x5b + field), DS_TEXT_BUFFER));
-    int16_t w = text_width(hdc, DS_TEXT_BUFFER, (int16_t)length);
-    if (w > label_width) label_width = w;
-  }
-  const int16_t level_sample = text_width(hdc, DS_STR_99, 2);
-  label_width = (int16_t)(label_width + 5);
-  const int16_t level_x = (int16_t)(level_sample + label_width);
-  BP_LOCAL(int16_ua, -8) = level_x; /* the original keeps the column in this slot; the kind code below may read what is left in it */
-  bool any_requirement = false;
-  for (int16_t field = 0; field < TECH_FIELD_COUNT; field++) {
-    const int8_t needed = *(const int8_t *)LIN(record_far(req, (uint16_t)(2 + field)));
-    if (needed <= 0) continue;
-    line_y = (int16_t)(line_y + LINE);
-    (void)SetTextColor(hdc, (needed <= *player_tech_level(g_current_player, (uint16_t)field)) ? 0 : 0x7f);
-    uint16_t length = (uint16_t)PENDING(1, string_load((uint16_t)(0x5b + field), DS_TEXT_BUFFER));
-    draw_text_at(hdc, label_width, line_y, DS_TEXT_BUFFER, length, 0);
-    (void)SetTextColor(hdc, 0);
-    length = format_number(g_fmt_int, (uint16_t)(int16_t)*(const int8_t *)LIN(record_far(req, (uint16_t)(2 + field))));
-    draw_text_at(hdc, level_x, line_y, DS_TEXT_BUFFER, length, 0);
-    any_requirement = true;
-  }
-  if (!any_requirement) {
-    line_y = (int16_t)(line_y + LINE);
-    uint16_t none_text = (uint16_t)PENDING(1, string_near(0x33e));
-    draw_text_centered(hdc, 0x25, line_y, none_text, 0x000c);
-  }
-  /* the research cost of the item */
-  uint32_t cost;
-  {
-    const uint16_t ask[1] = {req};
-    if ((int16_t)rt_call_far((uint32_t)FN_check_item_usable, FAR_CDECL, ask, 1) <= 0) {
-      cost = 0xffffffffu;
-    } else {
-      const uint32_t record = request_record(req);
-      const uint16_t args[2] = {(uint16_t)(FP_OFF(record) + 2), FP_SEG(record)};
-      cost = rt_call_far((uint32_t)FN_research_cost_to_reach, FAR_CDECL, args, 2);
-    }
-    BP_LOCAL(uint32_ua, -0x10) = cost;
-  }
-  if ((int32_t)cost > 99999 || (int32_t)cost > 0) {
-    const uint32_t shown = ((int32_t)cost > 99999) ? (uint32_t)(((int32_t)cost + 500) / 1000) : cost;
-    push_dword(shown);
-    uint16_t format = string_near((int32_t)cost > 99999 ? 0x33f : 0x340);
-    int16_t written = _wsprintf(ds_far(DS_TEXT_BUFFER), ds_far(format), MK_FP(rt_ss, rt_sp));
-    pop_words(2);
-    (void)TextOut(hdc, 5, (int16_t)(LINE + line_y + 4), ds_far(DS_TEXT_BUFFER), written);
-  } else if (cost == 0xffffffffu) {
-    (void)SetTextColor(hdc, 0x7f);
-    uint16_t unavailable = (uint16_t)PENDING(1, string_near(0x341));
-    draw_text_centered(hdc, 0x25, (int16_t)(LINE + line_y + 4), unavailable, 7);
-    (void)SetTextColor(hdc, 0);
-  } else {
-    uint16_t available = (uint16_t)PENDING(1, string_near(0x342));
-    line_y = (int16_t)(line_y + LINE + 4);
-    draw_text_centered(hdc, 0x25, line_y, available, 9);
-  }
-  /* the cost rows: ironium, boranium, germanium and resources */
-  int16_t row_y = (int16_t)(g_cell_height_10pt + 5);
-  if (LINE * 4 < 0x40) row_y = (int16_t)(row_y + (int16_t)((int16_t)((0x10 - LINE) * 4) >> 1));
-  const int16_t cost_top = row_y;
-  BP_LOCAL(int16_ua, -0xa) = cost_top;
-  BP_LOCAL(int16_ua, -2) = DS_COST_COLORS; /* the row pointer's start: left in the frame, like the slots above and below */
-  int16_t cost_label_width = 0;                                     /* BP-0x1c */
-  for (uint16_t at = DS_COST_LABELS; at <= DS_COST_LABELS + 10; at = (uint16_t)(at + 2)) {
-    const uint16_t label = NEAR_AT(uint16_ua, at);
-    int16_t w = (int16_t)(uint16_t)GetTextExtent(hdc, ds_far(label), (int16_t)lstrlen(ds_far(label)));
-    if (w > cost_label_width) cost_label_width = w;
-  }
-  cost_label_width = (int16_t)(cost_label_width + 0x4d);
-  const uint16_t cost_args[3] = {g_current_player, req, (uint16_t)(rt_bp - 0x3c)};
-  CALL(part_cost, cost_args[0], cost_args[1], cost_args[2]);
-  for (uint16_t row = 0; row < 6; row++) {
-    const uint16_t color_at = (uint16_t)(DS_COST_COLORS + 4 * row);
-    if (color_at == 0x0428 || color_at == 0x0424) continue; /* colonists and fuel have no row */
-    (void)SelectObject(hdc, g_font_arial_bold_8pt);
-    (void)SetTextColor(hdc, NEAR_AT(uint32_ua, color_at));
-    draw_text_at(hdc, cost_label_width, row_y, NEAR_AT(uint16_ua, (uint16_t)(DS_COST_LABELS + 2 * row)), 0, 0);
-    (void)SelectObject(hdc, g_font_arial_8pt);
-    (void)SetTextColor(hdc, g_color_windowtext);
-    int16_t amount = (color_at != 0x042c) ? BP_LOCAL(int16_ua, (int16_t)(-0x3c + 2 * row)) : BP_LOCAL(int16_ua, -0x36);
-    const uint16_t kind_now = request_kind(req);
-    if (kind_now == TECH_KIND_STARBASE_HULL || kind_now == TECH_KIND_STARGATE_DRIVER) amount = (int16_t)(amount - (int16_t)(amount / 2));
-    uint16_t length = format_number(g_fmt_int, (uint16_t)amount);
-    draw_text_at(hdc, (int16_t)(cost_label_width + g_text_width_8_chars), row_y, DS_TEXT_BUFFER, length, 0);
-    if (color_at < 0x042c) (void)TextOut(hdc, (int16_t)(cost_label_width + g_text_width_8_chars), row_y, ds_far(DS_STR_KT), 2);
-    row_y = (int16_t)(row_y + LINE);
-  }
-  /* (the rows of the cost table above are in the order of DS:0x418; DS:0x424 and DS:0x428 are skipped) */
-  /* the original counts the row y in BP-6 and the row index in BP-4; the mine layer reads both for an item past its table */
-  BP_LOCAL(int16_ua, -6) = row_y;
-  BP_LOCAL(int16_ua, -4) = 12;
-  (void)SelectObject(hdc, g_font_arial_bold_8pt);
-  if (record_word(req, 0x28) != 0) {
-    push_word(record_word(req, 0x28));
-    uint16_t format = string_near(0x343);
-    int16_t written = _wsprintf(ds_far(DS_TEXT_BUFFER), ds_far(format), MK_FP(rt_ss, rt_sp));
-    pop_words(1);
-    (void)TextOut(hdc, (int16_t)(cost_label_width + g_text_width_8_chars + 0x20), cost_top, ds_far(DS_TEXT_BUFFER), written);
-  }
-  /* the box for the stats of the kind */
-  (void)SetRect(BP_FP(-0x34), (int16_t)((int16_t)(level_x + 4) < 0x49 ? 0x49 : (int16_t)(level_x + 4)), (int16_t)(g_cell_height_10pt + 0x47),
-                (int16_t)(width - 5), (int16_t)(-(int16_t)(LINE * 2 - height) - 9));
-  if (LINE > 0xe) PANEL.left = (int16_t)(PANEL.left + 4);
-  (void)SelectObject(hdc, g_brush_btnshadow);
-  (void)PatBlt(hdc, PANEL.left, PANEL.top, (int16_t)(PANEL.right - PANEL.left), 1, PATCOPY);
-  (void)PatBlt(hdc, PANEL.left, PANEL.top, 1, (int16_t)(PANEL.bottom - PANEL.top), PATCOPY);
-  (void)SelectObject(hdc, g_brush_btnhighlight);
-  (void)PatBlt(hdc, PANEL.left, (int16_t)(PANEL.bottom - 1), (int16_t)(PANEL.right - PANEL.left), 1, PATCOPY);
-  (void)PatBlt(hdc, (int16_t)(PANEL.right - 1), PANEL.top, 1, (int16_t)(PANEL.bottom - PANEL.top), PATCOPY);
-  shrink_rect((uint16_t)(rt_bp - 0x34), -3, -3);
-  if ((g_ui_flags_d_maybe & 0x40) != 0 && cost == 0) {
-    (void)SetTextColor(hdc, g_color_btnhighlight);
-    CALL(draw_text_diagonal, hdc, (uint16_t)(rt_bp - 0x34), DS_STR_BLEEDING_EDGE, 0xd);
-    (void)SetTextColor(hdc, g_color_windowtext);
-  }
-  DESCRIPTION = NO_DESCRIPTION;
-  switch (request_kind(req)) {
-    case TECH_KIND_ENGINE: paint_engine_item(hdc, req); break;
-    case TECH_KIND_SCANNER: paint_scanner_item(hdc, req); break;
-    case TECH_KIND_SHIELD: paint_shield_armor_item(hdc, req, 0x345, true); break;
-    case TECH_KIND_ARMOR: paint_shield_armor_item(hdc, req, 0x346, false); break;
-    case TECH_KIND_BEAM_WEAPON: paint_beam_item(hdc, req); break;
-    case TECH_KIND_TORPEDO: paint_torpedo_item(hdc, req); break;
-    case TECH_KIND_BOMB: paint_bomb_item(hdc, req); break;
-    case TECH_KIND_MINING_ROBOT: paint_mining_robot_item(hdc, req); break;
-    case TECH_KIND_MINE_LAYER: paint_mine_layer_item(hdc, req); break;
-    case TECH_KIND_STARGATE_DRIVER: paint_stargate_item(hdc, req); break;
-    case TECH_KIND_STARBASE_HULL: paint_starbase_hull_item(hdc, req); break;
-    case TECH_KIND_ELECTRICAL: paint_electrical_item(hdc, req); break;
-    case TECH_KIND_MECHANICAL: paint_mechanical_item(hdc, req); break;
-    case TECH_KIND_TERRAFORMER: paint_terraformer_item(hdc, req); break;
-    case TECH_KIND_SHIP_HULL: paint_ship_hull_item(hdc, req); break;
-    case TECH_KIND_PLANETARY: paint_planetary_item(hdc, req); break;
-    default: break;
-  }
-  /* the note under the stats */
-  if (DESCRIPTION != NO_DESCRIPTION) {
-    uint16_t length = string_load(DESCRIPTION, DS_TEXT_BUFFER);
-    (void)SetRect(BP_FP(-8), 4, (int16_t)(-(int16_t)(LINE * 2 - height)), (int16_t)(width - 4), (int16_t)(height - 5));
-    (void)SelectObject(hdc, LINE > 0xe ? g_font_note_large_maybe : g_font_note_small_maybe);
-    (void)SetTextColor(hdc, (int32_t)BP_LOCAL(uint32_ua, -0x10) == -1 ? 0x7f : 0);
-    (void)DrawText(hdc, ds_far(DS_TEXT_BUFFER), (int16_t)length, BP_FP(-8), DT_WORDBREAK_NOPREFIX);
-    if ((int32_t)BP_LOCAL(uint32_ua, -0x10) == -1) (void)SetTextColor(hdc, 0);
+  const uint16_t remark = paint_special(hdc, query);
+  if (remark != NO_REMARK) {
+    const uint16_t length = load_value(remark);
+    SetRect(bp_far(REMARK_AT), 4, remark_top, (int16_t)(width - 4), (int16_t)(height - 5));
+    SelectObject(hdc, line > SMALL_LINES ? g_font_arial_6pt : g_font_arial_7pt);
+    SetTextColor(hdc, cost == NO_COST ? DARK_RED : BLACK);
+    DrawText(hdc, ds_far(DS_TEXT_BUFFER), (int16_t)length, bp_far(REMARK_AT), DT_WORDBREAK | DT_NOPREFIX);
+    if (cost == NO_COST) SetTextColor(hdc, BLACK);
   }
   FRAME_LEAVE();
 }
-#undef LINE
-#undef DESCRIPTION
-#undef PANEL

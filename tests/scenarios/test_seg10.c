@@ -154,7 +154,7 @@ static void some_fleet(unsigned i)
   if (i % 5 == 0) f->flags ^= 2;
   if (i % 6 == 0) f->planet_id = 0xffff;
   if (f->waypoints != 0) {
-    struct WaypointListHdr *header = LIN(f->waypoints);
+    struct ListHeader *header = LIN(f->waypoints);
     unsigned most = header->capacity < 3 ? header->capacity : 3;
     if (most != 0) {
       unsigned n = 1 + rn(most);
@@ -1083,7 +1083,7 @@ static void lists(void)
 /* The selected fleet gets four waypoints, in a new block when the old one is too short. */
 static void long_route(struct Fleet *f)
 {
-  struct WaypointListHdr *header = LIN(f->waypoints);
+  struct ListHeader *header = LIN(f->waypoints);
   if (header->capacity < 5) {
     uint32_t block = rt_call_orig(12, 0x0568, FAR_CDECL, 3, sizeof(struct Waypoint), 8, 0);
     if (block == 0) return;
@@ -1261,7 +1261,7 @@ static void queue_designs(unsigned design)
     if (p->owner != 0) continue;
     if (p->queue == 0) p->queue = rt_call_orig(12, 0x0568, FAR_CDECL, 3, 4, 12, 0);
     if (p->queue == 0) continue;
-    struct ProdQueueHdr *q = LIN(p->queue);
+    struct ListHeader *q = LIN(p->queue);
     q->count = (uint8_t)(rn(8) == 0 ? 0 : 1 + rn(q->capacity < 5 ? q->capacity : 5));
     unsigned all = rn(4);
     for (unsigned k = 0; k < q->count; k++)

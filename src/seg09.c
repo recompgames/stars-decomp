@@ -72,7 +72,7 @@ void draw_picture_tile(uint16_t dc, uint16_t tile_at, uint16_t thing)
   int16_t id = NEAR_AT(int16_ua, thing), picture = 0;
   uint16_t title;
   if (g_selection_kind_maybe == KIND_PLANET) {
-    title = CALL16(table_string_text, id);
+    title = CALL16(planet_name_text, id);
     picture = (int16_t)((int16_t)(id + FIRST_PICTURE) % PICTURES);
   } else {
     title = CALL16(fleet_description, id);
@@ -190,7 +190,7 @@ void set_pane_title(uint16_t window)
   FRAME_ENTER_REGS(FRAME, 1);
   uint16_t title;
   if (g_selection_kind_maybe == KIND_PLANET) {
-    uint16_t name = CALL16(table_string_text, cursor_planet()->id);
+    uint16_t name = CALL16(planet_name_text, cursor_planet()->id);
     CALL(load_string_near, PLANET, bp_near(TITLE_AT));
     lstrcat(bp_far(TITLE_AT), ds_far(name));
     title = bp_near(TITLE_AT);
@@ -541,7 +541,7 @@ void draw_starbase_tile(uint16_t dc, uint16_t tile_at)
 
   use_bold(dc);
   text_at(dc, x, y, SHIELDS, SHIELDS_LENGTH);
-  uint32_t shields = CALL(design_shield_strength_maybe, ARG32(design_at), g_current_player);
+  uint32_t shields = CALL(design_shield_strength, ARG32(design_at), g_current_player);
   length = shields == 0 ? load_value(NONE_TEXT) : print_long_value(POINTS, shields);
   use_plain(dc);
   CALL(draw_text_right, dc, right, y, DS_TEXT_BUFFER, length, width);
@@ -619,8 +619,8 @@ uint16_t production_item_finish_turns(uint32_t planet, uint32_t queue, int16_t i
   int16_t first = BP_LOCAL(int16_ua, FIRST_AT), last = BP_LOCAL(int16_ua, LAST_AT);
   if (first == TOO_LONG) {
     uint16_t text = NEVER;
-    if (queue != 0 && (int16_t)FAR_AT(struct ProdQueueHdr, queue)->count > item) {
-      const struct ProdItem *entry = FAR_REC(struct ProdItem, FP_SEG(queue), FP_OFF(queue) + sizeof(struct ProdQueueHdr) + item * (int32_t)sizeof(struct ProdItem));
+    if (queue != 0 && (int16_t)FAR_AT(struct ListHeader, queue)->count > item) {
+      const struct ProdItem *entry = FAR_REC(struct ProdItem, FP_SEG(queue), FP_OFF(queue) + sizeof(struct ListHeader) + item * (int32_t)sizeof(struct ProdItem));
       if (prod_item_class(entry) == PROD_CLASS_PLANET && prod_item_index(entry) < AUTO_BUILD_ITEMS) text = UNKNOWN;
     }
     load_value(text);
@@ -691,7 +691,7 @@ void draw_production_tile(uint16_t dc, uint16_t tile_at, uint16_t planet_at)
   int16_t selected = (int16_t)SendMessage(g_production_list_box, LB_GETCURSEL, 0, 0);
   if (selected < 0) selected = 0;
   uint16_t length = 0;
-  if (planet->queue != 0 && FAR_AT(struct ProdQueueHdr, planet->queue)->count != 0) {
+  if (planet->queue != 0 && FAR_AT(struct ListHeader, planet->queue)->count != 0) {
     CALL(production_item_finish_turns, planet_at, MEM_SEL_DGROUP, 0, 0, selected, 0, 0);
     length = (uint16_t)strlen(LINN(DS_TEXT_BUFFER));
   } else {
@@ -724,7 +724,7 @@ void draw_production_tile(uint16_t dc, uint16_t tile_at, uint16_t planet_at)
     button_x = (int16_t)(button_x + button_width + GAP);
   }
   uint32_t queue = cursor_planet()->queue;
-  EnableWindow(g_pane_buttons[PANE_CLEAR], queue != 0 && FAR_AT(struct ProdQueueHdr, queue)->count != 0);
+  EnableWindow(g_pane_buttons[PANE_CLEAR], queue != 0 && FAR_AT(struct ListHeader, queue)->count != 0);
   SetRect(ds_far(spot_at(SPOT_ROUTE)), button_x, y, (int16_t)(button_x + button_width), (int16_t)((line >> 1) + y + line));
   uint16_t text = game_text(ROUTE);
   CALL(draw_button, dc, spot_at(SPOT_ROUTE), BUTTON_NO_ARROW, g_ui_flags_d_maybe >> ROUTE_DOWN_BIT & 1, text);
@@ -775,8 +775,8 @@ void draw_fleets_tile(uint16_t dc, uint16_t tile_at, uint16_t fleet_at)
   const struct Fleet *own = fleet_at == 0 ? NULL : &NEAR_AT(struct Fleet, fleet_at);
   uint16_t own_id = own ? own->id : NOBODY;
   uint16_t planet_id = own_id != NOBODY ? own->planet_id : cursor_planet()->id;
-  bool found = selected != NOT_SELECTED && CALL16(nth_object_at_goto_place_maybe, planet_id, selected, bp_near(FOUND_AT), own_id) != 0;
-  /* what nth_object_at_goto_place_maybe leaves: the id, the kind and a copy of the fleet, or of the packet */
+  bool found = selected != NOT_SELECTED && CALL16(nth_object_at_place, planet_id, selected, bp_near(FOUND_AT), own_id) != 0;
+  /* what nth_object_at_place leaves: the id, the kind and a copy of the fleet, or of the packet */
   const uint16_t kind = BP_LOCAL(uint16_ua, FOUND_AT + 2);
   const struct Fleet *other = &BP_LOCAL(struct Fleet, FOUND_AT + 4);
   const uint32_t other_at = bp_far(FOUND_AT + 4);
@@ -847,7 +847,7 @@ static void create_pane_controls(uint16_t pane)
 {
   enum {
     COMBO = WS_CHILD | WS_VSCROLL | CBS_DROPDOWNLIST, SORTED_OWNER_DRAWN = CBS_OWNERDRAWFIXED | CBS_HASSTRINGS,
-    LIST = WS_CHILD | WS_BORDER | WS_VSCROLL, LIST_OF_LINES = LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS, 
+    LIST = WS_CHILD | WS_BORDER | WS_VSCROLL, LIST_OF_LINES = LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS,
     EDIT = WS_CHILD | WS_BORDER | ES_RIGHT, WIDE = 200, LOW = 80, HIGH = 160, EDIT_HEIGHT = 50, EDIT_LETTERS = 4,
     DS_ORDERS_NAME = 2108, DS_BATTLE_NAME = 2114, DS_SHIPS_NAME = 2123, DS_SHIP_LIST_NAME = 2130, DS_COMPOSITION_NAME = 2137, DS_PRODUCTION_NAME = 2149,
     FIRST_TASK = 99, TASKS = 10, FIRST_BUTTON_TEXT = 411, REPEAT_ORDERS = 782, BUTTON_WIDTH = 100, CHECK_BOX_WIDTH = 150, WINDOW_PROC = -4,
@@ -925,7 +925,7 @@ static bool planet_pane_command(uint16_t control, uint16_t what)
   } else if (pressed && (control == g_pane_buttons[PANE_CARGO] || control == g_pane_buttons[PANE_GOTO_FLEET])) {
     bool cargo = control == g_pane_buttons[PANE_CARGO];
     int32_t selected = (int32_t)SendMessage(g_fleets_combo, CB_GETCURSEL, 0, 0);
-    bool found = selected != NOT_SELECTED && CALL16(nth_object_at_goto_place_maybe, cursor_planet()->id, selected, bp_near(FOUND_AT), NOBODY) != 0;
+    bool found = selected != NOT_SELECTED && CALL16(nth_object_at_place, cursor_planet()->id, selected, bp_near(FOUND_AT), NOBODY) != 0;
     if (cargo && !found) return true;
     uint32_t thing = BP_LOCAL(uint32_ua, FOUND_AT);
     if (cargo) CALL(open_cargo_dialog, cursor_planet()->id, 1, ARG32(thing), 0);
@@ -1250,7 +1250,7 @@ DECOMP(9, 0x48cc, planet_capacity, FAR_CDECL)
 int32_t planet_capacity(uint16_t id, uint16_t player)
 {
   enum {
-    FRAME = 66, PLANET_AT = -64, HYPER_EXPANSION = 0, JACK_OF_ALL_TRADES = 9, ONLY_BASIC_REMOTE_MINING = 9, DS_PEOPLE_IN_HULL = 2196, FIRST_BASE_HULL = 32,
+    FRAME = 66, PLANET_AT = -64, HYPER_EXPANSION = 0, JACK_OF_ALL_TRADES = 9, ONLY_BASIC_REMOTE_MINING = 9, FIRST_BASE_HULL = 32,
     SMALLEST_VALUE = 5, LOWEST = 500, HUNDRED = 100
   };
   FRAME_ENTER_REGS(FRAME, 2);
@@ -1646,7 +1646,7 @@ void select_object(uint16_t kind, uint16_t id)
       CALL(fill_fleet_composition_list);
       CALL(fill_battle_plan_combo, g_waypoint_mode_maybe + 1);
       left_out = id;
-      const struct Waypoint *here = FAR_AT(struct Waypoint, current->waypoints + sizeof(struct WaypointListHdr));
+      const struct Waypoint *here = FAR_AT(struct Waypoint, current->waypoints + sizeof(struct ListHeader));
       SendMessage(g_order_combos[0], CB_SETCURSEL, here->flags & WAYPOINT_TASK_MASK, 0);
     }
   }
@@ -1945,7 +1945,7 @@ DECOMP(9, 0x3644, planet_pane_mouse, FAR_CDECL)
 uint16_t planet_pane_mouse(uint16_t x, int16_t y, uint16_t keys, uint16_t asking, uint16_t right)
 {
   enum {
-    FRAME = 36, BUTTON_AT = -36, MINED_AT = -12, SET_DEST = 889, ROUTE = 890, SETTING_DEST = 1, ROUTING = 32, NO_SCANNERS = 1247, DS_LONG_TEXT = 19590,
+    FRAME = 36, BUTTON_AT = -36, MINED_AT = -12, SET_DEST = 889, ROUTE = 890, SETTING_DEST = 1, ROUTING = 32, NO_SCANNERS = 1247,
     LINE_WIDTH = 180, STARTED_HOMEWORLD = 4, ORBITAL_ITEMS = 512, HUNDRED = 100, NOTHING = 0xffff
   };
   FRAME_ENTER_REGS(FRAME, 1);
@@ -2128,7 +2128,7 @@ void fill_production_list(uint16_t list, uint32_t queue_at, uint32_t planet_at)
     SendMessage(list, LB_RESETCONTENT, 0, 0);
   }
   if (queue_at == 0) queue_at = FAR_AT(struct Planet, planet_at)->queue;
-  const struct ProdQueueHdr *queue = queue_at != 0 ? FAR_AT(struct ProdQueueHdr, queue_at) : NULL;
+  const struct ListHeader *queue = queue_at != 0 ? FAR_AT(struct ListHeader, queue_at) : NULL;
   bool empty = queue == NULL || queue->count == 0;
   if (empty || g_production_dialog != 0) {
     uint16_t text = game_text(empty ? QUEUE_EMPTY : TOP_OF_QUEUE);
@@ -2301,8 +2301,7 @@ enum {
   TUTORIAL_SAW_ORDER = 4,       /* g_tutorial_flags */
   ORDERS_SAVED = 1,             /* g_command_line_flags_maybe */
   FLEET_REGROUPED = 1 << 21,    /* Fleet.state_flags: a split or a merge made this fleet what it is */
-  DS_BLOCK_DATA = 0x4db2,       /* g_block_data */
-  DS_BLOCK_HEADER = 0x2910,     /* g_block_header_word */
+  
   DS_WAITING_CARGO = 0x2744, DS_WAITING_SHIPS = 0x276e,
   HEADER_SIZE = 2, NO_ORDER = 0xffff, CARGO_KINDS = 5, FLEET_NAME_HEAP = 1
 };
@@ -2567,12 +2566,12 @@ static void log_production(const struct Planet *before, const struct Planet *aft
     if (before->queue != 0) CALL(log_order, LOG_PRODUCTION, sizeof before->id, bp_near(PLANET_CHANGE_AT)); /* only the planet's id: an empty queue */
     return;
   }
-  uint16_t count = FAR_AT(struct ProdQueueHdr, after->queue)->count, length = (uint16_t)(count * sizeof(struct ProdItem));
-  if (before->queue != 0 && FAR_AT(struct ProdQueueHdr, before->queue)->count == count &&
-      memcmp(LIN(before->queue + sizeof(struct ProdQueueHdr)), LIN(after->queue + sizeof(struct ProdQueueHdr)), length) == 0) return;
+  uint16_t count = FAR_AT(struct ListHeader, after->queue)->count, length = (uint16_t)(count * sizeof(struct ProdItem));
+  if (before->queue != 0 && FAR_AT(struct ListHeader, before->queue)->count == count &&
+      memcmp(LIN(before->queue + sizeof(struct ListHeader)), LIN(after->queue + sizeof(struct ListHeader)), length) == 0) return;
   if (last_order_is(LOG_PRODUCTION, PLANET_HEADER_AT) && NEAR_AT(uint16_t, DS_BLOCK_DATA) == before->id) replace_last_order();
   NEAR_AT(uint16_t, DS_BLOCK_DATA) = before->id;
-  CALL(crt_far_memmove, ARG32(ds_far(DS_BLOCK_DATA + sizeof before->id)), ARG32(after->queue + sizeof(struct ProdQueueHdr)), length);
+  CALL(crt_far_memmove, ARG32(ds_far(DS_BLOCK_DATA + sizeof before->id)), ARG32(after->queue + sizeof(struct ListHeader)), length);
   CALL(log_order, LOG_PRODUCTION, length + sizeof before->id, DS_BLOCK_DATA);
 }
 
@@ -2910,9 +2909,9 @@ static bool carry_cargo(uint16_t order_kind, const struct CargoOrder *order)
 
 static uint32_t waypoint_far(const struct Fleet *fleet, int16_t n)
 {
-  return MK_FP(FP_SEG(fleet->waypoints), (uint16_t)(FP_OFF(fleet->waypoints) + sizeof(struct WaypointListHdr) + n * (int16_t)sizeof(struct Waypoint)));
+  return MK_FP(FP_SEG(fleet->waypoints), (uint16_t)(FP_OFF(fleet->waypoints) + sizeof(struct ListHeader) + n * (int16_t)sizeof(struct Waypoint)));
 }
-static struct WaypointListHdr *waypoint_list(const struct Fleet *fleet) { return FAR_AT(struct WaypointListHdr, fleet->waypoints); }
+static struct ListHeader *waypoint_list(const struct Fleet *fleet) { return FAR_AT(struct ListHeader, fleet->waypoints); }
 
 static bool delete_waypoint(const struct ValueOrder *order)
 {
@@ -3100,7 +3099,7 @@ static bool change_design(uint32_t order_at)
 static void keep_progress(uint32_t queue, uint32_ua *items, uint16_t count)
 {
   enum { DONE = 0x7f << 20, SAME_ITEM = PROD_ITEM_MASK << PROD_ITEM_SHIFT | PROD_CLASS_MASK << PROD_CLASS_DWORD_SHIFT };
-  uint16_t had = FAR_AT(struct ProdQueueHdr, queue)->count;
+  uint16_t had = FAR_AT(struct ListHeader, queue)->count;
   for (uint16_t n = 0; n < count; n++) {
     if ((items[n] & DONE) == 0) continue;
     uint16_t old = 0;
@@ -3128,11 +3127,11 @@ static bool change_production(uint32_t order_at, uint16_t length)
     return true;
   }
   if (planet->queue == 0) planet->queue = CALL(typed_array_alloc, sizeof(struct ProdItem), count + ROOM_FOR_MORE, QUEUE_HEAP);
-  else if (FAR_AT(struct ProdQueueHdr, planet->queue)->capacity < count)
+  else if (FAR_AT(struct ListHeader, planet->queue)->capacity < count)
     planet->queue = CALL(typed_array_resize, ARG32(planet->queue), count + ROOM_FOR_MORE);
   keep_progress(planet->queue, FAR_AT(uint32_ua, order_at + sizeof id), (uint16_t)count);
-  CALL(crt_far_memmove, ARG32(planet->queue + sizeof(struct ProdQueueHdr)), ARG32(order_at + sizeof id), count * sizeof(struct ProdItem));
-  FAR_AT(struct ProdQueueHdr, planet->queue)->count = (uint8_t)count;
+  CALL(crt_far_memmove, ARG32(planet->queue + sizeof(struct ListHeader)), ARG32(order_at + sizeof id), count * sizeof(struct ProdItem));
+  FAR_AT(struct ListHeader, planet->queue)->count = (uint8_t)count;
   return true;
 }
 
@@ -3304,8 +3303,7 @@ void for_each_order(uint32_t function, uint32_t thing, uint16_t id)
 
 /* A file error throws to the catch point at g_catch_buffer. The functions below set their own and put the old one back. The turns of the tutorial are
  * resources: files one after the other, behind a byte with their number. read_file takes its data from g_file_in_memory while that is not 0. */
-enum { SHOWN_AS_ERROR = MB_ICONHAND, CREATE_FILE = 4114, NO_FILE = 0xffff, BAD_FILE = 3,
-       DS_GAME_FILE_NAME = 0x5764, DS_OWN_COMMENTS = 0x0ac0, DS_MESSAGE_FILTER = 0x5508, DS_NOTES = 0x1604 /* g_planet_flag_table */ };
+enum { SHOWN_AS_ERROR = MB_ICONHAND, CREATE_FILE = 4114, NO_FILE = 0xffff, BAD_FILE = 3 };
 
 static struct FileHeader *file_header(void) { return &NEAR_AT(struct FileHeader, DS_BLOCK_DATA); }
 

@@ -120,7 +120,7 @@ static uint32_t some_queue(void)
   unsigned k = rn(DS_W(DS_PLANET_COUNT));
   while (((struct Planet *)live_planet(k))->owner == 0xffff) k = (k + 1) % DS_W(DS_PLANET_COUNT);
   struct Planet *p = (struct Planet *)live_planet(k);
-  struct ProdQueueHdr *q = LIN(queue);
+  struct ListHeader *q = LIN(queue);
   q->capacity = 20;
   q->count = (uint8_t)(1 + rn(5));
   for (unsigned n = 0; n < q->count; n++) {
@@ -140,7 +140,7 @@ static void production(void)
   for (unsigned i = 0; i < 120; i++) {
     uint32_t at = some_queue();
     struct Planet *p = LIN(at);
-    struct ProdQueueHdr *q = LIN(p->queue);
+    struct ListHeader *q = LIN(p->queue);
     uint8_t count = q->count;
     if (i % 7 == 6) q->count = 0;
     DS_W(0x14c) = p->owner;
@@ -421,7 +421,7 @@ static void lines(void)
     uint32_t at = some_queue();
     struct Planet *p = LIN(at);
     DS_W(0x14c) = p->owner;
-    if (i % 9 == 8) ((struct ProdQueueHdr *)LIN(p->queue))->count = 0;
+    if (i % 9 == 8) ((struct ListHeader *)LIN(p->queue))->count = 0;
     if (i % 3 == 0) DS_W(0xcd6) = (uint16_t)(i % 2 ? g_pane : 0);
     uint32_t queue = p->queue;
     if (i % 10 == 9) p->queue = 0;
@@ -679,14 +679,14 @@ static void order_log(void)
       if (rn(5) == 0) p->queue = 0;
       memcpy(q, p, sizeof *q);
       if (p->queue != 0) memcpy(LIN(other), LIN(p->queue), 4 + 4 * 20);
-      ((struct ProdQueueHdr *)LIN(other))->capacity = 20;
+      ((struct ListHeader *)LIN(other))->capacity = 20;
       q->queue = rn(5) == 0 ? 0 : other;
       switch (i % 8) {
         case 0: q->surface_cargo[rn(4)] ^= rnd() >> rn(32); break;
         case 1: q->installations_2 ^= 0x800000; break;
         case 2: q->starbase ^= rnd(); break;
         case 3: q->route_target ^= (uint16_t)rnd(); break;
-        case 4: ((struct ProdQueueHdr *)LIN(other))->count = (uint8_t)rn(9); break;
+        case 4: ((struct ListHeader *)LIN(other))->count = (uint8_t)rn(9); break;
         case 5: ((uint32_ua *)LIN(other))[1 + rn(3)] ^= 1u << rn(32); break;
         default: break;
       }
@@ -885,10 +885,10 @@ static void carried_out(void)
     struct Planet *p = LIN(at);
     uint32_t queue = rt_call_orig(12, 0x0568, FAR_CDECL, 3, 4, 2 + rn(6), 0);
     uint32_t items = p->queue;
-    unsigned count = ((struct ProdQueueHdr *)LIN(items))->count;
-    if (count > ((struct ProdQueueHdr *)LIN(queue))->capacity) count = ((struct ProdQueueHdr *)LIN(queue))->capacity;
+    unsigned count = ((struct ListHeader *)LIN(items))->count;
+    if (count > ((struct ListHeader *)LIN(queue))->capacity) count = ((struct ListHeader *)LIN(queue))->capacity;
     memcpy((uint8_t *)LIN(queue) + 4, (uint8_t *)LIN(items) + 4, 4 * count);
-    ((struct ProdQueueHdr *)LIN(queue))->count = (uint8_t)count;
+    ((struct ListHeader *)LIN(queue))->count = (uint8_t)count;
     for (unsigned n = 0; n < count; n++)
       if (rn(2)) ((uint32_ua *)LIN(queue))[1 + n] |= rn(128) << 20;
     p->queue = rn(4) == 0 ? 0 : queue;

@@ -1609,8 +1609,7 @@ uint16_t NEWPASSWORDDLG(uint16_t window, uint16_t message, uint16_t wParam, uint
 {
   enum {
     FRAME = 36, HASH_AT = -8, CLIENT_AT = -16, TEXT_AT = -36, TEXT_BYTES = 18, LONGEST = 16, PLAYER_PROMPT = 843, HOST_PROMPT = 844, HOST_TITLE = 845,
-    NOT_THE_SAME = 231, NOT_WRITTEN = 19, HELP_TOPIC = 1084, NO_PLAYER = 0xffff, DS_GAME_FILE_NAME = 22372
-  };
+    NOT_THE_SAME = 231, NOT_WRITTEN = 19, HELP_TOPIC = 1084, NO_PLAYER = 0xffff};
   FRAME_ENTER_REGS(FRAME, 1);
   uint16_t answer = 0;
   int32_t painted = paint_dialog(window, message, wParam, lParam, CLIENT_AT);
@@ -1814,7 +1813,7 @@ uint16_t PROGRESSGAUGEDLG(uint16_t window, uint16_t message, uint16_t wParam, ui
 {
   enum {
     FRAME = 44, PLACE_AT = -12, PAINT_AT = -44, SCREEN_WIDTH = 0, SCREEN_HEIGHT = 1, TEXT_GENERATING_YEAR = 1166, YEAR_FIELD = 1071, FIRST_YEAR = 2401,
-    DS_TEXT_BUFFER = 22630, SWP_KEEP_SIZE_AND_ORDER = 5
+    SWP_KEEP_SIZE_AND_ORDER = 5
   };
   FRAME_ENTER_REGS(FRAME, 2);
   (void)lParam;

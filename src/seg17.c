@@ -169,7 +169,7 @@ DECOMP(17, 0x0000, ai_player_turn, FAR_CDECL)
 void ai_player_turn(uint16_t player, uint16_t type)
 {
   enum { FRAME = 262, PLAYER_BEFORE_AT = -2, NUMBER_AT = -6, SCRATCH_AT = -262 };
-  enum { DS_GAME_FILE_NAME = 22372, TURN_HEAP = 6, HUB_TABLE_BYTES = 8192, HUB_HEADER_WORD = 2, AS_HE_IS = 0xffff, PLAYER_IS_OUT = 1, KIND_SHIFT = 5 };
+  enum { TURN_HEAP = 6, HUB_TABLE_BYTES = 8192, HUB_HEADER_WORD = 2, AS_HE_IS = 0xffff, PLAYER_IS_OUT = 1, KIND_SHIFT = 5 };
   FRAME_ENTER_REGS(FRAME, 2);
   BP_LOCAL(uint16_ua, PLAYER_BEFORE_AT) = g_current_player; /* right behind the four bytes for the number, so in the frame */
   g_busy_flag_maybe = 1;
@@ -363,7 +363,7 @@ static void stop_fleet(const struct Fleet *fleet)
 {
   select_fleet(fleet);
   selected_fleet()->waypoint_count = 1;
-  FAR_AT(struct WaypointListHdr, selected_fleet()->waypoints)->count = 1;
+  FAR_AT(struct ListHeader, selected_fleet()->waypoints)->count = 1;
   store_selected_fleet();
 }
 static void give_task_here(const struct Fleet *fleet, uint16_t task)
@@ -536,7 +536,7 @@ static int16_t count_ships(uint16_t first, uint16_t last, uint16_t life, int16_t
 static bool ship_is_queued(void)
 {
   uint32_t queue = g_production_list;
-  for (uint16_t n = 0; n < FAR_AT(struct ProdQueueHdr, queue)->count; n++) {
+  for (uint16_t n = 0; n < FAR_AT(struct ListHeader, queue)->count; n++) {
     uint32_t entry = PROD_QUEUE_ENTRY(queue, n);
     if (prod_entry_class(entry) == PROD_CLASS_SHIP && prod_entry_item(entry) < STARBASE_DESIGN_BASE) return true;
   }
@@ -562,7 +562,7 @@ static bool budget_beyond_queue(uint32_t planet)
 /* Take the cost of a ship (or three fifths of it) from the budget; false = there is not enough. The cost comes into the frame at cost_at. */
 static bool pay_for_ship(uint16_t design, int16_t cost_at, bool three_fifths)
 {
-  CALL(design_cost_words_maybe, g_current_player, (uint16_t)(DS_DEFAULT_SHIP_DESIGNS + design * sizeof(struct ShipDesign)), MEM_SEL_DGROUP, bp_near(cost_at));
+  CALL(copy_design_cost, g_current_player, (uint16_t)(DS_DEFAULT_SHIP_DESIGNS + design * sizeof(struct ShipDesign)), MEM_SEL_DGROUP, bp_near(cost_at));
   uint32_ua *budget = &BP_LOCAL(uint32_ua, BUDGET_AT);
   const uint16_ua *cost = &BP_LOCAL(uint16_ua, cost_at);
   for (uint16_t i = 0; i < 4; i++) {

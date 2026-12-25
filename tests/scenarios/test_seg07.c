@@ -465,7 +465,7 @@ static void t_0598(void) {
   DIFF(7, 0x0598, FAR_CDECL, 0x0100, BUF);
 }
 
-/* ---- 7:0x0526 fleet_slot_damage_points_maybe ---- */
+/* ---- 7:0x0526 fleet_slot_damage ---- */
 
 static void t_0526(void) {
   uint32_t fleet = gblock(0x7c + 8);
@@ -563,7 +563,7 @@ static void t_063e(void) {
   /* an index just past the objects is not used: the objects block has MAXO + 1 records of room */
 }
 
-/* ---- 7:0x079e ship_design_rating_maybe, 7:0x09ae refresh_design_ratings ---- */
+/* ---- 7:0x079e design_battle_rating, 7:0x09ae refresh_design_ratings ---- */
 
 #define ROW(k) ((uint16_t)(0x5a64 + 0xc0 * (k))) /* the player row of player k (0xc0 bytes) */
 /* The player rows -1 .. 3 filled with random bytes and the fields 2:0x50f8 reads steered (as test_seg02.c):
@@ -631,7 +631,7 @@ static void t_09ae(void) {
   }
 }
 
-/* ---- 7:0x0a0e design_shield_strength_maybe ---- */
+/* ---- 7:0x0a0e design_shield_strength ---- */
 
 static void t_0a0e(void) {
   uint32_t blk = gblock(0x8d + 8);
@@ -656,7 +656,7 @@ static void t_0a0e(void) {
   }
 }
 
-/* ---- 7:0x0af8 starbase_driver_item_maybe ---- */
+/* ---- 7:0x0af8 planet_stargate ---- */
 
 static void t_0af8(void) {
   uint32_t tab[4], planet = gblock(0x38 + 8);
@@ -742,7 +742,7 @@ static void t_0b84(void) {
   }
 }
 
-/* ---- 7:0x0d6a fleet_group_combat_tally_maybe (x87) ---- */
+/* ---- 7:0x0d6a fleet_bombs (x87) ---- */
 
 static void t_0d6a(void) {
   enum { MAXF = 5 };
@@ -1141,7 +1141,7 @@ static void t_11d0(void) {
   }
 }
 
-/* ---- 7:0x17d2 nth_object_at_goto_place_maybe ---- */
+/* ---- 7:0x17d2 nth_object_at_place ---- */
 
 static void t_17d2(void) {
   enum { MAXF = 7, MAXO = 7 };
@@ -2005,7 +2005,7 @@ static void t_4c90(void) {
 }
 
 
-/* ---- 7:0x42c8 fix_fleet_waypoints_maybe ---- */
+/* ---- 7:0x42c8 retarget_all_waypoints ---- */
 
 static uint16_t u16at(const uint8_t *p) { uint16_t v; memcpy(&v, p, 2); return v; }
 static void t_42c8(void) {
@@ -2187,7 +2187,7 @@ static void t_25ce(void) {
 }
 
 
-/* ---- 7:0x4bde fleet_all_designs_have_part_maybe ---- */
+/* ---- 7:0x4bde fleet_has_jump_gates ---- */
 
 static void t_4bde(void) {
   uint32_t fleet = gblock(0x7c + 8);
@@ -2269,7 +2269,7 @@ static void t_2dbe(void) {
 }
 
 
-/* ---- 7:0x32a6 fleet_ratings_slow_maybe and 7:0x31a2 fleet_ratings_maybe ---- */
+/* ---- 7:0x32a6 fleet_scanner_ranges_slow and 7:0x31a2 fleet_scanner_ranges ---- */
 
 /* Designs for 7:0x336a: slot_count slots of the categories it tests (2, 4, 8, 0x10, 0x800) with the items it singles out,
  * and others, all with valid item indexes. */
@@ -2533,7 +2533,7 @@ static void t_294e(void) {
 }
 
 
-/* ---- 7:0x49b6 stargate_jump_check_maybe ---- */
+/* ---- 7:0x49b6 check_stargate_jump ---- */
 
 /* The world of the stargate checks: tech rows, design tables, starbase designs with gate items, 2 to 6 planets with positions in
  * px / py (the planet records and DS:0x31ba), the turn DS:0x82; returns the player `me` the fleets belong to. */
@@ -2725,7 +2725,7 @@ static void t_2668(void) {
 }
 
 
-/* ---- 7:0x336a design_ratings_maybe ---- */
+/* ---- 7:0x336a design_scanner_ranges ---- */
 
 static void t_336a(void) {
   uint32_t design = gblock(0x8d + 8);
@@ -2759,7 +2759,7 @@ static void t_336a(void) {
 }
 
 
-/* ---- 7:0x3832 player_score_maybe ---- */
+/* ---- 7:0x3832 player_score ---- */
 
 static void t_3832(void) {
   enum { MAXP = 8, MAXF = 6 };

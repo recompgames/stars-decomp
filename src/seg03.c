@@ -376,6 +376,7 @@ static void free_resource(uint16_t resource) {
 }
 
 /* release_all_resources: give everything back to Windows: brushes, pens, fonts, bitmaps, cursors, icons, resources and memory.
+ * The procedure instances of the report and the progress window (load_resources) are not freed.
  * Tag: 3:0x0766 FUN_1010_0766, FAR CDECL (); no result. */
 DECOMP(3, 0x0766, release_all_resources, FAR_CDECL)
 void release_all_resources(void)
@@ -456,7 +457,7 @@ void release_all_resources(void)
 }
 
 /* ---- the command line ----------------------------------------------------------------------------------------------------------------- */
-enum { DS_GAME_FILE_NAME = 22372, DS_PASSWORD_TEXT = 9568, PASSWORD_LENGTH = 15 };
+enum { DS_PASSWORD_TEXT = 9568, PASSWORD_LENGTH = 15 };
 
 static bool is_word_char(uint8_t c) { return c != 0 && c != ' '; }
 

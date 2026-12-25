@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 
 HEADER = ["seg", "off", "name", "size", "ret", "callers", "callees", "apis", "fp", "origin", "status", "notes"]
-STATUS = {"todo", "decompiled", "tested", "unused"}
+STATUS = {"todo", "decompiled", "tested", "readable", "unused"}
 ORIGIN = {"game", "crt"}
 RET = {"near", "far", "mixed", "none"}  # "none": no RET instruction (never returns, or tail-jumps out)
 ENTRY = (34, 0x001A)

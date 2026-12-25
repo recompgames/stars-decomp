@@ -140,10 +140,10 @@ enum { FACTS = sizeof facts / sizeof facts[0] };
 
 static uint32_t g_fleets, g_lists, g_queues, g_design, g_names;
 static struct Fleet *fleet(unsigned n) { return (struct Fleet *)LIN(g_fleets) + n; }
-static struct Waypoint *waypoint(unsigned n, unsigned k) { return (struct Waypoint *)((uint8_t *)LIN(fleet(n)->waypoints) + sizeof(struct WaypointListHdr)) + k; }
+static struct Waypoint *waypoint(unsigned n, unsigned k) { return (struct Waypoint *)((uint8_t *)LIN(fleet(n)->waypoints) + sizeof(struct ListHeader)) + k; }
 static struct Planet *planet(unsigned id) { return LIN(rt_call_orig(7, 0x01e4, FAR_CDECL, 1, id)); }
-static uint32_ua *entry(unsigned id, unsigned k) { return (uint32_ua *)((struct ProdQueueHdr *)LIN(planet(id)->queue) + 1) + k; }
-static struct ProdQueueHdr *queue(unsigned id) { return LIN(planet(id)->queue); }
+static uint32_ua *entry(unsigned id, unsigned k) { return (uint32_ua *)((struct ListHeader *)LIN(planet(id)->queue) + 1) + k; }
+static struct ListHeader *queue(unsigned id) { return LIN(planet(id)->queue); }
 static struct ShipDesign *design(void) { return LIN(g_design); }
 
 static uint16_t g_parent, g_combo;
@@ -173,7 +173,7 @@ static void make_world(void)
     f->id = (uint16_t)n;
     f->version = 7;
     f->waypoints = g_lists + n * (4 + WAYPOINTS * sizeof(struct Waypoint));
-    ((struct WaypointListHdr *)LIN(f->waypoints))->capacity = WAYPOINTS;
+    ((struct ListHeader *)LIN(f->waypoints))->capacity = WAYPOINTS;
     ((uint32_ua *)LIN(table))[n] = g_fleets + n * sizeof(struct Fleet);
   }
   DS_D(0xba) = table;
@@ -257,7 +257,7 @@ static void some_state(unsigned turn, unsigned step)
     f->id = (uint16_t)n;
     static const uint8_t counts[] = {1, 1, 2, 2, 3, 5, 6, 0};
     f->waypoint_count = counts[rn(8)];
-    ((struct WaypointListHdr *)LIN(f->waypoints))->count = (uint8_t)f->waypoint_count;
+    ((struct ListHeader *)LIN(f->waypoints))->count = (uint8_t)f->waypoint_count;
     for (unsigned k = 0; k < WAYPOINTS; k++) *waypoint(n, k) = some_waypoint();
     memset(f->cargo, 0, sizeof f->cargo);
     if (rn(3) == 0) f->cargo[rn(4)] = rn(300);

@@ -286,7 +286,7 @@ enum {
   NO_SLOT = -1
 };
 
-/* ai4_queue_warship: queue warships at a starbase, more rarely when the planet still lacks mines or factories.
+/* ai4_queue_warship: queue warships at a starbase, in one turn of ten, and in four of ten when it lacks 100 mines and 100 factories.
  * Tag: 21:0x30c2 FUN_10a0_30c2, FAR CDECL (planet: far pointer, not used, escort: slot, generation: warship group, guard: slot; -1 = do not build
  * that); AX = 1 for warships, 2 for a guard, 3 for an escort, 0 for nothing. */
 DECOMP(21, 0x30c2, ai4_queue_warship, FAR_CDECL)
@@ -336,7 +336,7 @@ static bool all_tech_reached(void)
 static int16_t units_in_queue(uint16_t item)
 {
   uint16_t units = 0;
-  uint8_t entries = FAR_AT(struct ProdQueueHdr, g_production_list)->count;
+  uint8_t entries = FAR_AT(struct ListHeader, g_production_list)->count;
   for (uint8_t n = 0; n < entries; n++) {
     uint32_t entry = PROD_QUEUE_ENTRY(g_production_list, n);
     if (prod_entry_class(entry) == PROD_CLASS_PLANET && prod_entry_item(entry) == item) units = (uint16_t)(units + prod_entry_quantity(entry));

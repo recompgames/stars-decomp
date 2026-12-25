@@ -45,8 +45,8 @@ enum { PARAGRAPHS_PER_STEP = 8, END_OF_TUTORIAL = 640, LAST_YEAR = 36 };
 enum {
   CS_DEFAULT_QUEUES = 430, CS_ORDERS_LOAD_COLONISTS = 482, CS_ORDERS_UNLOAD_COLONISTS = 492, CS_ORDERS_LOAD_ALL = 502, CS_ORDERS_UNLOAD_ALL = 512,
   CS_LETTERS = 522, CS_TEXT_STARTS = 598, CS_TEXT_LENGTHS = 618, CS_TEXT = 1258, PANICDLG_AT = 23582,
-  DS_WINDOW_PLACE = 5696, DS_XY_EXTENSION = 5700, DS_TURN_EXTENSION = 5704, DS_CHARACTER_CLASSES = 6485, UPPER_CASE = 1, DS_DEFAULT_QUEUE = 9604,
-  DS_TUTORIAL_QUEUE = 9764, DS_TUTORIAL_STATE = 21488, TUTORIAL_STATE_SIZE = 44, DS_SAVED_QUEUE = 21506, DS_ORDER_SETS = 21576, DS_GAME_FILE_NAME = 22372, DS_SHOWN_WAYPOINTS = 19440
+  DS_WINDOW_PLACE = 5696, DS_XY_EXTENSION = 5700, DS_TURN_EXTENSION = 5704, UPPER_CASE = 1, DS_DEFAULT_QUEUE = 9604,
+  DS_TUTORIAL_QUEUE = 9764, DS_TUTORIAL_STATE = 21488, TUTORIAL_STATE_SIZE = 44, DS_SAVED_QUEUE = 21506, DS_ORDER_SETS = 21576, DS_SHOWN_WAYPOINTS = 19440
 };
 
 /* The game of the tutorial: its planets, its fleets by the number that the player sees, and its designs. */
@@ -969,7 +969,7 @@ uint16_t check_queue(uint16_t id, uint16_t number, uint16_t item_class, uint16_t
   uint32_t planet = CALL(planet_by_id, id);
   if (planet != 0) {
     const struct Planet *record = FAR_AT(struct Planet, planet);
-    if (record->queue != 0 && FAR_AT(struct ProdQueueHdr, record->queue)->count > (int16_t)number) {
+    if (record->queue != 0 && FAR_AT(struct ListHeader, record->queue)->count > (int16_t)number) {
       uint16_t warning = wrong_queue_entry(record, PROD_QUEUE_ENTRY(record->queue, number), item_class, item, quantity, leftover);
       if (warning != 0) CALL(warn_in_tutorial, warning);
       done = warning == 0;
@@ -1157,7 +1157,7 @@ static uint8_t queue_length(uint16_t planet)
 {
   const struct Planet *record = FAR_AT(struct Planet, CALL(planet_by_id, planet));
   if (record->queue == 0) return 0;
-  return FAR_AT(struct ProdQueueHdr, record->queue)->count;
+  return FAR_AT(struct ListHeader, record->queue)->count;
 }
 /* `leftover`: whether the planet gives research only what is left, or ANY. */
 static bool builds(uint16_t planet, uint16_t entry, uint16_t item, uint16_t quantity, uint16_t leftover) { return CALL16(check_queue, planet, entry, PROD_CLASS_PLANET, item, quantity, leftover) != 0; }
